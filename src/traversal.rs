@@ -189,6 +189,8 @@ impl Engine {
                     let prepared = Prepared {
                         aggregate: None,
                         versions: generation.graph.versions.clone(),
+                        #[cfg(feature = "admin")]
+                        delta_versions: Default::default(),
                         reservations: Vec::new(),
                         postgres: Default::default(),
                     };

@@ -560,6 +560,16 @@ async fn manifest(
                     && (2..=8).contains(&manifest.partitions.len()),
                 "invalid CSR manifest"
             );
+            ensure!(
+                manifest.partitions.iter().all(|partition| {
+                    partition.arcs.iter().all(|block| block.first <= block.last)
+                        && partition
+                            .arcs
+                            .windows(2)
+                            .all(|pair| pair[0].last <= pair[1].first)
+                }),
+                "invalid CSR adjacency block order"
+            );
             Ok::<_, anyhow::Error>((Arc::new(manifest), size))
         })
         .await?;

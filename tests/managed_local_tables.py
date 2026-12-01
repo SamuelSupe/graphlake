@@ -342,7 +342,7 @@ edges:
         old_coordinator.wait(timeout=15)
         assert not list(coordinator_tmp.glob('graphlake-managed-sync-*'))
         start = time.monotonic()
-        standby.coordinator('promoted')
+        promoted = standby.coordinator('promoted')
         standby.login()
         stopped = until(lambda: standby.table() if standby.table()['history'][0]['status'] == 'interrupted' else None)
         assert stopped['history'][0]['id'] == running['id']
@@ -400,6 +400,28 @@ edges:
         assert job['retried'], job
         print(json.dumps({'worker_retry_original_generation': selected['generation'],
                           'worker_retry_and_new_query_matched': True}), flush=True)
+
+        promoted.terminate()
+        promoted.wait(timeout=15)
+        committed = value(lookup(args, state_key)[0])['head']
+        part, *_ = sorted(data_keys(args, prefix + committed['upload']))
+        subprocess.run([*s3_command(args, part), '--fail', '--request', 'DELETE'],
+                       check=True, capture_output=True)
+        assert not object_exists(args, part)
+        standby.coordinator('rebuild-missing-part')
+        standby.login()
+        task = standby.load(wait=False)
+
+        def failed_incremental():
+            last = standby.table()['history'][0]
+            return last if last['id'] == task['id'] and last['status'] != 'running' else None
+
+        assert until(failed_incremental)['status'] == 'failed'
+        assert value(lookup(args, state_key)[0])['head'] == committed
+        rebuilt = standby.load('full')
+        assert rebuilt['committed_generation'] != committed['generation']
+        assert standby.query(revision) == [['1', '2', '14'], ['2', '2', '10'], ['3', '3', '10']]
+        print(json.dumps({'cold_full_load_repaired_missing_s3_part': True}), flush=True)
 
     backup = json.loads(package.read_text())
     (root / 'manifest.json').write_text(json.dumps({

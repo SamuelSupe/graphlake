@@ -182,6 +182,14 @@ impl Part {
 }
 
 impl Snapshot {
+    #[cfg(feature = "admin")]
+    pub(crate) fn committed_schema(&self) -> Option<&Schema> {
+        self.indexed
+            .as_ref()
+            .map(|index| &index.schema)
+            .or_else(|| self.pruning.as_ref().map(|index| &index.schema))
+    }
+
     pub(crate) fn read(path: &Path) -> Result<Option<Self>> {
         let mut file = match File::open(path) {
             Ok(file) => file,

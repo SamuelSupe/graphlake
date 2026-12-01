@@ -158,6 +158,20 @@ fn comparable_versions(sources: &[SourceVersion]) -> BTreeMap<String, String> {
         .collect()
 }
 
+#[derive(Clone)]
+struct Sources {
+    versions: Vec<SourceVersion>,
+    delta_versions: BTreeMap<String, String>,
+}
+
+impl Sources {
+    fn digest(&self) -> [u8; 32] {
+        let mut versions = comparable_versions(&self.versions);
+        versions.extend(self.delta_versions.clone());
+        Sha256::digest(serde_json::to_vec(&versions).expect("serializing source versions")).into()
+    }
+}
+
 pub(in crate::admin) async fn explore(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -406,7 +420,7 @@ pub(in crate::admin) async fn explore(
     } else if request.neighbors && !temporal_current {
         let existing = app.explorations.lock().unwrap().find(&signature);
         if let Some((session, saved)) =
-            existing.filter(|(_, saved)| snapshot.is_some() || can_replay(&saved.sources))
+            existing.filter(|(_, saved)| snapshot.is_some() || can_replay(&saved.sources.versions))
         {
             // A new graph query may deliberately start over after a source change.
             if check_page_versions(&app, &engine, options.clone(), &request, &saved)
@@ -535,13 +549,6 @@ async fn run_search(
     Ok(Json(results).into_response())
 }
 
-fn versions_digest(sources: &[SourceVersion]) -> [u8; 32] {
-    Sha256::digest(
-        serde_json::to_vec(&comparable_versions(sources)).expect("serializing source versions"),
-    )
-    .into()
-}
-
 fn can_replay(sources: &[SourceVersion]) -> bool {
     sources.iter().all(|source| {
         matches!(source.consistency, "PostgreSQL repeatable read") || is_comparable(source)
@@ -600,10 +607,10 @@ async fn check_versions(
     engine: &crate::Engine,
     mut options: crate::QueryOptions,
     request: &ExploreRequest,
-    sources: &[SourceVersion],
+    sources: &Sources,
     snapshots: &std::sync::Mutex<BTreeMap<String, String>>,
 ) -> ApiResult<()> {
-    check_expected(request, sources)?;
+    check_expected(request, &sources.versions)?;
     if request.csr_generation.is_some() {
         return Ok(());
     }
@@ -615,7 +622,12 @@ async fn check_versions(
     );
     let mut postgres = snapshots.lock().unwrap().clone();
     let unchanged = scope
-        .run(engine.exploration_versions_match(&scope, sources, &mut postgres))
+        .run(engine.exploration_versions_match(
+            &scope,
+            &sources.versions,
+            &sources.delta_versions,
+            &mut postgres,
+        ))
         .await
         .map_err(source_read_error)?;
     if !unchanged {
@@ -712,18 +724,22 @@ async fn read(
                     )
                     .await?
             };
-            if let Err(error) = check_expected(request, &prepared.versions) {
+            let sources = Sources {
+                versions: prepared.versions,
+                delta_versions: prepared.delta_versions,
+            };
+            if let Err(error) = check_expected(request, &sources.versions) {
                 return Ok(Err(error));
             }
             if let Some(cursor) = &resume {
-                if snapshot.is_none() && !can_replay(&prepared.versions) {
+                if snapshot.is_none() && !can_replay(&sources.versions) {
                     return Ok(Err(Error::new(
                         StatusCode::CONFLICT,
                         "neighbor_session_expired",
                         "此数据源没有可验证的版本，缓存过期后请重新运行原查询",
                     )));
                 }
-                if versions_digest(&prepared.versions) != cursor.versions {
+                if sources.digest() != cursor.versions {
                     return Ok(Err(source_changed()));
                 }
             }
@@ -770,7 +786,7 @@ async fn read(
             let pages = pages::Pages::new(
                 signature,
                 temporal_at,
-                prepared.versions,
+                sources,
                 postgres,
                 selected,
                 first_page,

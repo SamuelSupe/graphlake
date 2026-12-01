@@ -74,6 +74,23 @@ struct CachedSnapshot {
     bytes: usize,
 }
 
+pub(crate) struct SnapshotVersion {
+    pub(crate) number: u64,
+    pub(crate) proof: Option<String>,
+    #[cfg(feature = "admin")]
+    table_id: String,
+}
+
+#[cfg(feature = "admin")]
+impl SnapshotVersion {
+    pub(crate) fn exploration_identity(&self) -> String {
+        // A retained checkpoint may be readable after its JSON commit expires.
+        self.proof
+            .clone()
+            .unwrap_or_else(|| format!("{}:{}", self.table_id, self.number))
+    }
+}
+
 fn snapshot_proof(table: &DeltaTable, version: u64, commit: &ObjectMeta) -> String {
     let mut hash = Sha256::new();
     if let Some(state) = table.state.as_ref() {
@@ -146,8 +163,8 @@ pub(crate) async fn open(
     context: &SessionContext,
     stats: &ReadStats,
 ) -> Result<(Arc<dyn TableProvider>, u64)> {
-    let (provider, version, _) = open_cached(mapping, context, stats, None).await?;
-    Ok((provider, version))
+    let (provider, version) = open_cached(mapping, context, stats, None).await?;
+    Ok((provider, version.number))
 }
 
 pub(crate) async fn open_cached(
@@ -155,7 +172,28 @@ pub(crate) async fn open_cached(
     context: &SessionContext,
     stats: &ReadStats,
     cache: Option<&SnapshotCache>,
-) -> Result<(Arc<dyn TableProvider>, u64, Option<String>)> {
+) -> Result<(Arc<dyn TableProvider>, SnapshotVersion)> {
+    let (table, version) = open_snapshot(mapping, stats, cache).await?;
+    let mut session = context.state();
+    session
+        .config_mut()
+        .options_mut()
+        .execution
+        .parquet
+        .schema_force_view_types = false;
+    let provider = table
+        .table_provider()
+        .with_session(Arc::new(session))
+        .build()
+        .await?;
+    Ok((Arc::new(provider), version))
+}
+
+pub(crate) async fn open_snapshot(
+    mapping: &crate::DeltaTable,
+    stats: &ReadStats,
+    cache: Option<&SnapshotCache>,
+) -> Result<(DeltaTable, SnapshotVersion)> {
     let url = if mapping.path.contains("://") {
         Url::parse(&mapping.path).context("invalid Delta table URI")?
     } else {
@@ -267,19 +305,20 @@ pub(crate) async fn open_cached(
         let _ = cache.replace(matches, entry);
         proof = verified_proof;
     }
-    let mut session = context.state();
-    session
-        .config_mut()
-        .options_mut()
-        .execution
-        .parquet
-        .schema_force_view_types = false;
-    let provider = table
-        .table_provider()
-        .with_session(Arc::new(session))
-        .build()
-        .await?;
-    Ok((Arc::new(provider), version, proof))
+    let version = SnapshotVersion {
+        number: version,
+        proof,
+        #[cfg(feature = "admin")]
+        table_id: table
+            .state
+            .as_ref()
+            .context("Delta table has no loaded snapshot")?
+            .snapshot()
+            .metadata()
+            .id()
+            .to_owned(),
+    };
+    Ok((table, version))
 }
 
 #[cfg(test)]

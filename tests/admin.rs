@@ -1385,6 +1385,164 @@ fn payments_file(path: &Path, narrow_endpoint: bool, ids: &[i64]) -> Result<()> 
 }
 
 #[tokio::test]
+async fn delta_exploration_rejects_cursors_after_same_version_replacement() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    setup_assets(root.path())?;
+    setup_credentials(root.path())?;
+    let write_batch = |path: &Path, batch: RecordBatch| -> Result<()> {
+        let mut writer = ArrowWriter::try_new(fs::File::create(path)?, batch.schema(), None)?;
+        writer.write(&batch)?;
+        writer.close()?;
+        Ok(())
+    };
+    write_batch(
+        &root.path().join("vertices.parquet"),
+        RecordBatch::try_from_iter([("id", Arc::new(Int64Array::from(vec![1, 2])) as _)])?,
+    )?;
+    let table = root.path().join("delta");
+    let log = table.join("_delta_log");
+    fs::create_dir_all(&log)?;
+    let fields = ["id", "src", "dst"].map(|name| {
+        json!({
+            "name": name, "type": "long", "nullable": false, "metadata": {},
+        })
+    });
+    let schema = json!({"type":"struct", "fields":fields});
+    let replace = |first: i64, table_id: Uuid| -> Result<()> {
+        let path = format!("links-{first}.parquet");
+        let file = table.join(&path);
+        write_batch(
+            &file,
+            RecordBatch::try_from_iter([
+                (
+                    "id",
+                    Arc::new(Int64Array::from_iter_values(first..first + 55)) as _,
+                ),
+                ("src", Arc::new(Int64Array::from(vec![1; 55])) as _),
+                ("dst", Arc::new(Int64Array::from(vec![2; 55])) as _),
+            ])?,
+        )?;
+        let actions = [
+            json!({"protocol":{"minReaderVersion":1,"minWriterVersion":2}}),
+            json!({"metaData":{"id":table_id,"format":{"provider":"parquet","options":{}},
+                "schemaString":schema.to_string(),"partitionColumns":[],"configuration":{}}}),
+            json!({"add":{"path":path,"partitionValues":{},"size":file.metadata()?.len(),
+                "modificationTime":0,"dataChange":true}}),
+        ];
+        let commit = tempfile::NamedTempFile::new_in(&log)?;
+        fs::write(
+            commit.path(),
+            actions.map(|action| format!("{action}\n")).concat(),
+        )?;
+        commit.persist(log.join("00000000000000000000.json"))?;
+        Ok(())
+    };
+    let original = Uuid::new_v4();
+    replace(1, original)?;
+    fs::write(
+        root.path().join("delta_graph.yaml"),
+        r#"
+graph: delta exploration
+sources:
+  nodes: {type: parquet, tables: {vertices: [vertices.parquet]}}
+  lake: {type: delta, tables: {links: {path: delta}}}
+nodes:
+  Vertex: {source: nodes.vertices, key: [id]}
+edges:
+  Link:
+    source: lake.links
+    key: [id]
+    from: {node: Vertex, columns: [src]}
+    to: {node: Vertex, columns: [dst]}
+"#,
+    )?;
+    let mut server = Server::start(root.path(), "", 0)?;
+    server.login().await?;
+    let revision = server.model("delta_graph").await?["active_revision"].clone();
+    let explore = |key: i64, cursor: &Value, search: Value| {
+        server
+            .request(Method::POST, "models/delta_graph/explore")
+            .json(&json!({
+                "model_revision": revision, "neighbors": true, "graph_options": {},
+                "element": {"kind":"node", "label":"Vertex", "key":[key.to_string()]},
+                "filter": {"direction":"out"}, "cursor": cursor, "search":search,
+                "source_versions": {"lake.links":"0"},
+            }))
+    };
+    let fetch = |key, cursor: &Value, search| {
+        let request = explore(key, cursor, search);
+        async move {
+            Ok::<Value, anyhow::Error>(request.send().await?.error_for_status()?.json().await?)
+        }
+    };
+    let first = fetch(1, &Value::Null, Value::Null).await?;
+    assert!(first["next_cursor"].is_string());
+    assert!(
+        first["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|source| { source["source"] == "lake.links" && source["version"] == "0" })
+    );
+    let cursor = &first["next_cursor"];
+    let second = fetch(1, cursor, Value::Null).await?;
+    assert_eq!(second["page_number"], 2);
+    let search = json!({"query":"55"});
+    let indexed = fetch(1, cursor, search.clone()).await?;
+    assert_eq!(indexed["total"], 1);
+
+    let replacement = Uuid::new_v4();
+    replace(101, replacement)?;
+    let check_stale = |cursor: &Value, search| {
+        let request = explore(1, cursor, search);
+        async move {
+            let response = request.send().await?;
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            assert_eq!(
+                response.json::<Value>().await?["code"],
+                "graph_sources_changed"
+            );
+            Ok::<_, anyhow::Error>(())
+        }
+    };
+    check_stale(cursor, Value::Null).await?;
+    check_stale(cursor, search).await?;
+    let fresh = fetch(1, &Value::Null, Value::Null).await?;
+    let keys = fresh["graph"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "edge")
+        .map(|item| item["key"][0].as_str().unwrap().parse::<i64>())
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    assert_eq!(keys, (101..=150).collect::<Vec<_>>());
+
+    // Push the original session out of both the active and on-disk page caches.
+    for key in 1000..1041 {
+        fetch(key, &Value::Null, Value::Null).await?;
+    }
+    check_stale(cursor, Value::Null).await?;
+    let fresh_cursor = &fresh["next_cursor"];
+    assert_eq!(fetch(1, fresh_cursor, Value::Null).await?["page_number"], 2);
+
+    // A restore can reuse both the table ID and numeric version.
+    replace(201, replacement)?;
+    check_stale(fresh_cursor, Value::Null).await?;
+    let checkpoint = deltalake_core::open_table(
+        url::Url::from_directory_path(&table).expect("absolute Delta fixture path"),
+    )
+    .await?;
+    deltalake_core::protocol::checkpoints::create_checkpoint(&checkpoint, None).await?;
+    fs::remove_file(log.join("00000000000000000000.json"))?;
+    let checkpoint_page = fetch(1, &Value::Null, Value::Null).await?;
+    assert_eq!(
+        fetch(1, &checkpoint_page["next_cursor"], Value::Null).await?["page_number"],
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn object_storage_exploration_replays_pages_and_detects_object_replacement() -> Result<()> {
     use axum::{Router, body::Bytes, http::HeaderMap};
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -90,6 +90,7 @@ impl Engine {
         &self,
         scope: &QueryScope,
         expected: &[crate::SourceVersion],
+        delta_versions: &BTreeMap<String, String>,
         validated: &mut BTreeMap<String, String>,
     ) -> Result<bool> {
         let mut postgres = BTreeMap::new();
@@ -139,10 +140,19 @@ impl Engine {
                     let (_, table, Source::Delta { tables }) = self.catalog.source(name)? else {
                         return Ok(false);
                     };
-                    crate::source::delta::open(&tables[table], &scope.session(), &scope.reads)
-                        .await?
-                        .1
-                        .to_string()
+                    let Some(saved) = delta_versions.get(name) else {
+                        return Ok(false);
+                    };
+                    let (_, current) = crate::source::delta::open_snapshot(
+                        &tables[table],
+                        &scope.reads,
+                        Some(&self.admission.delta_snapshots),
+                    )
+                    .await?;
+                    if &current.exploration_identity() != saved {
+                        return Ok(false);
+                    }
+                    current.number.to_string()
                 }
                 "Iceberg snapshot" => {
                     let (

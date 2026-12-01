@@ -487,6 +487,7 @@ pub(super) async fn run(
 )> {
     let graph = &execution.graph;
     let n = graph.manifest.partitions.len();
+    let key = |output, name: &str| object(graph, execution.id, execution.job.attempt, output, name);
     let mut states = round(
         execution,
         (0..n).map(|shard| (shard, Step::Initialize { algorithm })),
@@ -529,32 +530,19 @@ pub(super) async fn run(
             }),
         )
         .await?;
-        for state in &states {
-            graph
-                .objects
-                .delete(&object(
-                    graph,
-                    execution.id,
-                    execution.job.attempt,
-                    state.output,
-                    "state",
-                ))
-                .await;
-        }
-        for msg in sent {
-            for shard in msg.files {
-                graph
-                    .objects
-                    .delete(&object(
-                        graph,
-                        execution.id,
-                        execution.job.attempt,
-                        msg.output,
-                        &format!("to-{shard}"),
-                    ))
-                    .await;
-            }
-        }
+        let obsolete = states
+            .iter()
+            .map(|state| key(state.output, "state"))
+            .chain(sent.into_iter().flat_map(|report| {
+                report
+                    .files
+                    .into_iter()
+                    .map(move |shard| key(report.output, &format!("to-{shard}")))
+            }))
+            .collect();
+        // These files only serve the completed round. The attempt-level
+        // sweep can retry cleanup if the store rejects a deletion.
+        let _ = graph.objects.delete_local_batch(obsolete).await;
         converged = match algorithm {
             Algorithm::Rank => next.iter().map(|r| r.delta).sum::<f64>() <= tolerance,
             Algorithm::Components => next.iter().all(|r| !r.changed),
@@ -581,32 +569,18 @@ pub(super) async fn run(
         }),
     )
     .await?;
-    for state in states {
-        graph
-            .objects
-            .delete(&object(
-                graph,
-                execution.id,
-                execution.job.attempt,
-                state.output,
-                "state",
-            ))
-            .await;
-    }
+    let mut obsolete: Vec<_> = states
+        .into_iter()
+        .map(|state| key(state.output, "state"))
+        .collect();
     let schema = schema(algorithm);
     let mut buffer = Buffer::new(
         &graph.scope.runtime.memory_pool,
         Some(&graph.scope.runtime.disk_manager),
     );
     for result in results {
-        let key = object(
-            graph,
-            execution.id,
-            execution.job.attempt,
-            result.output,
-            "result",
-        );
-        let mut stream = graph.objects.get(&key).await?.into_stream();
+        let result_key = key(result.output, "result");
+        let mut stream = graph.objects.get(&result_key).await?.into_stream();
         let mut decoder = datafusion::arrow::ipc::reader::StreamDecoder::new();
         while let Some(chunk) = stream.try_next().await? {
             graph.scope.check()?;
@@ -619,8 +593,9 @@ pub(super) async fn run(
             }
         }
         decoder.finish()?;
-        graph.objects.delete(&key).await;
+        obsolete.push(result_key);
     }
+    let _ = graph.objects.delete_local_batch(obsolete).await;
     buffer.finish(schema, &graph.scope.reads)
 }
 

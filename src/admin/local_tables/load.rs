@@ -59,13 +59,7 @@ async fn load(
     // A full refresh can repair missing parts using the committed logical
     // schema. Incremental refresh still needs the previous generation intact.
     let full_schema = if mode == Mode::Full {
-        snapshot.as_ref().and_then(|snapshot| {
-            snapshot
-                .indexed
-                .as_ref()
-                .map(|index| &index.schema)
-                .or_else(|| snapshot.pruning.as_ref().map(|index| &index.schema))
-        })
+        snapshot.as_ref().and_then(Snapshot::committed_schema)
     } else {
         None
     };

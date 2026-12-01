@@ -219,9 +219,7 @@ impl Managed {
                     self.download_file(table, expected, &path).await?;
                 }
             }
-            let staged = staging_file(directory)?;
-            tokio::fs::write(staged.path(), index.encode()?).await?;
-            staged.persist(path)?;
+            Self::stage_manifest(index, path).await?;
         } else {
             let expected = &snapshot.files[&Uuid::nil()];
             if !verified_local(path, expected).await? {
@@ -233,6 +231,15 @@ impl Managed {
                 }
             }
         }
+        Ok(())
+    }
+
+    pub(super) async fn stage_manifest(snapshot: &Snapshot, path: &Path) -> Result<()> {
+        let directory = path.parent().context("missing managed table directory")?;
+        tokio::fs::create_dir_all(directory).await?;
+        let staged = staging_file(directory)?;
+        tokio::fs::write(staged.path(), snapshot.encode()?).await?;
+        staged.persist(path)?;
         Ok(())
     }
 

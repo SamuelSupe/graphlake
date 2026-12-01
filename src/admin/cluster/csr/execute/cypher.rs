@@ -204,6 +204,7 @@ pub(in crate::admin::cluster::csr) async fn register_tables(
     Ok(Prepared {
         aggregate: None,
         versions: generation.source_versions(),
+        delta_versions: BTreeMap::new(),
         reservations: Vec::new(),
         postgres: BTreeMap::new(),
     })
@@ -1428,12 +1429,7 @@ fn adjacency<'a>(
         let mut tasks = Vec::with_capacity(parallelism);
         for (shard, ids) in groups {
             let blocks = &execution.graph.manifest.partitions[shard].arcs;
-            let candidates = blocks
-                .iter()
-                .enumerate()
-                .filter(|(_, block)| ids.range(block.first..=block.last).next().is_some())
-                .map(|(i, _)| i)
-                .collect::<Vec<_>>();
+            let candidates = arc_candidates(blocks, Some(&ids)).collect::<Vec<_>>();
             for group in candidates.chunk_by(|a, b| *a + 1 == *b) {
                 for chunk in group.chunks(2) {
                     tasks.push((

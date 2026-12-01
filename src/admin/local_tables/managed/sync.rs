@@ -433,11 +433,22 @@ impl Managed {
         };
         let cached = app.local_tables.cached.lock().unwrap().remove(&id);
         let committed = record.head.as_ref().map(|h| h.generation);
+        let mut manifest_only = false;
         if !cached.is_some_and(|(generation, version)| {
             Some(generation) == committed && Some(version) == WorkspaceVersion::read(&path)
         }) {
             if let Some(previous) = &previous {
-                cancellable(cancel, self.download(id, previous, &path)).await?;
+                if run.mode == Mode::Full
+                    && let Some(snapshot) = &previous.snapshot
+                    && snapshot.committed_schema().is_some()
+                {
+                    // A full load needs the committed schema and reads new rows from
+                    // the source. The old parts can be large or unavailable.
+                    cancellable(cancel, Self::stage_manifest(snapshot, &path)).await?;
+                    manifest_only = true;
+                } else {
+                    cancellable(cancel, self.download(id, previous, &path)).await?;
+                }
             } else {
                 let root = path.parent().unwrap();
                 match tokio::fs::remove_dir_all(root).await {
@@ -455,7 +466,9 @@ impl Managed {
             preserve_parquet_anchor(&path).await?;
         }
         // A failure before replacing the anchor leaves the downloaded generation reusable.
-        if let (Some(generation), Some(version)) = (committed, WorkspaceVersion::read(&path)) {
+        if !manifest_only
+            && let (Some(generation), Some(version)) = (committed, WorkspaceVersion::read(&path))
+        {
             app.local_tables
                 .cached
                 .lock()
@@ -482,8 +495,9 @@ impl Managed {
         )
         .await?;
         let generation = next.as_ref().map(|h| h.generation);
-        if let (Some(generation), Some(version)) =
-            (generation.or(committed), WorkspaceVersion::read(&path))
+        if (!manifest_only || generation.is_some())
+            && let (Some(generation), Some(version)) =
+                (generation.or(committed), WorkspaceVersion::read(&path))
         {
             app.local_tables
                 .cached

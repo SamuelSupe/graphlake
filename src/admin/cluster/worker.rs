@@ -517,7 +517,8 @@ impl Worker {
                 match metadata.get(id).await {
                     Ok(Some(saved))
                         if saved.job.attempt == job.attempt
-                            && saved.job.worker == Some(self.id) =>
+                            && saved.job.worker == Some(self.id)
+                            && saved.job.worker_claim == job.worker_claim =>
                     {
                         if !matches!(saved.job.state, JobState::Running) {
                             return if matches!(
@@ -551,14 +552,19 @@ impl Worker {
         const OWNERSHIP_POLL: Duration = Duration::from_millis(500);
         let mut next_heartbeat = Instant::now() + HEARTBEAT;
         loop {
-            tokio::select! {
+            let ownership = tokio::select! {
+                biased;
                 _ = token.cancelled() => return,
-                _ = tokio::time::sleep(OWNERSHIP_POLL) => {}
-            }
-            match self.shared.metadata.get(id).await {
+                saved = async {
+                    tokio::time::sleep(OWNERSHIP_POLL).await;
+                    self.shared.metadata.get(id).await
+                } => saved,
+            };
+            match ownership {
                 Ok(Some(saved))
                     if saved.job.attempt == job.attempt
                         && saved.job.worker == Some(self.id)
+                        && saved.job.worker_claim == job.worker_claim
                         && matches!(saved.job.state, JobState::Running) =>
                 {
                     if Instant::now() >= next_heartbeat {
@@ -770,12 +776,20 @@ mod tests {
             state: JobState::Running,
         };
         let unavailable = Arc::new(AtomicBool::new(true));
+        let stall_read = Arc::new(AtomicBool::new(false));
+        let reading = Arc::new(tokio::sync::Notify::new());
         let saved = Arc::new(std::sync::Mutex::new(None));
         let router = Router::new()
             .route("/v3/kv/range", post({
                 let unavailable = unavailable.clone();
+                let stall_read = stall_read.clone();
+                let reading = reading.clone();
                 let record = STANDARD.encode(serde_json::to_vec(&job)?);
                 move || async move {
+                    if stall_read.load(Ordering::Acquire) {
+                        reading.notify_one();
+                        std::future::pending::<()>().await;
+                    }
                     if unavailable.load(Ordering::Acquire) {
                         StatusCode::SERVICE_UNAVAILABLE.into_response()
                     } else {
@@ -844,6 +858,8 @@ mod tests {
         let slot = worker.slots.clone().acquire_owned().await?;
         let publish = {
             let worker = worker.clone();
+            let job = job.clone();
+            let terminal = terminal.clone();
             tokio::spawn(async move {
                 worker
                     .finish_result(job_id, &job, &terminal, true, slot)
@@ -858,13 +874,31 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), publish).await??;
         assert!(!objects.exists(&request).await?);
         assert!(objects.exists(&result).await?);
-        server.abort();
         let persisted = saved.lock().unwrap().take().expect("terminal CAS");
         assert_eq!(persisted.attempt, attempt);
         assert!(matches!(
             persisted.state,
             JobState::Done { arrow: true, .. }
         ));
+        let mut stale_claim = job.clone();
+        stale_claim.worker_claim = Some(Uuid::new_v4());
+        assert_eq!(
+            worker.publish_result(job_id, &stale_claim, &terminal).await,
+            Publication::Rejected
+        );
+        assert!(saved.lock().unwrap().is_none());
+
+        stall_read.store(true, Ordering::Release);
+        let token = CancellationToken::new();
+        let monitor = {
+            let worker = worker.clone();
+            let token = token.clone();
+            tokio::spawn(async move { worker.maintain_lease(job_id, &job, &token).await })
+        };
+        tokio::time::timeout(Duration::from_secs(3), reading.notified()).await?;
+        token.cancel();
+        tokio::time::timeout(Duration::from_millis(500), monitor).await??;
+        server.abort();
         Ok(())
     }
 }

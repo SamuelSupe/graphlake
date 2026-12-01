@@ -1020,6 +1020,8 @@ fn verify_consistent_snapshot<'a>(
 pub(crate) struct Prepared {
     pub(crate) aggregate: Option<RecordBatch>,
     pub(crate) versions: Vec<SourceVersion>,
+    #[cfg(feature = "admin")]
+    pub(crate) delta_versions: BTreeMap<String, String>,
     pub(crate) reservations: Vec<MemoryReservation>,
     pub(crate) postgres: BTreeMap<String, Arc<PgTable>>,
 }

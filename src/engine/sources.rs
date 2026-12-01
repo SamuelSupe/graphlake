@@ -49,6 +49,8 @@ pub(super) async fn prepare<'a, 'q>(
     let mut iceberg_catalogs = BTreeMap::new();
     let mut deltas = BTreeMap::new();
     let mut versions = BTreeMap::<String, SourceVersion>::new();
+    #[cfg(feature = "admin")]
+    let mut delta_versions = BTreeMap::new();
     let mut tables = BTreeMap::new();
     let mut postgres = BTreeMap::new();
     let duckdb_sources = required
@@ -625,31 +627,33 @@ pub(super) async fn prepare<'a, 'q>(
             }
             Source::Delta { tables } => {
                 let mapping = &tables[relation];
-                let (table, version, identity) =
-                    match deltas.entry((&mapping.path, mapping.version)) {
-                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                            source::delta::open_cached(
-                                mapping,
-                                &private,
-                                &scope.reads,
-                                delta_snapshots,
-                            )
-                            .await
-                            .with_context(|| format!("opening Delta table {reference}"))?,
-                        ),
-                    };
-                let version_str = version.to_string();
+                let (table, version) = match deltas.entry((&mapping.path, mapping.version)) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                        source::delta::open_cached(
+                            mapping,
+                            &private,
+                            &scope.reads,
+                            delta_snapshots,
+                        )
+                        .await
+                        .with_context(|| format!("opening Delta table {reference}"))?,
+                    ),
+                };
+                #[cfg(feature = "admin")]
+                if read.graph_versions {
+                    delta_versions.insert(reference.into(), version.exploration_identity());
+                }
                 // A recreated transaction log can reuse the same numeric version.
                 // Bind uniqueness proofs to the verified immutable commit metadata.
-                file_versions = identity.as_ref().map(|proof| {
+                file_versions = version.proof.as_ref().map(|proof| {
                     vec![(format!("delta:{reference}:{}", mapping.path), proof.clone())]
                 });
                 versions.insert(
                     reference.into(),
                     SourceVersion {
                         source: reference.into(),
-                        version: version_str,
+                        version: version.number.to_string(),
                         consistency: SourceConsistency::Delta.label(),
                     },
                 );
@@ -796,6 +800,8 @@ pub(super) async fn prepare<'a, 'q>(
         tables,
         Prepared {
             versions: versions.into_values().collect(),
+            #[cfg(feature = "admin")]
+            delta_versions,
             reservations,
             postgres,
             aggregate,

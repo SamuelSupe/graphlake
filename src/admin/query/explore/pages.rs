@@ -14,7 +14,7 @@ use sha2::Sha256;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use super::{Collector, Element, ExploreResult, NEIGHBOR_LIMIT, SourceVersion, invalid_cursor};
+use super::{Collector, Element, ExploreResult, NEIGHBOR_LIMIT, Sources, invalid_cursor};
 
 const MAX_SESSIONS: usize = 8;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -229,7 +229,7 @@ impl Cursors {
 
 pub(super) struct Pages {
     pub signature: String,
-    pub sources: Vec<SourceVersion>,
+    pub sources: Sources,
     pub versions: [u8; 32],
     temporal_at: Option<chrono::DateTime<chrono::Utc>>,
     pub postgres: Mutex<BTreeMap<String, String>>,
@@ -259,7 +259,7 @@ impl Pages {
     pub fn new(
         signature: String,
         temporal_at: Option<chrono::DateTime<chrono::Utc>>,
-        sources: Vec<SourceVersion>,
+        sources: Sources,
         postgres: BTreeMap<String, String>,
         selected: Option<Element>,
         first_page: usize,
@@ -269,7 +269,7 @@ impl Pages {
         Ok(Arc::new(Self {
             signature,
             temporal_at,
-            versions: super::versions_digest(&sources),
+            versions: sources.digest(),
             sources,
             postgres: Mutex::new(postgres),
             selected,
@@ -384,7 +384,7 @@ impl Pages {
         Ok(ExploreResult {
             selected: self.selected.clone(),
             graph,
-            sources: self.sources.clone(),
+            sources: self.sources.versions.clone(),
             next_cursor: more.then(|| encode(page + 1)),
             page_cursor: Some(encode(page)),
             previous_cursor: page.checked_sub(1).map(encode),
@@ -478,7 +478,7 @@ pub(super) struct SearchIndex {
     bytes: usize,
     created: Instant,
     pub versions: [u8; 32],
-    pub sources: Vec<SourceVersion>,
+    pub sources: Sources,
     pub postgres: Mutex<BTreeMap<String, String>>,
 }
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.9
+
+- Reject stale Delta exploration pagination and neighbor search cursors after a table is replaced at the same path with the same commit number. Retain numeric source versions in the API.
+- Enforce query deadlines during result streaming. Signal cooperative operators on timeout and discard batches produced after the deadline.
+- Rebuild managed multi-file tables from the source even when old Parquet parts are missing, using the committed schema to validate the replacement.
+- Stop pending ownership reads from delaying completed Workers, while preserving ownership checks for heartbeats and terminal writes.
+- Skip CSR adjacency blocks outside the current frontier, including overlapping blocks for high-degree vertices. Batch removal of intermediate objects in distributed PageRank and weakly connected components.
+
 ## v1.1.8
 
 - Include the redesigned model-centered administration console from the v1.1.7 development release, with light and dark themes, streamlined publication, rollback, query controls, and graph exploration.

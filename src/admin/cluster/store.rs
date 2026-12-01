@@ -829,7 +829,7 @@ impl Objects {
         let _ = self
             .store
             .delete_stream(objects.boxed())
-            .try_collect::<Vec<_>>()
+            .try_for_each(|_| futures::future::ready(Ok(())))
             .await;
     }
 

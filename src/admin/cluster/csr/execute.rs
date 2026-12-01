@@ -507,6 +507,92 @@ fn identity_block(blocks: &[Block], id: u64) -> Option<usize> {
     Some(index)
 }
 
+fn arc_candidates<'a>(
+    blocks: &'a [Block],
+    frontier: Option<&'a BTreeSet<Vertex>>,
+) -> impl Iterator<Item = usize> + 'a {
+    let mut next = 0;
+    let mut vertex = frontier.and_then(|ids| ids.first().copied());
+    let dense = frontier.is_some_and(|ids| ids.len() > blocks.len() / 8);
+    std::iter::from_fn(move || {
+        let Some(frontier) = frontier else {
+            blocks.get(next)?;
+            next += 1;
+            return Some(next - 1);
+        };
+        if dense {
+            // A sequential scan avoids repeated seeks when much of the index can match.
+            next += blocks[next..]
+                .iter()
+                .position(|block| frontier.range(block.first..=block.last).next().is_some())?
+                + 1;
+            return Some(next - 1);
+        }
+        loop {
+            let id = vertex?;
+            let block = blocks.get(next)?;
+            if block.last < id {
+                next += blocks[next..].partition_point(|block| block.last < id);
+            } else if block.first > id {
+                vertex = frontier.range(block.first..).next().copied();
+            } else {
+                // Keep the same vertex until all continuation blocks have been visited.
+                next += 1;
+                return Some(next - 1);
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn arc_candidates_keeps_boundary_vertices_and_skips_gaps() {
+    let blocks = [
+        (1, 4),
+        (4, 4),
+        (4, 8),
+        (11, 15),
+        (18, 24),
+        (u64::MAX, u64::MAX),
+    ]
+    .map(|(first, last)| Block {
+        first,
+        last,
+        bytes: 0,
+        decoded_bytes: None,
+        sha256: [0; 32],
+        ids: None,
+        numbers: Default::default(),
+        columns: Vec::new(),
+    });
+    for ids in [
+        BTreeSet::new(),
+        BTreeSet::from([4]),
+        BTreeSet::from([0, 5, 9, 10, 16, 20, u64::MAX]),
+        (0..30).collect(),
+    ] {
+        let expected = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| ids.range(block.first..=block.last).next().map(|_| index))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            arc_candidates(&blocks, Some(&ids)).collect::<Vec<_>>(),
+            expected
+        );
+    }
+    assert!(arc_candidates(&blocks, None).eq(0..blocks.len()));
+    let mut many_blocks = blocks[..blocks.len() - 1].to_vec();
+    many_blocks.extend((25..100).map(|id| Block {
+        first: id,
+        last: id,
+        ..blocks[0].clone()
+    }));
+    many_blocks.push(blocks.last().unwrap().clone());
+    let sparse = BTreeSet::from([0, 4, 10, 73, u64::MAX]);
+    assert!(arc_candidates(&many_blocks, Some(&sparse)).eq([0, 1, 2, 53, 80]));
+}
+
 struct Graph<'a> {
     objects: &'a Objects,
     manifest: Arc<Manifest>,
@@ -625,16 +711,12 @@ impl Graph<'_> {
         mut visit: impl FnMut(ArcEntry) -> Result<()>,
     ) -> Result<()> {
         let prefix = self.prefix.clone().join(format!("a-{shard}"));
-        for (index, block) in self.manifest.partitions[shard]
-            .arcs
-            .iter()
-            .enumerate()
-            .skip(range.start)
-            .take(range.len())
-        {
-            if frontier.is_some_and(|ids| ids.range(block.first..=block.last).next().is_none()) {
-                continue;
-            }
+        let Some(blocks) = self.manifest.partitions[shard].arcs.get(range.clone()) else {
+            anyhow::bail!("invalid CSR adjacency block range");
+        };
+        for relative in arc_candidates(blocks, frontier) {
+            let index = range.start + relative;
+            let block = &blocks[relative];
             let memory = self.budget.new_empty();
             memory.try_grow(block.decoded_size())?;
             let key = prefix.clone().join(index.to_string());
@@ -1200,6 +1282,7 @@ pub(in crate::admin::cluster) async fn query_csr(
             let prepared = Prepared {
                 aggregate: None,
                 versions,
+                delta_versions: BTreeMap::new(),
                 reservations: Vec::new(),
                 postgres: BTreeMap::new(),
             };

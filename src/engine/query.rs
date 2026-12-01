@@ -599,9 +599,6 @@ impl QueryScope {
                     Err(error) => break Err(DataFusionError::External(error.into())),
                 }
             };
-            if completion.is_err() {
-                scope.options.cancellation.cancel();
-            }
             drop(batches);
             scope.spilled_bytes.store(spilled_bytes(plan.as_ref()), Ordering::Relaxed);
             *scope.finished_ms.lock().expect("elapsed time") = Some(scope.start.elapsed().as_millis() as u64);
@@ -641,8 +638,10 @@ impl QueryScope {
         }));
         let weak = Arc::downgrade(&state);
         let scope = Arc::downgrade(self);
+        let polled_scope = scope.clone();
         let deadline = self.deadline;
         let cancelled = self.options.cancellation.clone();
+        let cancel_failed_stream = cancelled.clone();
         let done = CancellationToken::new();
         let guard = done.clone().drop_guard();
         let stop = done.clone();
@@ -650,8 +649,8 @@ impl QueryScope {
             let error = tokio::select! {
                 biased;
                 _ = stop.cancelled() => return,
-                _ = cancelled.cancelled() => "query cancelled",
                 _ = tokio::time::sleep_until(deadline) => "query deadline exceeded",
+                _ = cancelled.cancelled() => "query cancelled",
             };
             let Some(state) = weak.upgrade() else { return };
             let (stream, waker) = {
@@ -663,6 +662,9 @@ impl QueryScope {
                 state.error = Some(error);
                 (stream, state.waker.take())
             };
+            // A batch can be executing on another thread. Signal cooperative
+            // operators even when the watcher cannot take ownership of the stream.
+            cancelled.cancel();
             // The consumer may have stopped polling under wire backpressure.
             // Dropping the stream releases its leases and reservations here.
             drop(stream);
@@ -697,13 +699,41 @@ impl QueryScope {
                 let polled = stream.as_mut().poll_next(cx);
                 let mut state = state.lock().expect("query output");
                 state.polling = false;
-                if let Some(error) = state.error.take() {
+                let error = state.error.take().or_else(|| {
+                    if Instant::now() >= deadline {
+                        Some("query deadline exceeded")
+                    } else if cancel_failed_stream.is_cancelled() {
+                        Some("query cancelled")
+                    } else {
+                        None
+                    }
+                });
+                if let Some(error) = error {
+                    // A synchronous poll can also delay the watcher on a
+                    // single-threaded runtime. Discard any batch produced late.
+                    state.waker.take();
+                    drop(state);
+                    done.cancel();
+                    cancel_failed_stream.cancel();
+                    if let Some(scope) = polled_scope.upgrade() {
+                        scope
+                            .finished_ms
+                            .lock()
+                            .expect("elapsed time")
+                            .get_or_insert_with(|| scope.elapsed_ms());
+                    }
                     return Poll::Ready(Some(Err(DataFusionError::Execution(error.into()))));
                 }
                 match &polled {
                     Poll::Ready(None | Some(Err(_))) => {
                         state.waker.take();
+                        drop(state);
                         done.cancel();
+                        if matches!(&polled, Poll::Ready(Some(Err(_)))) {
+                            // Stop the watcher before signalling failure so it
+                            // cannot replace the execution error with cancellation.
+                            cancel_failed_stream.cancel();
+                        }
                     }
                     Poll::Pending => {
                         state.waker = Some(cx.waker().clone());
@@ -735,4 +765,68 @@ pub(crate) fn spilled_bytes(plan: &dyn ExecutionPlan) -> u64 {
     plan.children().iter().fold(own, |total, child| {
         total.saturating_add(spilled_bytes(child.as_ref()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn result_deadline_signals_a_cooperative_operator_during_its_poll() -> Result<()> {
+        let admission = Arc::new(Admission::new(EngineLimits::default())?);
+        let options = QueryOptions {
+            timeout: Duration::from_millis(250),
+            ..Default::default()
+        };
+        let caller = options.cancellation.clone();
+        let scope = Arc::new(QueryScope::new(options, &admission).await?);
+        let cancelled = scope.options.cancellation.clone();
+        let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let operator = observed.clone();
+        let stream = poll_fn(move |_| {
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while !cancelled.is_cancelled() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            operator.store(cancelled.is_cancelled(), Ordering::Relaxed);
+            Poll::Ready(None)
+        });
+        let schema = Arc::new(datafusion::arrow::datatypes::Schema::empty());
+        let mut result =
+            scope.expiring_stream(Box::pin(RecordBatchStreamAdapter::new(schema, stream)));
+        let runtime = tokio::runtime::Handle::current();
+        let error = tokio::task::spawn_blocking(move || runtime.block_on(result.try_next()))
+            .await?
+            .expect_err("the deadline must expire during the poll");
+        assert!(error.to_string().contains("deadline exceeded"));
+        assert!(observed.load(Ordering::Relaxed));
+        assert!(!caller.is_cancelled());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn result_drops_a_batch_finished_after_the_deadline_on_the_same_thread() -> Result<()> {
+        let admission = Arc::new(Admission::new(EngineLimits::default())?);
+        let options = QueryOptions {
+            timeout: Duration::from_millis(20),
+            ..Default::default()
+        };
+        let scope = Arc::new(QueryScope::new(options, &admission).await?);
+        let deadline = scope.deadline;
+        let schema = Arc::new(datafusion::arrow::datatypes::Schema::empty());
+        let batch = datafusion::arrow::array::RecordBatch::new_empty(schema.clone());
+        let stream = futures::stream::once(async move {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            Ok(batch)
+        });
+        let mut result =
+            scope.expiring_stream(Box::pin(RecordBatchStreamAdapter::new(schema, stream)));
+        let error = result
+            .try_next()
+            .await
+            .expect_err("the late batch must be dropped");
+        assert!(error.to_string().contains("deadline exceeded"));
+        assert!(result.try_next().await?.is_none());
+        Ok(())
+    }
 }

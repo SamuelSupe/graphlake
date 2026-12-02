@@ -2,10 +2,10 @@
 
 ## v1.1.9
 
-- Reject stale Delta exploration pagination and neighbor search cursors after a table is replaced at the same path with the same commit number. Retain numeric source versions in the API.
+- Check Delta exploration pages and neighbor searches against the table identity and available log evidence, including replacements that reuse a commit number. The API continues to return numeric source versions.
 - Enforce query deadlines during result streaming. Signal cooperative operators on timeout and discard batches produced after the deadline.
-- Rebuild managed multi-file tables from the source even when old Parquet parts are missing, using the committed schema to validate the replacement.
-- Stop pending ownership reads from delaying completed Workers, while preserving ownership checks for heartbeats and terminal writes.
+- Rebuild managed multi-file tables from the source when old Parquet parts are missing and the committed manifest contains the schema needed to validate the replacement.
+- Cancel a Worker’s pending ownership read when execution finishes. Heartbeats and terminal writes still verify the current attempt and claim.
 - Skip CSR adjacency blocks outside the current frontier, including overlapping blocks for high-degree vertices. Batch removal of intermediate objects in distributed PageRank and weakly connected components.
 
 ## v1.1.8

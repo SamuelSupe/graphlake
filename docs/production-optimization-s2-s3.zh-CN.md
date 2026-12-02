@@ -1,5 +1,7 @@
 # GraphLake S2 和 S3 实施与验证记录
 
+本文保留当时的实现与验证记录。测量值对应文中构建、数据集和环境。当前操作和支持边界见 [技术参考](reference.zh-CN.md) 与 [部署指南](deployment.md)。
+
 测试在 OrbStack ARM64 Linux 上运行。SQLite 和 MySQL 以同一 worktree 的 S1 实现为基线，使用同一工具链和调试构建配置。ClickHouse 以同一版本的完整物化路径为对照。结果记录本地测试环境的成本。
 
 ## 来源读取

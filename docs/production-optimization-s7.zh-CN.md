@@ -1,5 +1,7 @@
 # S7 生产监控与发布验收
 
+本文保留当时的实现与验证记录。测量值对应文中构建、数据集和环境。当前操作和支持边界见 [技术参考](reference.zh-CN.md) 与 [部署指南](deployment.md)。
+
 GraphLake 提供运行指标和查询探针。部署侧的独立监控进程采集状态，Prometheus 与 Alertmanager 负责告警规则和通知。
 
 ## 发布门禁

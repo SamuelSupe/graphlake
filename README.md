@@ -15,9 +15,9 @@
 
 Build a graph over existing tables, query it with **Cypher**, **SQL**, or **Gremlin**, and explore nodes and relationships in your browser. Run GraphLake as an embedded Rust engine, a standalone Linux service, or a Coordinator with distributed Workers.
 
-[![English GraphLake Query workbench showing three accounts, four transfers, and the amount on the selected relationship](docs/images/query-workbench-en.jpg)](docs/images/query-workbench-en.jpg)
+[![English GraphLake Query workbench showing three accounts and four transfers](docs/images/query-workbench-en.jpg)](docs/images/query-workbench-en.jpg)
 
-*The Cypher workbench displays the accounts and transfers from the built-in Parquet demo (earlier console layout).*
+*The Cypher workbench displays the accounts and transfers from the built-in Parquet demo.*
 
 ## Try the Parquet demo
 
@@ -29,7 +29,7 @@ WHERE a.tenant_id = 1 AND a.account_id = 10
 RETURN c.account_id AS account, count(*) AS paths, sum(t.amount) AS amount
 ```
 
-The result is account `30`, with two paths and a total amount of `600`.
+The result is account `30`, with two paths and a sum of `600` across their final transfers.
 
 ## What you can do
 
@@ -37,7 +37,7 @@ The result is account `30`, with two paths and a total amount of `600`.
 | --- | --- |
 | **Model** | Map tables to node labels and relationship types with composite keys, property mappings, filters, and business-time rules. Validate and publish drafts or roll back to an archived version. |
 | **Query and explore** | Inspect properties and expand neighbors in the graph view. Set query timeouts, inspect model and source versions, and export results as Arrow IPC. |
-| **Analyze** | Run bounded traversals, shortest paths, PageRank, weakly connected components, community detection, and Node2Vec. Reuse persisted CSR indexes for supported workloads. |
+| **Analyze** | Run bounded traversals, shortest paths, PageRank, weakly connected components, community detection, and Node2Vec through the engine. Cluster CSR supports a subset of these operations. |
 | **Connect AI** | Use [separate MCP services for querying and modeling](docs/mcp.md). Personal AI tokens inherit the owner’s current model permissions and tenant scope. |
 | **Sync locally** | Load selected source columns into managed Parquet tables and refresh them incrementally by key and watermark. |
 | **Operate** | Manage users, service accounts, and model-level roles. Collect audit events, Prometheus metrics, and OTLP signals. Restore from an off-site checkpoint. |
@@ -50,7 +50,7 @@ Open **Local tables** from a graph model to load selected source columns into a 
 
 [![English GraphLake Local tables panel showing a successful four-row sync and a five-minute schedule for transfers_local](docs/images/local-tables-en.jpg)](docs/images/local-tables-en.jpg)
 
-A refresh publishes the new copy atomically. The last committed copy remains available if a load fails before publication. Use a full reload to reflect rows deleted at the source. [Local tables and data sync guide](docs/local-tables.zh-CN.md)
+A refresh publishes the new copy atomically. The last committed copy remains available if a load fails before publication. Use full reconciliation for physical deletes and late changes outside the configured watermark window. Incremental loads can apply an explicit delete marker. [Local tables and data sync guide](docs/local-tables.zh-CN.md)
 
 ## Install on Linux
 
@@ -65,8 +65,8 @@ The GitHub release ships **ARM64 (`aarch64`)** and **AMD64 (`x86_64`)** packages
 - **Direct connectors** — PostgreSQL, MySQL, SQLite, CSV, JSON Lines, Parquet, Iceberg, Delta Lake, Snowflake, BigQuery, ClickHouse, Trino, Spanner, and SAP HANA.
 - **Additional direct connectors** — SQL Server (TDS), Oracle (Oracle Instant Client required), MongoDB, DuckDB, Databricks SQL, Apache Doris, StarRocks, TiDB, OceanBase MySQL mode, and MariaDB.
 - **Per-connection object storage** — S3, MinIO, OSS (S3-compatible authentication), TOS (S3 endpoint), COS, Azure Blob Storage, and GCS. Browse object keys and map Parquet, CSV, or JSON Lines files; credentials remain server-side environment references.
-- **Through Trino** — SQL Server, Oracle, Hive, Hudi, MongoDB, Elasticsearch, and Redshift. The corresponding Trino catalog supplies access to the source. SQL Server and Oracle have dedicated `sqlserver` and `oracle` configuration choices.
-- **Clients** — Browser, HTTP API and MCP, Bolt and Gremlin WebSocket, command line, embedded Rust, and source-built Python and C bindings. Explicit Bolt transactions are available for PostgreSQL and Parquet.
+- **Through Trino** — SQL Server, Oracle, Hive, Hudi, MongoDB, Elasticsearch, and Redshift. The corresponding Trino catalog supplies access to the source. Use `sqlserver`, `oracle` or `mongodb` for their named Trino connectors and the corresponding `*_native` type for direct access.
+- **Clients** — Browser, HTTP API and MCP, Bolt and Gremlin WebSocket, command line, embedded Rust, and source-built Python and C bindings. Explicit read-only Bolt transactions support PostgreSQL and Parquet sources.
 
 In **Data Sources**, use **Configure** on a source row to edit its connection, then save and publish the model draft.
 
@@ -89,12 +89,13 @@ flowchart LR
     Workers <--> State
 ```
 
-Use one `graphlake-admin` process for a standalone deployment. A distributed deployment adds Workers for supported scans, joins, aggregations, and graph operations. Coordinator failover uses etcd for leadership and S3-compatible storage for published control state. Both modes serve read-only queries over data owned by the underlying sources.
+Use one `graphlake-admin` process for a standalone deployment. A distributed deployment adds Workers for supported scans, joins, aggregations, and graph operations. Coordinator failover uses etcd for leadership and S3-compatible storage for published control state. Queries are read-only against the mapped sources. Model publication, synchronization into managed Parquet, and result export write GraphLake-managed data or configured destinations.
 
 ## Documentation
 
 | Guide | Covers |
 | --- | --- |
+| [Bilingual documentation site](https://graphlake-docs.pages.dev/) | English and Simplified Chinese guides, searchable reference, and examples |
 | [Quickstart](docs/quickstart.md) | Build from source, run the Parquet demo, and open the browser workbench |
 | [Deployment](docs/deployment.md) | Linux installation, TLS, upgrade and rollback, monitoring, and recovery |
 | [Cluster reference](deploy/cluster.md) | Coordinator and Worker configuration, distributed execution, failover, and recovery manifests |
@@ -102,5 +103,6 @@ Use one `graphlake-admin` process for a standalone deployment. A distributed dep
 | [Technical reference](docs/reference.zh-CN.md) | Modeling, connectors, query behavior, algorithms, APIs, and bindings |
 | [MCP server](docs/mcp.md) | AI client connection, query and modeling tools, permissions, and protocol scope |
 | [Local tables and data sync](docs/local-tables.zh-CN.md) | Full loads, incremental refresh, scheduling, and snapshot recovery |
-| [Production optimization plan](docs/production-optimization-plan.zh-CN.md) | Proposed source-read, incremental-sync, freshness, algorithm-capacity, recovery, and release-gate improvements |
+| [Business tasks and validation](docs/security-tasks.md) | Evidence-backed tasks, fixed fixtures, and publication and rollback checks |
+| [Production optimization records](docs/production-optimization-plan.zh-CN.md) | Original design, staged implementation notes, and historical validation evidence |
 | [Changelog](CHANGELOG.md) | Release highlights and runtime boundaries |

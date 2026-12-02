@@ -1,6 +1,6 @@
 # 生产监控与恢复检查
 
-在能通过正式地址访问 HTTPS、Bolt 和 Gremlin 的监控主机安装 Python 3。安装包中的 `graphlake-monitor` 使用 Python 标准库，以独立进程检查入口、候选 Coordinator、Worker、模型和备份。示例配置见 [monitor.json](monitor.json)。监控服务默认在回环端口 9337 提供 `/metrics`。Prometheus 在同机抓取，跨主机抓取可用认证隧道。
+在能通过正式地址访问部署已启用协议的监控主机安装 Python 3。安装包中的 `graphlake-monitor` 使用 Python 标准库，以独立进程检查入口、候选 Coordinator、Worker、模型和备份。示例配置见 [monitor.json](monitor.json)。监控服务默认在回环端口 9337 提供 `/metrics`。Prometheus 在同机抓取，跨主机抓取可用认证隧道。
 
 GraphLake 提供健康状态、指标和新鲜度接口。告警规则由部署侧 Prometheus 评估，通知和恢复通知由 Alertmanager 路由。
 
@@ -10,7 +10,7 @@ GraphLake 提供健康状态、指标和新鲜度接口。告警规则由部署�
 4. 将令牌写入 root 所有、权限 0600 的 `/etc/graphlake/monitor.env`。把实例配置放入 `/etc/graphlake/monitor.json`，允许服务账号读取。安装并启动 `graphlake-monitor.service`。备份状态文件由同一主机的 GraphLake 用户读取。异地运行独立的监控进程，并在 Prometheus 中加入对应目标。
 5. 在部署侧按需调整随包的 `prometheus-rules.yaml`，再由 Prometheus 加载。独立监控端的抓取任务名为 `graphlake-monitor`。如抓取实际生产入口的 `/metrics`，使用 `graphlake-active`。两台 Coordinator 的候选端口交给监控进程，避免把等待主权的候选误判为应用不可用。配置 Alertmanager 路由，并开启接收端的恢复通知。
 
-可用 `graphlake-monitor --config /etc/graphlake/monitor.json --once` 检查单轮结果。持续服务使用 `--state-file` 保存故障标签，重启后仍需成功执行已知结果查询才清除原来源故障。正常探针完成后如果来源仍可读但查询返回错误或错值，告警继续保留。HTTP 查询已知的来源连接失败使用 503 和 `source_unavailable`。配置或查询语义错误仍有独立计数 `graphlake_query_errors_total{category="configuration"}`。访问失败不输出令牌、查询文本或连接串。
+可用 `graphlake-monitor --config /etc/graphlake/monitor.json --once` 检查单轮结果。持续服务使用 `--state-file` 保存故障标签，重启后仍需成功执行已知结果查询才清除原来源故障。即使来源探针通过，业务查询返回错误、截断或结果不匹配时，业务查询告警仍保持。HTTP 查询已知的来源连接失败使用 503 和 `source_unavailable`。配置或查询语义错误仍有独立计数 `graphlake_query_errors_total{category="configuration"}`。访问失败不输出令牌、查询文本或连接串。
 
 ## 遥测与备份
 
@@ -23,7 +23,7 @@ graphlake-admin backup verify --file /srv/graphlake-replica/latest.json \
   --status-file /var/lib/graphlake-backups/verify-status.json
 ```
 
-导出失败或副本校验失败会更新状态，但保留上次成功时间。异地备份年龄同时检查成功校验时间和原始归档生成时间。旧格式备份仍可离线校验。无原始时间的档案无法证明达到恢复点预算，重新导出后同步至副本站即可生成完整状态。演练应分别覆盖写入失败、异地副本损坏及备份过期，并在恢复后检查归档校验与告警解除。
+导出失败或副本校验失败会更新状态，但保留上次成功时间。异地备份年龄同时检查成功校验时间和原始归档生成时间。旧格式备份仍可离线校验。带本地表的备份需要同时同步并验证匹配的 `local-<id>` 目录。无原始时间的档案无法证明达到恢复点预算，重新导出后同步至副本站即可生成完整状态。演练应分别覆盖写入失败、异地副本损坏及备份过期，并在恢复后检查归档校验与告警解除。
 
 Coordinator 的回环状态端口同时提供 `/metrics`。各节点应分别以固定的 Prometheus 实例标签抓取。设置 `GRAPHLAKE_HA_METRICS_FILE=/var/lib/graphlake/ha-metrics.json`，使用每个节点独立的本地可写文件，以便在失权退出、由 systemd 重启为候选节点后继续暴露计数。主权暂不明时，`/status` 返回 `leader_uncertain`，`ready=false`。
 
@@ -37,7 +37,7 @@ Coordinator 的回环状态端口同时提供 `/metrics`。各节点应分别以
 
 ## 本地表、CSR 与磁盘预算
 
-在 `freshness` 中按已发布模型配置观察、全量对账和 CSR 的最大年龄，单位为秒。启用 `require_current_csr` 时，CSR 还须对应当前模型引用的本地代次。根据同步周期和实际容忍的撤权延迟设置阈值。手动加载的模型可省略自动同步预算。缺少提交代次或要求的时间戳会触发告警。布置多个监控站点时，各站独立使用查询服务账号。
+在监控进程的 `monitor.json` 中，按模型 ID 在 `freshness` 下配置 `max_observation_age_seconds`、`max_reconciliation_age_seconds` 和 `max_csr_age_seconds`，单位为秒。它们控制监控告警。查询拒绝策略在模型 YAML 的 `freshness.policy` 中设置。启用 `require_current_csr` 时，CSR 还须对应当前模型引用的本地代次。根据同步周期和实际容忍的撤权延迟设置阈值。手动加载的模型可省略自动同步预算。缺少提交代次或要求的时间戳会触发告警。布置多个监控站点时，各站独立使用查询服务账号。
 
 监控从同一个业务入口读取 `/api/v1/models/<model>/freshness`，校验响应对应本轮发现的发布版本。告警标签包含模型、来源和失败原因。导入的旧状态可能没有观测或对账时间。先执行成功的全量对账，再判断撤权是否进入本地副本。CSR 过期或构建失败时，检查该端点的 `csr` 与 `refresh`，并在新代次上重跑已知结果查询。告警回到正常后，Prometheus 会把该失败序列标记为过期。
 

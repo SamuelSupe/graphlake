@@ -4,11 +4,19 @@ The v1.1.9 release provides Linux packages for `aarch64` (ARM64) and `x86_64` (A
 
 ## Standalone service
 
-Download both files for the host architecture from the [v1.1.9 release](https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.9). Run the commands below in the download directory. Set `artifact` to the actual archive filename without `.tar.gz`.
+For a fresh installation, download the archive and checksum for the host architecture. The middle part of the filename is derived from the source archive SHA-256 in `BUILD-INFO`. Run these commands in a download directory and continue with installation after verification reports `OK`. [v1.1.9 release assets](https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.9)
 
 ```sh
-artifact=graphlake-v1.1.9-SOURCE_SHA12-linux-$(uname -m)
+artifact=graphlake-v1.1.9-9e0fb77afe9e-linux-$(uname -m)
+base=https://github.com/SamuelSupe/graphlake/releases/download/v1.1.9
+curl -fLO "$base/$artifact.tar.gz"
+curl -fLO "$base/$artifact.tar.gz.sha256"
 sha256sum -c "$artifact.tar.gz.sha256"
+```
+
+In the same shell, install the release into a new directory.
+
+```sh
 release_dir="/opt/graphlake/releases/${artifact#graphlake-}"
 
 if ! id graphlake >/dev/null 2>&1; then
@@ -41,7 +49,7 @@ The service listens on loopback. For remote browser access, use an SSH tunnel (`
 
 ## Distributed deployment and failover
 
-Run Workers on private endpoints and configure the Coordinator with the cluster YAML. All nodes should use the same GraphLake build and have access to the data referenced by the published model.
+Run Workers on private endpoints and configure the Coordinator with the cluster YAML. All nodes should use the same GraphLake build. Each Worker needs the published model, source credentials, and access to the referenced data. A Worker reads relative file paths under its own `--source-dir`; filesystem local-table replicas need the same absolute paths.
 
 For shared S3 storage, set `GRAPHLAKE_CLUSTER_S3_BACKEND=opendal` in the environment of Coordinators, Workers, and backup and restore commands to opt in to OpenDAL. The default is `object_store`. To switch back, remove the variable or set it to `object_store` and restart those processes against the same bucket, prefix, and etcd cluster. [S3 backend settings](../deploy/cluster.md)
 
@@ -51,14 +59,14 @@ For Coordinator failover, provision an etcd quorum and S3-compatible shared cont
 
 - Use `/healthz` to confirm the build and `/readyz` for service readiness. Run published-model probes and known-result queries through the client-facing entry point. [Monitoring reference](../deploy/monitoring.md)
 - Load the shipped Prometheus rules and configure the monitoring process for each role. Enable OTLP metrics, logs, and traces through Runtime Settings or a process-local telemetry YAML file. [Telemetry reference](../deploy/README.md#opentelemetry-上报)
-- Schedule control-state and local-table export and coordinate any PostgreSQL and external Parquet snapshots at a known recovery point. Use the recovery manifest to bind the control archive, the PostgreSQL archive and relations, the Parquet objects, and expected query results. Synchronize the control JSON and its matching `local-<id>` directory, when present, to an independent site.
+- In Coordinator HA, schedule control-state and local-table export and coordinate any PostgreSQL and external Parquet snapshots at a known recovery point. In standalone mode, take an offline copy of the catalog and back up external data separately. Use the recovery manifest to bind the control archive, the PostgreSQL archive and relations, the Parquet objects, and expected query results. Synchronize the control JSON and its matching `local-<id>` directory, when present, to an independent site.
 - Prepare a fresh target namespace, an empty PostgreSQL database when the manifest includes one, and the read-only off-site backup inbox. Open the target's HTTPS `/recovery` page, choose a checkpoint, follow import progress, and run acceptance. Cutover is permitted after the expected query succeeds and the actual HTTPS business endpoint is ready. [Restore configuration and manifest format](../deploy/cluster.md#绑定恢复点并开放入口)
 
 ## Upgrade and rollback
 
 Keep the previous archive and the existing `/opt/graphlake/current` target. Back up the complete catalog directory, credentials, and any externally stored datasets before installation.
 
-For standalone upgrades, include `catalog/.graphlake-local/` in the offline catalog backup. The HA backup exports the committed local-table files and restores them through the recovery page or CLI. Restore the pre-upgrade catalog when rolling back the service. Filesystem replicas use the same absolute paths on Coordinators and Workers. [S3-managed local tables](../deploy/cluster.md#s3-托管本地表) use logical references and can run on Workers without a shared source mount. [Local table storage and recovery](local-tables.zh-CN.md#存储与部署)
+For standalone upgrades, include `catalog/.graphlake-local/` in the offline catalog backup. The HA backup exports committed local-table files alongside the control JSON. The recovery page or CLI restores the pair. Restore the pre-upgrade catalog when rolling back the service. Filesystem replicas use the same absolute paths on Coordinators and Workers. [S3-managed local tables](../deploy/cluster.md#s3-托管本地表) use logical references and can run on Workers without a shared source mount. [Local table storage and recovery](local-tables.zh-CN.md#存储与部署)
 
 Stop the standalone service, unpack the new release into a separate directory, update the systemd unit if needed, and atomically switch `current`. Start the service and verify the reported build, the published model revision, and a known-result query. To roll back, stop the service, switch `current` and the unit back to the previous version, and restore the matching saved catalog if its state changed. [Detailed upgrade procedure](../deploy/README.md#升级回退与恢复)
 
@@ -68,7 +76,7 @@ Use the live graph for SCD2 queries that evaluate date or timestamp validity at 
 
 ## Build a package from source
 
-GitHub runs the [regression workflow](../.github/workflows/regression.yml) for pull requests and pushes to main. The [release workflow](../.github/workflows/release-build.yml) records the same commit, lockfile and fixture digests before producing Debian 12 ARM64 and AMD64 candidates. It starts each extracted archive to check its binaries, web assets, local data sync and crash recovery. Final release artifacts require the rolling-upgrade, rollback, soak, pinned-generation recovery and language binding gates. The scheduled run retains candidate evidence. Repository branch protection controls which checks a pull request must pass before merging.
+GitHub runs the [regression workflow](../.github/workflows/regression.yml) for pull requests and pushes to main. The [release workflow](../.github/workflows/release-build.yml) records the same commit, lockfile and fixture digests before producing Debian 12 ARM64 and AMD64 candidates. The workflow starts each extracted archive to check its binaries, web assets, local data sync and crash recovery. Final release artifacts require the rolling-upgrade, rollback, soak, pinned-generation recovery and language binding gates. The scheduled run retains candidate evidence. Repository branch protection controls which checks a pull request must pass before merging.
 
 To run the service checks on a Linux test machine, use the fixture containers and the same test entry point.
 
@@ -84,4 +92,4 @@ On Debian 12, install Rust 1.95 or later, a native C/C++ toolchain, binutils, LL
 RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.9 dist
 ```
 
-Run this on each target architecture or provide the corresponding cross linker and Rust target, then set `GRAPHLAKE_BUILD_TARGET` to `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. The script checks the architecture, embedded source version, and glibc baseline and writes an accompanying source archive and checksums.
+Build natively on each target architecture. For cross-compilation, install the corresponding Rust target, Debian 12 target system libraries and cross linker, then set `GRAPHLAKE_BUILD_TARGET` to `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. The script checks the architecture, embedded source version, and glibc baseline and writes an accompanying source archive and checksums.

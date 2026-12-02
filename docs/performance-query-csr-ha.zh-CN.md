@@ -1,5 +1,7 @@
 # 查询、CSR 与 HA 慢盘验证
 
+本文保留当时的实现与验证记录。测量值对应文中构建、数据集和环境。当前操作和支持边界见 [技术参考](reference.zh-CN.md) 与 [部署指南](deployment.md)。
+
 基线为 `main` 的 `c485fb0693c2be6c22dddaa8f8d3023f930eb7bf`。两版在同一台 OrbStack Ubuntu ARM64 虚拟机使用相同 Cargo.lock、Rust 工具链、开发构建和输入文件运行。耗时取三次测量的中位数。冷查询指新建引擎后第一次访问该模型，操作系统页缓存未清空。
 
 ## 文本预览

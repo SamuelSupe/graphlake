@@ -1,5 +1,7 @@
 # GraphLake S4 和 S5 实施与验证记录
 
+本文保留当时的实现与验证记录。测量值对应文中构建、数据集和环境。当前操作和支持边界见 [技术参考](reference.zh-CN.md) 与 [部署指南](deployment.md)。
+
 环境为 OrbStack ARM64 Linux。算法对照使用同一 worktree 的已有 S1 二进制与本次构建。Worker 对照固定一次生成的 SQLite 和四份 Parquet 数据、查询、分区数和输出顺序。以下数据来自同一台宿主机。
 
 ## 撤权、对账与严格查询

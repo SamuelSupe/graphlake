@@ -1,16 +1,23 @@
 # GraphLake 生产性能与可靠性优化方案
 
-设计日期为 2026-11-16，代码基线为 `8189ac391ea3ef81e79a7864ba845e53a1bb7a2a`。实施与实测见 [S0 和 S1 验证记录](production-optimization-s0-s1.zh-CN.md)、[S2 和 S3 验证记录](production-optimization-s2-s3.zh-CN.md)、[S4 和 S5 验证记录](production-optimization-s4-s5.zh-CN.md)、[S6 备份恢复验证记录](production-optimization-s6.zh-CN.md)及 [S6 托管本地表验证记录](production-optimization-s6-managed.zh-CN.md)，实现位于 `codex/production-optimization-plan`。
+本文保留 2026-11-16 的原始设计，代码基线为 `8189ac391ea3ef81e79a7864ba845e53a1bb7a2a`。这里的目标、阶段门槛和数值是当时的设计输入。配置、支持边界和操作步骤以当前指南为准。
+
+| 阶段 | 验证记录 | 当前操作文档 |
+| --- | --- | --- |
+| S0–S3 来源扫描与增量写入 | [S0–S1](production-optimization-s0-s1.zh-CN.md)、[S2–S3](production-optimization-s2-s3.zh-CN.md) | [查询语义](reference.zh-CN.md#查询语义与资源控制)、[本地表](local-tables.zh-CN.md) |
+| S4–S5 对账、新鲜度和算法 | [S4–S5](production-optimization-s4-s5.zh-CN.md) | [业务时间与新鲜度](reference.zh-CN.md#多表图映射与业务时间)、[分区图执行](../deploy/cluster.md#分区图执行) |
+| S6 状态备份与托管副本 | [备份恢复](production-optimization-s6.zh-CN.md)、[托管副本](production-optimization-s6-managed.zh-CN.md) | [集群恢复](../deploy/cluster.md#在线控制状态备份与恢复) |
+| S7 监控与发布 | [S7](production-optimization-s7.zh-CN.md) | [部署](deployment.md)、[监控](../deploy/monitoring.md) |
 
 目标是同时降低小结果查询与小批同步的实际成本，并让数据新鲜度、算法规模和恢复能力成为可验证的产品契约。在核心门禁、主要连接器下推、本地同步、数据可信度与恢复闭环验收前，暂停新增连接器。
 
 优先顺序：先建立回归和成本基线，再减少来源读取，随后解决 UUID 与复合键增量写入，补齐删除对账和 CSR 新鲜度，最后完成算法容量与集群存储恢复。能力说明及资源预检可以提前落地；不要用提高默认预算掩盖成本问题。
 
-## 1 当前实现与问题边界
+## 1 设计基线与问题边界
 
 本节描述 `8189ac3` 的设计基线。实施进度和对应的实测结果见上方验证记录。
 
-| 问题 | 当前实现 | 设计结论 |
+| 问题 | 当时的实现 | 设计结论 |
 | --- | --- | --- |
 | 返回一行仍完整读取 | `read_filters::query_filter` 保留业务键条件；通用 `sql_term` 只处理可表示的整数比较及 NULL。SQLite、MySQL 和 ClickHouse 在返回 TableProvider 前完成快照物化 | 普通属性、类型、LIMIT 与校验必须一起处理；协议本身分批读取不等于查询执行流式化 |
 | 时间戳水位全读 | `load.rs` 显式传给来源的水位仅含部分整数类型；其余在 DataFrame 上过滤 | MySQL 时间戳需要显式类型化下推。PostgreSQL 虽有延迟 TableProvider，但当前 `predicate` 同样未实现 Date/Timestamp 操作数，不能视为已经解决 |

@@ -1,28 +1,36 @@
 # GraphLake 单机 Linux 部署
 
-服务包含管理界面、HTTP API，以及可选的 Bolt 和 Gremlin 客户端入口。HTTP 与 Bolt 均监听 `127.0.0.1`。同机客户端可直接连接；远程维护可用 SSH 将对应端口转发到本机的相同端口，例如 `ssh -N -L 7337:127.0.0.1:7337 -L 7687:127.0.0.1:7687 graph-host`。管理界面和客户端在本机仍使用 `127.0.0.1`。部署边界为受信任的单机或 SSH 隧道，回环传输使用明文协议。
+服务包含管理界面、HTTP API，以及可选的 Bolt 和 Gremlin 客户端入口。HTTP 与 Bolt 均监听 `127.0.0.1`。同机客户端可直接连接；远程维护可用 SSH 将已启用的端口转发到本机的相同端口，例如 `ssh -N -L 7337:127.0.0.1:7337 -L 7687:127.0.0.1:7687 graph-host`。管理界面和客户端在本机仍使用 `127.0.0.1`。部署边界为受信任的单机或 SSH 隧道，回环传输使用明文协议。
 
 同一个管理后台二进制也支持[多 Worker 部署](cluster.md)。
 
 ## 构建与安装
 
-Linux 安装包以 Debian 12（glibc 2.36）为兼容基线，提供 ARM64 和 x86_64 两种架构。构建时在 Debian 12 安装 Rust、C/C++ 工具链、LLD 和 Node.js 24，在仓库根目录运行 `RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.9 dist`。输出文件名包含发行标签、源归档 SHA-256 的前 12 位和架构。可设置 `GRAPHLAKE_BUILD_TARGET` 指定 `aarch64-unknown-linux-gnu` 或 `x86_64-unknown-linux-gnu`，交叉构建使用对应 Rust 目标和 Debian 12 的目标链接器及系统库。可用 `GRAPHLAKE_WEB_DIST` 复用同一份前端产物。打包会拒绝要求高于 glibc 2.36 的二进制。
+Linux 安装包以 Debian 12（glibc 2.36）为兼容基线，提供 ARM64 和 x86_64 两种架构。构建时在 Debian 12 安装 Rust 1.95 或更新版本、C/C++ 工具链、binutils、LLD、Git 和 Node.js 24，在仓库根目录运行 `RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.9 dist`。输出文件名包含发行标签、源归档 SHA-256 的前 12 位和架构。可设置 `GRAPHLAKE_BUILD_TARGET` 指定 `aarch64-unknown-linux-gnu` 或 `x86_64-unknown-linux-gnu`，交叉构建使用对应 Rust 目标和 Debian 12 的目标链接器及系统库。可用 `GRAPHLAKE_WEB_DIST` 复用同一份前端产物。打包会拒绝要求高于 glibc 2.36 的二进制。
 
 包内含两个 Rust 可执行文件、构建后的网页、systemd 单元和 `BUILD-INFO`。构建信息记录基础提交、完整工作树源归档的摘要、目标、打包环境的工具链以及产物哈希。两个二进制的 `--version` 与 HTTP `/healthz` 的 `build` 字段带同一个构建标识。带未提交改动的构建也会附上对应源码归档。复用 `GRAPHLAKE_BIN_DIR` 时，打包会校验二进制的目标架构和构建标识，并在 `binary_origin` 标记为 `prebuilt`。
 
-在目标机执行以下命令。已有 `graphlake` 系统用户时跳过 `useradd`。`dist` 中的包应先通过受信任渠道传输，校验文件用于检查传输完整性。
+以下是首次安装步骤。先下载或传输当前架构的压缩包及其校验文件，在下载目录执行校验。示例使用 v1.1.9 的正式包名。自行打包时，将 `artifact` 改为实际文件名，去掉 `.tar.gz`。已有服务请先按升级步骤停机和备份。[v1.1.9 发布资产](https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.9)
 
 ```sh
-release=v1.1.9-SOURCE_SHA12
-artifact=graphlake-$release-linux-$(uname -m)
+artifact=graphlake-v1.1.9-9e0fb77afe9e-linux-$(uname -m)
 sha256sum -c "$artifact.tar.gz.sha256"
-sudo useradd --system --user-group --home-dir /var/lib/graphlake --shell /usr/sbin/nologin graphlake
+```
+
+确认校验报告 `OK` 后，在同一个 shell 继续。
+
+```sh
+release_dir="/opt/graphlake/releases/${artifact#graphlake-}"
+if ! id graphlake >/dev/null 2>&1; then
+  sudo useradd --system --user-group --home-dir /var/lib/graphlake \
+    --shell /usr/sbin/nologin graphlake
+fi
 sudo install -d -m 0755 /opt/graphlake/releases
 sudo install -d -m 0700 -o graphlake -g graphlake /var/lib/graphlake /var/lib/graphlake/catalog
 sudo install -d -m 0750 /etc/graphlake
-sudo mkdir -- "/opt/graphlake/releases/$release"
-sudo tar -xzf "$artifact.tar.gz" --strip-components=1 -C "/opt/graphlake/releases/$release"
-sudo ln -s "releases/$release" /opt/graphlake/current.next
+sudo mkdir -- "$release_dir"
+sudo tar -xzf "$artifact.tar.gz" --strip-components=1 -C "$release_dir"
+sudo ln -s "$release_dir" /opt/graphlake/current.next
 sudo mv -Tf /opt/graphlake/current.next /opt/graphlake/current
 sudo install -m 0644 /opt/graphlake/current/graphlake.service /etc/systemd/system/graphlake.service
 sudo -u graphlake /opt/graphlake/current/bin/graphlake-admin --catalog-dir /var/lib/graphlake/catalog auth init
@@ -41,7 +49,7 @@ SQL Server 使用内置 TDS 驱动，MongoDB 使用内置 MongoDB 驱动，DuckD
 
 ## HTTPS 入口
 
-使用 `--public-url https://graphlake.example` 配置浏览器实际访问的 HTTPS 来源，有自定义端口时将端口写入该 URL。反代负责 TLS，保留原始 `Host`、`Origin` 和 WebSocket 升级请求，后端监听本机回环地址。管理会话 Cookie 带 `Secure`、`HttpOnly` 和 `SameSite=Strict`。转发头不会改变允许的主机名或来源。入口可使用安装包附带的 [HAProxy 配置](haproxy.cfg)，单机时将主后端改为 `127.0.0.1:7337` 并移除备用后端。多 Coordinator 模式见 [故障接管](cluster.md#coordinator-故障接管)。
+使用 `--public-url https://graphlake.example` 配置浏览器实际访问的 HTTPS 来源，有自定义端口时将端口写入该 URL。反代负责 TLS，保留原始 `Host`、`Origin` 和 WebSocket 升级请求，后端监听本机回环地址。管理会话 Cookie 带 `Secure`、`HttpOnly` 和 `SameSite=Strict`。转发头不会改变允许的主机名或来源。可参考随包的 [HAProxy 配置](haproxy.cfg) 配置 TLS 和 WebSocket 转发。单机 HTTP 后端使用 `127.0.0.1:7337`，就绪检查用 `/readyz`，移除 HA 恢复后端、VIP 探针和备用节点。若启用 Bolt，单独配置 TLS 前端与本机 Bolt 后端。多 Coordinator 入口配置见 [故障接管](cluster.md#coordinator-故障接管)。
 
 ## 客户端接入
 
@@ -116,7 +124,7 @@ Bolt 按 `PULL` 传输结果，Gremlin 以状态 206 传输中间批次，每批
 
 ## 运行检查
 
-这些路由接受服务公布的 `127.0.0.1:<端口>` Host，可由同机探针访问。它们不返回模型名称、连接凭据或查询内容。
+探针可用服务公布的 `127.0.0.1:<端口>` Host 从本机访问。模型探针返回模型版本、来源别名及 Worker 状态；探针响应不含连接凭据和查询内容。
 
 | 路由 | 判定 |
 | --- | --- |
@@ -125,15 +133,15 @@ Bolt 按 `PULL` 传输结果，Gremlin 以状态 206 传输中间批次，每批
 | `GET /api/v1/models/{id}/readiness` | 检查生效版本的来源访问和跨源映射类型。集群要求所有已配置的 Worker 通过同版本检查。全部通过返回 200，发现故障返回 503，未发布返回 409 |
 | `GET /metrics` | Prometheus 文本。进程运行时长、查询槽、共享槽内活跃和排队查询、管理 HTTP 状态类别及总耗时、驱动查询按协议和结果计数 |
 
-查询最多排队 16 个。导出有一个执行槽，下载有两个执行槽，同一身份最多占用一个下载槽。导出和下载各最多排队 4 个。每个阶段等待上限 500 毫秒，并计入请求超时。队列已满或到达等待上限返回 429。请求在自己的期限内耗尽时间时返回超时。未领取的导出文件最多保留 4 份、合计 1 GiB，超过预算先淘汰最早生成的文件。票据最多有效 60 秒。已开始的下载在连续 60 秒无数据进展时释放下载槽。
+查询最多排队 16 个。导出有一个执行槽，下载有两个执行槽，同一身份最多占用一个下载槽。导出和下载各最多排队 4 个。每个阶段等待上限 500 毫秒，并计入请求超时。队列已满或到达等待上限返回 429。请求在自己的期限内耗尽时间时返回超时。未领取的导出文件最多保留 4 份、合计 1 GiB，超过预算时可淘汰同一身份最早生成的文件，其他身份已占满配额时本次导出返回繁忙。票据最多有效 60 秒。已开始的下载在连续 60 秒无数据进展时释放下载槽。
 
-`/readyz` 是服务级探针，降级时给出 `published_models` 和 `unavailable_models` 数量。模型探针需要管理员会话或已授权的服务账号，返回 `model_revision` 和按来源别名组织的布尔值。它检查映射的表、字段、Parquet 对象元数据和关系端点类型。PostgreSQL 执行零行只读查询以验证权限。集群的 `workers` 按配置顺序返回每个 Worker 的检查结果，Worker 从共享存储读取发布归档，并使用自己的来源凭据和路径。探针使用独立执行槽，单次预算最多五秒。这些检查覆盖来源读取与映射结构，数据完整性检查走模型的数据校验流程。
+`/readyz` 是服务级探针，降级时给出 `published_models` 和 `unavailable_models` 数量。模型探针需要有该模型探针权限的会话或查询服务账号，返回 `model_revision` 和按来源别名组织的布尔值。它检查映射的表、字段、Parquet 对象元数据和关系端点类型。PostgreSQL 执行零行只读查询以验证权限。集群的 `workers` 按配置顺序返回每个 Worker 的检查结果，Worker 从共享存储读取发布归档，并使用自己的来源凭据和路径。探针使用独立执行槽，单次预算最多五秒。这些检查覆盖来源读取与映射结构，数据完整性检查走模型的数据校验流程。
 
-停止服务时先拒绝新的业务请求，再取消活跃查询并给 HTTP 请求最多 10 秒退出。使用 `systemctl stop` 获取备份一致点。 本地表副本、同步配置和任务历史保存在 `catalog/.graphlake-local/`，须随整个 catalog 一起备份。加载过程还需要来源暂存和新副本空间；使用集群 Worker 时，该目录必须在所有读取节点以相同绝对路径可用。详见[本地表存储与部署](../docs/local-tables.zh-CN.md#存储与部署)。
+停止服务时先拒绝新的业务请求，再取消活跃查询并给 HTTP 请求最多 10 秒退出。用 `systemctl stop` 获取文件模式的备份一致点。随 catalog 一起备份 `catalog/.graphlake-local/` 中的副本、配置和历史。为暂存和新副本预留磁盘。跨节点读取文件模式副本时，所有读取节点都需要相同的绝对路径。S3 托管副本使用独立的集群备份流程。详见[本地表存储与部署](../docs/local-tables.zh-CN.md#存储与部署)。
 
 在模型版本历史中选择「下线模型」，或向 `POST /api/v1/models/{id}/unpublish` 提交当前 `active_revision`。下线立即拒绝新查询、导出及邻居展开，保留草稿、版本历史和已生成的结果。收到下线前已接收的查询可继续完成。从历史回退或发布草稿可重新上线。驱动监听可随下线后的模型重启，模型重新上线后即可继续使用。
 
-活动归档丢失或损坏时，后台继续启动，受影响模型的业务请求返回 `503 model_archive_unavailable`。模型列表、详情和服务日志标出故障。可回退到健康版本，或在版本历史上传原始备份 YAML。等效 API 为 `PUT /api/v1/models/{id}/history/{revision}`，正文为 `{"yaml":"…"}`，要求管理员会话和准确匹配的内容哈希。修复当前版本即时恢复查询。若版本清单本身损坏，从备份恢复对应的 `.graphlake-{id}.json`。归档恢复会拒绝符号链接，遇到被替换成符号链接的文件应先在宿主机处理。
+活动归档丢失或损坏时，后台继续启动，受影响模型的业务请求返回 `503 model_archive_unavailable`。模型列表、详情和服务日志标出故障。可回退到健康版本，或在版本历史上传原始备份 YAML。等效 API 为 `PUT /api/v1/models/{id}/history/{revision}`，正文为 `{"yaml":"…"}`，要求模型发布权限及准确匹配的内容哈希。修复当前版本即时恢复查询。若版本清单本身损坏，从备份恢复对应的 `.graphlake-{id}.json`。归档恢复会拒绝符号链接，遇到被替换成符号链接的文件应先在宿主机处理。
 
 ## 升级、回退与恢复
 

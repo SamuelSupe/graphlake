@@ -1,10 +1,18 @@
 # GraphLake 技术参考
 
-GraphLake 是单进程、只读的 Rust 图分析引擎。Rust API、CLI、Python 绑定和 C ABI 共享同一套引擎。引擎支持关系库、文档库、文件、数据湖与数仓的直接读取，包括 SQL Server、Oracle、MongoDB、DuckDB、Doris、StarRocks 和 Databricks 等扩展来源；也可通过 Trino Catalog 读取 SQL Server、Oracle、Hive、Hudi、MongoDB、Elasticsearch 和 Redshift。各连接器的配置、运行依赖和读取边界见下文。Cypher 和只读 Gremlin 通过 DataFusion 执行关联、过滤和聚合。有界遍历可以从索引批量查边、扫描构建 CSR，或读取已发布的 CSR 代次。图投影支持多种节点与边标签，可运行 PageRank、弱连通分量、加权路径、Louvain、Leiden 和 Node2Vec。
+本参考以 GraphLake v1.1.9 为基准。GraphLake 的 Rust 引擎在现有表上建立只读图映射。CLI、Rust API、Python 绑定和 C ABI 共用引擎。管理服务可单机运行，也可由 Coordinator 将符合条件的查询交给 Worker，并为部分查询启用跨 Worker 执行。
+
+| 入口 | 使用范围 |
+| --- | --- |
+| CLI、Rust、Python、C | 直接读取 Catalog YAML。各入口的查询、缓存和算法方法见下文 |
+| 浏览器和 HTTP API | 编辑模型草稿、发布并查询生效版本，查看图结果、探索邻域、下载 Arrow |
+| Bolt、Gremlin WebSocket | 可选的只读驱动入口，由 Coordinator 或单机服务执行 |
+| MCP | 按授权提供发布模型查询、业务任务及草稿建模。见 [MCP 接入](mcp.md) |
+| 分区 CSR | 对固定模型与来源快照执行受支持的图操作。见 [集群参考](../deploy/cluster.md#分区图执行) |
 
 ## 本地运行
 
-使用 Rust 1.95 或更新版本。示例在新目录生成两份 Parquet 和一份图映射。
+在 Linux 中使用 Rust 1.95 或更新版本及 C/C++ 工具链。示例在新目录生成两份 Parquet 和一份图映射。
 
 ```sh
 cargo run --locked --example demo -- /tmp/graphlake-demo
@@ -37,81 +45,55 @@ cargo run --locked --features admin --bin graphlake-admin -- \
   --catalog-dir /tmp/graphlake-admin-demo --assets-dir web/dist
 ```
 
-管理后台默认使用英文，可在登录页或主导航中选择「English」或「简体中文」。窄屏可点击 GraphLake 旁的导航按钮查看工作区和语言入口。切换语言会重新加载当前页面，浏览器会记住选择。主导航的主题开关支持浅色与深色模式，并记住浏览器内的选择。工作区存在未保存的修改时，浏览器会提示确认。
+### 登录和工作区
 
-图模型目录为空时，管理员可点「探索订单示例」，切换订单查看本人付款、他人代付和缺少付款记录三种情况，展开「查看来源记录」核对订单、客户和付款表。示例在浏览器内查看，无需凭据，也不会创建模型。选「连接数据源」可先配置数据库或文件，点「添加到草稿」后进入建模画布。草稿以数据源名作为初始名称，自动分配模型标识。也可选「导入 YAML」或「新建空白模型」自行指定标识。
+在 [本机管理后台](http://127.0.0.1:7337/) 使用 `admin` 登录。服务监听 IPv4 回环，`--port` 可改端口。远程访问使用 SSH 隧道或设置 `--public-url` 并部署 HTTPS 反代。后台默认英文，语言和主题由浏览器记住。窄屏从主导航菜单进入相应工作区。
 
-管理后台支持自定义角色及成员管理。角色按模型授予查询、导出、建模、发布和只读审计权限。参见 [用户与角色](../deploy/README.md#用户与角色) 和 [集群灾备](../deploy/cluster.md#在线控制状态备份与恢复)。
+模型文件命名为 `<标识>.yaml`。标识最多 64 位，以 ASCII 字母或数字开头，可包含下划线和连字符。数据文件相对路径以模型目录为基准，已发布配置从归档解析时仍使用原来源根目录。连接凭据以服务进程中的环境变量提供。网页需由独立的 `--assets-dir` 提供入口页和 `assets/`。
 
-图模型列表支持按名称或标识搜索，以及「全部」「已发布」「未发布」「需处理」筛选。「发布状态」与「草稿校验」分别显示；草稿校验失败不代表生效版本已下线。「需处理」包含草稿校验失败和版本存储异常的模型，可与发布状态重叠。具有查询权限的已发布模型提供直接「查询」入口；版本存储异常时不显示该入口。无匹配结果时可「清除筛选」返回完整列表，列表旁可刷新模型。目录默认以卡片显示模型，可切换为列表比较各模型的结构、发布状态与草稿校验。页首统计当前工作区可见的模型数和各模型数据源、节点标签、边类型的数量之和。筛选只影响下方结果。窄屏下列表按条目排列，点击顶部导航菜单切换工作区。界面使用 GraphLake 标志中的蓝色（`#2359F2`）标记当前导航和主要操作，绿色标记已发布或校验通过。
+首次运行前对同一目录执行 `auth init`。迁移已有认证的目录时保留 `.graphlake-auth/`。在终端输入并确认 15–128 个字符的密码。重置密码前停止服务，执行 `graphlake-admin --catalog-dir <目录> auth reset-password`。单机凭据使用 Argon2id 和随机盐，目录和凭据文件在 Unix 上分别为 `0700`、`0600`。文件锁要求后台和凭据命令在同一操作系统环境运行。认证开发模式 `--insecure-dev` 只用于未初始化凭据的回环测试目录。
 
-在当前页面会话内，从列表打开模型后返回，会恢复该工作区的搜索、筛选、视图和滚动位置；主导航以图模型目录为入口，只有查询权限的用户可打开查询目录；进入模型后在模型名称下方切换图模型、数据源、查询。新建或尚未发布的模型显示「添加数据源 → 定义节点与边 → 保存草稿 → 发布模型」指引（需要业务校验时最后一步为「预览并发布」），缺少来源表、节点业务键或边端点时提示下一步，并可直接打开对应配置。边是可选项，只有节点的模型也可以发布和查询；结构有效的离线来源草稿仍可保存。
+单机会话 Cookie 使用 `HttpOnly`、`SameSite=Strict`，名称包含端口。配置公开 HTTPS 地址时加 `Secure`。会话在闲置 30 分钟、建立满 8 小时或登出后失效。单机重启需重新登录，HA 可保留已提交的会话状态。角色按模型授予查询、导出、建模、发布和只读审计能力。运行配置提供遥测、健康检查、备份恢复、MCP 服务入口。相关操作见 [权限与部署参考](../deploy/README.md#用户与角色)。
 
-在建模画布可以拖动节点，已有边和标签会随节点更新。聚焦节点后也可用方向键移动，或选择「移动选中节点」后点击画布空白处。手动位置保留在当前模型编辑会话中，可用「自动排列节点」恢复当前布局。点击「连线建边」后依次选择起点和终点，或点击节点旁的「＋」直接从该节点开始。画布预览方向，允许连接到同一节点；Esc 可取消。在弹窗中确认边名和端点后将边加入草稿，再配置来源表与端点字段并保存。
+### 数据源、草稿与发布
 
-管理员可从主导航的「Overview」查看平台概览。页面显示当前服务入口的就绪状态和版本，以及当前进程的运行时间、查询并发与排队、HTTP 5xx 累计次数、遥测上报及备份记录。「需关注」汇总已知的运行异常和待生效配置，并可跳到对应详情。概览可见时每 30 秒采集一次，也可手动刷新。
+1. 从模型目录打开模型。在空目录可连接数据源、导入 YAML 或创建空白模型，也可浏览无需凭据的订单示例。目录支持按名称、标识和状态筛选，发布状态和草稿校验状态分别显示。
+2. 在「数据源」配置连接器，浏览表和字段，将连接保存到草稿。凭据填写环境变量名。可按模型搜索已配置的数据源，并从来源行跳到引用它的节点或边。各连接器提供的浏览层级与配置方式见 [图映射与连接器](#图映射与连接器)。
+3. 在「图模型」维护同一份画布和 YAML 草稿。节点至少一个，边可选。映射业务键、属性和端点，可为多个输入分别指定列映射、类型转换、过滤和重复键策略。窄屏可从「浏览模型」打开节点、边和本地表列表。
+4. 用「保存草稿」或 Cmd/Ctrl+S 保存结构有效的草稿。来源离线时仍可保存。「校验结构」检查来源字段和端点类型，「校验数据」检查空键、违反映射规则的重复键和孤立边。SCD2 数据校验针对当前生效记录。
+5. 发布仅在服务端校验和当前版本检查成功后切换生效版本。配置业务场景时，发布和回退还要通过当前套件。版本历史可比较相邻发布记录，也可与工作草稿对照。回退保留现有草稿，模型修订不会还原数据源快照。
 
-「运行趋势」支持查看最近 5 或 15 分钟的查询负载与 HTTP 请求速率，也可从「查看数据」打开采样表弹窗。速率根据相邻两次采集的计数差与实际间隔计算，包含管理 API 请求。两次采集超过 60 秒、计数重置或采集失败时，趋势图显示缺口。切换到其他工作区时暂停采集，返回后保留近期样本和已完成的模型检查。模型列表短暂不可用时会显示读取失败，恢复后继续展示生效版本相同的检查结果。刷新浏览器页面后重新采集。备份状态取自最近任务和数据检查点，长期趋势与生产告警由部署侧监控提供。
+启动时已存在且有效的 YAML 可以成为初始发布版本。备份模型时保留整个 catalog 及隐藏的 `.graphlake-*` 状态。HA 下已提交的模型和授权由集群控制状态管理。将外部表复制到本地 Parquet 时，先加载副本，再切换草稿中的映射并发布。[本地表与数据同步](local-tables.zh-CN.md)
 
-在 Overview、模型目录的「运行健康」或「运行配置 → 健康检查」中，可逐个或依次检查全部已发布模型、停止检查和只看需处理。每个结果显示检查时间、来源可用数量、服务返回的 Worker 状态及异常位置。来源异常可直接进入数据源配置，映射异常可打开模型修复。结果是按需检查的快照，生效版本变化后旧结果不再显示。未检查、检查失败与运行正常分别呈现。来源明细可展开查看，运行检查与草稿校验状态分开。
+### 运行、探索和导出
 
-可从图模型工具栏直接打开「版本历史」。每条记录包含服务端确认状态、版本标识、操作和可用的时间信息。默认选中最近一次发布或回退，「本次变更」按相邻两条记录的归档列出数据源、节点、边及模型字段的新增、删除和修改。首次记录以空模型为基准。「对照当前草稿」可查看该历史版本与正在编辑的内容有何差异。默认只展示修改行，可展开未修改行或完整 YAML 对照；仅格式和注释变化会单独说明。差异过大时保留摘要和完整 YAML，不阻塞编辑器。
+- **运行。** 查询绑定生效模型修订。Cypher、SQL、Gremlin 分别保留编辑器文本，支持从生效图结构补全。Cmd/Ctrl+Enter 执行。选中节点或边类型可运行最多 25 行的样例，编辑器保留当前语句。可查看实际执行的查询和来源版本。
+- **参数与范围。** 在「参数」填写 Cypher JSON 对象，上限 64 KiB。「查询范围」设置业务时点、逻辑分区和快照要求。「高级选项」设置单次超时（1–60000 毫秒）、完整结果捕获、新鲜度限制及可用的集群 CSR 代次。执行可取消。截止时间覆盖引擎结果流消费，算子收到协作取消信号，超时后生成的批次丢弃。
+- **历史。** 每个模型保留最近 20 条查询。Cypher 参数可在同一页面会话内从历史恢复。模板仅在显式选择时持久化参数值。加载历史或模板后，可补齐参数再运行。
+- **结果图。** 表格预览最多 500 行、1 MiB。图页渲染返回的 Cypher 或 Gremlin 图对象。选择元素查看属性，从节点按方向、边类型与属性条件展开一跳邻居，每页最多 50 条。画布最多容纳 3,000 个图元素。可搜索当前画布或最近一次邻域，并跳到匹配的批次。按类型隐藏、聚焦子图、切换布局或清理已有元素后可继续加载。
+- **续页与重跑。** 探索沿用原查询的发布版本和范围。可比较来源变更会使续页失效，应重跑查询后继续。选用集群 CSR 时，探索只读已固定的代次。集群可用「找回原查询」按同一请求 ID 取回已保存的结果。
+- **Arrow 下载。** 默认保存的 Arrow 对应预览行。启用完整捕获后，只有响应中的 `snapshot_complete` 为真才表示同次执行的全部行可下载。「重新执行并导出」按原语句、参数、范围和模型版本重新读取来源；数据可见版本可能已经变化。保留完整结果及下载需要查询和导出权限。
+- **保留与超时。** 单机结果快照每个身份最多 4 个，进程最多 32 个及总计 1 GiB，最长 30 分钟。集群查询结果依赖共享存储和查询状态。导出下载票据只可领取一次，有效期 60 秒。传输开始后连续 60 秒无进展会释放下载槽。图快照采集上限为 12,000 元素，字节上限取 8 MiB 和查询内存预算八分之一中的较小值。
 
-查询编辑器提供 Cypher、SQL、Gremlin 语法高亮、行号和括号匹配，按生效模型补全节点标签、边类型、业务键和属性。点击「补全」或按 Ctrl+Space 打开候选，方向键选择、Enter 插入、Esc 关闭；⌘/Ctrl+Enter 运行，Tab 移到下一个控件。三种语言各自保留语句，切换工作区不会丢失查询和结果。
+相关界面的实测记录见 [控制台验证](../web/design/verification.md)。生产服务的认证、探针及驱动接入见 [单机部署参考](../deploy/README.md)。
 
-新建模型、重命名、选择节点或边、设置查询范围时，会打开居中弹窗。删除、下线和灾备执行会先显示确认内容，取消后可继续编辑。选择连接器时，可以搜索名称或筛选类别，点击整个选项即可配置。来源浏览、模型 YAML、版本对比、本地表和权限编辑在侧栏中打开。来源表与字段预览、发布记录与差异在空间充足时并排展示，窄屏上下排列。长表单的内容可独立滚动，标题和底部操作保持可见。
+### HTTP API
 
-侧边栏独立的「AI」页面默认展示 Agent 接入指南，用户可生成、轮换或撤销个人 AI 令牌，查看自身可用模型并测试连接。AI 继承令牌所属用户当前的查询、建模、发布权限及租户范围，审计记录归属实际用户。查询与建模各有一个 MCP 地址（`/mcp/query` 和 `/mcp/modeling`），管理员在「运行配置 → MCP 服务」中独立启停。详见 [MCP 接入与能力边界](mcp.md)。
-
-后台和 Worker 提供 Prometheus 指标。 模型观察与对账年龄、CSR 新鲜度、磁盘空间和托管快照清理可通过部署侧规则监控。 [监控与告警](../deploy/monitoring.md#本地表csr-与磁盘预算)「运行配置」包括日志与遥测、健康检查、备份与恢复及 MCP 服务。管理员可编辑日志和 OpenTelemetry 配置、检查发布模型的数据源、查看最近备份状态和配置 MCP 服务。日志与遥测的重新加载、保存操作位于表单底部。将所有字段改回原值后，未保存提示会消失。重新加载失败时，表单保留当前输入。从「备份与恢复 → 恢复备份」进入目标站 HTTPS 恢复页，可选择并检查已同步的恢复点，确认恢复后查看各阶段进度、执行验收并核对切流状态。[恢复操作](../deploy/cluster.md#绑定恢复点并开放入口) · [OpenTelemetry 配置](../deploy/README.md#opentelemetry-上报)
-
-启用 Coordinator 故障接管并配置私有目录后，管理员可在「备份与恢复」选择「立即备份」，在服务器保存校验过的控制状态和本地表文件。未纳入本地副本的 PostgreSQL 与 Parquet 源数据按恢复清单另行备份。[配置手动备份](../deploy/cluster.md#在线控制状态备份与恢复)
-
-在浏览器打开 [本机管理后台](http://127.0.0.1:7337/)。使用 `--port` 可指定端口，`--timeout-ms` 可将默认 60 秒的执行期限调短。服务绑定 IPv4 回环地址，页面和 API 共用同一个来源。模型文件命名为 `<标识>.yaml`，标识以 ASCII 字母或数字开头，可包含下划线和连字符，长度最多 64。模型目录中的文件继续使用原有 YAML 格式和相对路径规则。启动服务前，在同一进程环境中设置 Catalog 引用的凭据变量。
-
-认证默认开启。已有模型目录升级时，先停止后台，用该目录执行 `auth init`，再启动并以 `admin` 登录。初次设置和重置均在终端隐藏输入并确认 15 至 128 个字符的密码。重置时先停止后台，再执行 `graphlake-admin --catalog-dir <目录> auth reset-password`。密码哈希保存在该目录的 `.graphlake-auth/`，使用随机盐和 Argon2id。Unix 上目录权限为 `0700`，凭据和锁文件为 `0600`。同一模型目录同时只允许一个后台或凭据命令访问。`--insecure-dev` 仅供无管理员凭据的回环测试目录使用。图查询 CLI 和语言绑定仍可直接使用模型 YAML。
-
-后台用于受信任主机上的回环 HTTP。后台和凭据命令应在同一操作系统环境运行。使用 OrbStack 共享目录时，请在同一个 Linux 实例里启动和管理凭据，macOS 和虚拟机的文件锁各自生效。会话 Cookie 使用 `HttpOnly`、`SameSite=Strict`，名称包含监听端口。会话闲置 30 分钟、建立满 8 小时、退出或服务重启后失效。会话过期会锁定当前页面，重新登录后可继续编辑留在页面中的草稿，并手动重试失败的操作。退出登录时会提示确认放弃未保存的草稿，并清除页面中的模型和结果。构建产物放在独立的 `--assets-dir` 中，服务只读取入口页和 `assets/` 下的构建资源。
-
-服务提供 `/healthz`、`/readyz` 和 Prometheus `/metrics`。用 `--driver-model <已发布模型>` 可为现有 TinkerPop 客户端开启只读 Gremlin WebSocket；另加 `--bolt-port 7687` 可为 Neo4j 驱动开启只读 Bolt。HTTP、Bolt 和 Gremlin 共用模型授权，独立服务账号通过 `.graphlake-auth/service-accounts.json` 配置，操作审计写入同目录。驱动与 HTTP 查询共享 `--query-slots`（默认 1），过载时进入有界队列。Bolt 支持托管只读事务，两种驱动均提供原生图对象和分批结果。单机结果快照每个身份最多保留 4 个，服务合计最多 32 个、1 GiB。Arrow 下载从开始发送起最多占用传输槽 60 秒。连接示例、协议范围、Linux 打包、systemd 单元和升级恢复步骤见 [单机部署手册](../deploy/README.md)。
-
-桌面从左侧、窄屏从顶部导航菜单切换图模型、数据源和查询。从目录切换工作区时进入对应目录；已打开模型时，在有权限的工作区继续当前模型。建模者打开未发布模型的查询页时，会看到发布提示；仅有查询权限的成员可以从不可用的模型链接返回可查询模型列表。目录中的模型名称和操作支持在新标签页打开。返回目录时保留筛选、视图和滚动位置。刷新遇到临时网络或服务错误时，仍可搜索上次读取的目录，并从搜索框旁重试。在模型名称上方可返回目录或切换模型。在图模型页，有编辑权限时可点击名称旁的铅笔重命名草稿。模型列表在较窄容器中按条目排布，已配置的数据源按行展示，窄屏会把操作移到名称下方。手机可在搜索框旁选择模型状态。图模型列表支持搜索、新建和从 YAML 文件导入草稿。新建和导入时，如果标识与列表中的模型重复，弹窗会选中标识，修改后可继续。可在编辑器下载当前草稿，也可打开版本历史并排查看归档 YAML 和草稿、下载归档 YAML。导入文件里的相对路径以后台的模型目录解析。打开模型后可在画布选择节点或边。配置面板在桌面位于画布右侧，在窄屏位于画布下方。画布上方保留添加、保存、发布及带数量的节点和边入口。可直接从画布连接端点建边，工具栏可直接打开「版本历史」，「更多工具」提供手动校验。数据源工作区以卡片展示当前模型已配置的数据源；点击卡片的「配置」打开独立弹窗，可就地保存草稿并查看保存结果；关闭弹窗会保留未保存的编辑，点击「浏览表与字段」读取来源结构，选表后可将来源带入映射。已配置的数据源支持按名称或连接器类型搜索。点击模型页头右侧的「添加数据源」打开选择面板，可组合连接器类别和关键词筛选。选择连接器卡片后填写连接参数或文件表映射，再「添加到草稿」。返回连接器列表时会保留当前筛选，再次选择同一连接器可继续填写。新建连接的必填项会在提交时校验并聚焦缺失字段；文件路径和列名等已有输入也参与必填校验。取消新建不会修改模型。随后保存草稿、预览并确认发布，配置才会进入生效版本。PostgreSQL、MySQL、ClickHouse、Trino 及其连接器和 Iceberg 支持逐级浏览，Parquet、CSV、JSON Lines 和 Delta 浏览已配置的表，SQLite、Spanner 可列出数据库内的表。Snowflake、BigQuery 和 SAP HANA 可按已映射或手工输入的限定模式列出表。也可输入完整表名直接读取字段。读取目录、模式、表列表或字段失败时，可在报错处重试，保留当前选择。节点和边可配置多个来源表、逻辑字段到物理列的映射、类型转换、行过滤、优先顺序与重复键策略。当前连接器均可从数据源页配置，凭据填写服务进程的环境变量名。可配置 Delta 表版本、Iceberg 表快照及连接器的高级字段。重命名数据源会更新单表和多表引用，删除前需解除引用。节点和边可在「时态与分区」设置 SCD2 和局部跳过逻辑分区。
-
-数据源列表和添加连接器的卡片都显示连接器标识。已配置的对象存储和存储服务选择器会显示当前供应商的标识。
-
-选择来源表后，单表映射的业务键、属性和边端点可从带类型的来源列中选择。多表映射保留公共逻辑字段，每个来源可独立选择物理列和过滤列。模型工作区在切换标签或页签时保留最近读取的来源列，修改来源配置后不使用旧列提示。重新选表时保留已有字段，未在新表中找到的列会标明。可在配置面板删除边类型；删除节点标签时，确认框列出将同时移除的关联边。图模型须保留至少一个节点标签，删除先更新草稿，发布后才影响查询。
-
-首次从「数据源」进入时，管理员可以直接选择连接器，填写后进入带有此连接的模型草稿。已有模型的数据源列表支持按来源名、连接器或映射类型查找。点击来源行中的节点或边会打开当前模型画布并定位其映射，包括使用该来源的多输入映射。返回数据源页会保留此模型的搜索词。
-
-在手机等窄屏上，已有模型的名称下方直接显示有权限访问的「图模型」「数据源」「查询」入口，可在同一模型中切换工作区。
-
-查询结果图在自动适配状态下随窗口大小变化重新适配。手动缩放、平移和定位元素后保留当前视图，可通过「适配结果图」恢复自动适配。
-
-在图编辑器的工具栏切换「画布」和「YAML」。两种视图共用一份草稿，切回画布时会恢复布局和缩放。「更多工具」以浮层显示，点击外部、按 Esc 或选择操作即可关闭。「自动布局」会将有关联的类型排在相近位置，并按画布可用宽度调整间距。工作区较窄时，映射面板显示在画布下方。手机可从「浏览模型」打开节点、边和有权访问的本地表。未发布模型会显示当前步骤和下一步操作，展开进度即可查看四步建模流程。
-
-停下输入后，编辑器会检查 YAML 并显示错误。对带行号的语法错误，可点击「定位到第 … 行」选中对应文本。「校验结构」会用当前文本检查模型和来源表结构。编辑区上方可从文件导入替换草稿文本，也可下载当前 YAML。点「保存草稿」或按 Cmd/Ctrl+S 可单独保存。首次发布且无需业务校验时可以直接「发布模型」。对于已上线模型，有建模和发布权限的用户可点「保存并发布」，一次提交模型草稿中的全部修改。已保存的草稿可点「发布草稿」。需要业务校验的模型会先预览业务影响并确认；也可从「更多工具」选择「保存并预览」或「预览并发布」。无需业务校验的回退会显示确认弹窗，保留工作草稿。服务端校验和版本检查通过后，页面显示确认信息，并提供查询和版本历史入口。发布校验失败后可继续修改已保存的草稿。
-
-「保存草稿」检测磁盘版本并原子替换 `<标识>.yaml`。数据源离线时仍可保存结构有效的草稿。「校验结构」检查映射列、业务键类型和端点类型。「校验数据」读取当前逻辑图，检查空业务键、违反映射规则的重复键和孤立边。对 SCD2 检查当前生效记录。对于能定位的失败，点击「定位」可打开对应标签、展开来源映射并聚焦出错字段；修改草稿后需重新校验。需要业务校验时，发布及回退会先展示业务影响，确认后通过服务端校验才切换生效版本；无需业务校验时可直接发布、确认回退。失败时保留当前生效版本。既有有效 YAML 在启动时归档为初始版本；运行期间新放入的有效 YAML 会在首次执行或保存时归档。发布和回退独立于工作草稿。备份模型时应一同保留目录下的 `.graphlake-*` 版本文件。
-
-在查询页的「图结构」中选中一个节点或边类型，点击「查看节点样例」或「查看关系样例」，即可在当前查询范围内读取最多 25 行。关系样例同时呈现两端节点。编辑器保留当前语言与语句，在结果中可查看实际执行的 Cypher。
-
-宽屏查询页将语句、模板和历史放在结果左侧，窄屏将结果放在编辑器下方。查询页支持 Cypher、SQL 和 Gremlin。每次执行绑定已发布的内容版本，结果显示实际版本、耗时与来源版本；页面持有过期版本时，服务要求重新加载。「Cypher 参数」打开 JSON 输入区（最大 64 KiB），「查询范围」单独配置范围，「高级选项」集中设置超时、完整结果、新鲜度限制及已发布 CSR。离开参数输入框时可看到格式错误；尝试运行时会重新展开选项并聚焦待修正的参数。查询可取消，可为单次请求覆盖超时（1–60000 毫秒）；普通查询、邻居探索与模型校验使用独立执行槽。浏览器按模型保留最近 20 条查询的语句、版本、范围和状态。当前页面会话内可从历史恢复 Cypher 参数，刷新后提示重新填写。查询可另存为模板，参数值仅在显式勾选时存入浏览器。保存前会检查超时、来源新鲜度限制及要保留的参数。写入浏览器存储失败时，名称和选项保留在模板表单中，可以直接重试。载入历史或模板后，焦点返回查询编辑区；需要补填参数时自动展开选项并聚焦参数输入。三种语言均可在「查询范围」用表单填写业务时间、逻辑分区和一致性要求，也可编辑等效的 JSON。Cypher 参数、查询超时、完整结果保留和 CSR 选择集中在「查询选项」中，默认收起；已填写选项时入口显示「已设置」，参数缺失或超时无效时自动展开。执行详情包含完整版本标识、来源版本和可用的执行节点信息。预览上限为 500 行、1 MiB；结果区包含图、表格、图结构和原始响应四个页签。Cypher 和 Gremlin 返回的节点、边和路径可汇到同一张图，按标签和完整业务键合并。可点击查看属性，从节点展开一跳入边和出边，拖动画布或节点，滚轮或按钮缩放，并切换径向、分层和力导向布局。展开可按方向、边类型和映射属性筛选。有业务键的边按标签和完整业务键排序，每页最多 50 条。无业务键的边在本次展开的分页结果中具有稳定临时标识，可以逐页浏览，包括属性相同的平行边。画布最多显示 3,000 个图元素，支持连续加载剩余邻居并随时停止。可按业务键、标签、属性值或 `属性=值` 搜索画布。展开邻居后可搜索最近展开的邻域及其全部批次，点击未加载的匹配项会跳到对应批次并定位，包括平行边。可返回原画布继续探索。「运行并追加到画布」合并同一模型版本、查询范围和兼容来源版本的查询结果。匹配列表按可见区域渲染。节点超过 400 个时，力导向布局改用径向布局。空间不足时暂存当前页中尚未加入的边及端点。移除节点会同时移除它的关联边，聚焦子图会保留所选节点及已显示的一跳邻域。腾出空间后可以继续加入暂存的元素，也可以切换到当前批次，仅保留起点和该批邻域，随后前后翻页。Gremlin 路径中未返回边的相邻节点以虚线相连。属性补读和邻居展开沿用原查询的生效模型版本和图过滤条件。读取到同一来源的可比较版本发生变化时，页面暂停探索，可用原语句、参数、超时和模型版本重跑并重建画布。图结构显示生效版本的节点、边和端点映射。原始响应显示管理 API 返回的 JSON 预览。
-
-普通运行完成后，表格、原始响应和图均切换到该次执行；没有图元素时图页为空。「运行并追加到画布」会保留画布及其起始执行标识，表格和原始响应仍显示最近一次执行。打开属性面板或切换结果页签时保留当前缩放与平移；从邻居批次返回原画布时同时恢复原搜索结果。「图例与标签」可为每种节点和边设置显示属性，默认从常见名称属性取值，为空时显示类型名。可按类型隐藏节点和边；隐藏节点也会隐藏其相连的边。当前画布的类型显隐也用于跨批搜索，翻回已浏览的邻居批次会恢复上次选择。放大大图时，边标签按视口空间显示，选中的边独立高亮。浏览器在同一页面会话内保留最近五个模型的未执行语句、查询结果和画布状态。有未保存模型草稿的工作区继续保留。
-
-查询超时也覆盖结果流的消费时间。截止时，引擎会向支持协作取消的算子发出信号，并丢弃超时后才完成的结果批次。
-
-「下载结果 Arrow」读取执行时保存的类型化结果。截断时默认可下载已显示的预览行，运行前勾选「保留本次执行的完整结果」可下载同次执行的全部结果。服务最多保留 4 份结果、合计 1 GiB，最多 30 分钟。「重新执行并导出」使用结果对应的语句、参数、范围和模型版本重新读取当前数据源。导出受查询超时、内存与溢写预算约束。未领取的导出文件最多保留 4 份、合计 1 GiB，票据最多有效 60 秒。网页不能指定服务端导出位置。Cypher 和 Gremlin 的图预览截断后可加载同一次执行的后续图批次，读取时沿用执行时的模型版本和图属性。达到 3,000 元素的画布容量时可切换到下一批。图快照最多采集 12,000 个元素，采集字节上限为 8 MiB 和查询内存预算八分之一中的较小值，并受结果保留期限约束。
-
-本地表可从外部源表加载选定字段，支持按主键和增量字段更新、定时刷新、后台任务与加载历史。入口为「图模型 → 本地表」或「数据源 → 本地表与同步」，加载成功后可将节点和边映射切换到副本。参见[本地表与数据同步](local-tables.zh-CN.md)。
-
-管理 API 位于 `/api/v1`。`GET /auth/session` 返回 `authenticated`、`enabled` 和 `username`。`POST /auth/login` 接收 JSON `username` 和 `password` 并设置会话 Cookie。登录失败返回 `401 invalid_credentials`，一分钟内累计五次失败后返回 `429` 和 `Retry-After`。`POST /auth/logout` 幂等撤销当前会话。其他管理请求（包括 `HEAD` 和结果下载）携带会话 Cookie，未登录或会话失效返回 `401 auth_required`。管理响应使用 `Cache-Control: no-store`。`Host` 必须匹配启动地址，写入和执行请求（包括登录、退出）需要同源 `Origin`。
+管理 API 位于 `/api/v1`。`GET /auth/session` 返回 `authenticated`、`enabled` 和 `username`。`POST /auth/login` 接收 JSON `username` 和 `password` 并设置会话 Cookie。登录失败返回 `401 invalid_credentials`。管理员触及来源失败限额后受到独立验证限流，限流响应包含 `429` 和 `Retry-After`。`POST /auth/logout` 幂等撤销当前会话。控制台请求使用会话 Cookie。支持应用接入的端点也接受相应服务账号凭据。凭据失效时服务返回 `401`，授权不足返回 `403`。管理响应使用 `Cache-Control: no-store`。使用回环地址或配置的公开 HTTPS Host。浏览器写入与执行请求（包括登录、退出）必须包含同源 `Origin`。应用使用服务账号的 Authorization 请求头时可以省略 `Origin`。
 
 模型使用 `GET/POST /models` 和 `GET/PUT /models/{id}`；更新草稿时提交原草稿的 `ETag` 作为 `If-Match`。模型响应分别返回草稿 `revision` 与 `active_revision`。草稿校验用 `POST /models/validate`，传 `check_data: true` 执行数据校验，表结构浏览用 `POST /models/{id}/browse`（草稿 `yaml`、`source` 和可选 `schema`、`table`）。可定位的校验失败带可选的 `location`：`table` 给出来源表及可选物理列，`field` 给出标签、字段及从零开始的可选序号，`input_column` 给出标签、从零开始的来源序号和逻辑字段。查询页使用 `GET /models/{id}/schema/{revision}` 读取当前生效版本的节点和边结构，无需读取来源数据。读取版本历史用 `GET /models/{id}/history`，读取某个历史版本的 YAML 用 `GET /models/{id}/history/{revision}`。发布和回退用 `POST /models/{id}/publish`、`POST /models/{id}/rollback`，提交目标 `revision` 和页面看到的 `active_revision`。
 
-`POST /models/{id}/query` 和 `POST /models/{id}/export` 均要求 UUID `request_id`、`model_revision`、`language`、`query`，接受可选 `timeout_ms`、`graph_options`（JSON 对象或 JSON 文本）与仅供 Cypher 使用的 `parameters_json`。查询传 `capture_result: true` 可保留完整结果。响应的 `snapshot` 可用于 `GET /models/{id}/results/{snapshot}` 下载，`snapshot_complete` 表示是否包含本次执行的全部行。查询预览的 `graph` 包含图元素及仅用于显示遍历的 `steps`。传 `capture_graph: true` 可为图预览保留后续批次。响应包含 `graph_snapshot` 和从零开始的 `graph_next` 时，执行者可通过 `GET /models/{id}/results/{graph_snapshot}/graph/{graph_next}` 读取一批，返回 `graph`、`next`、`incomplete` 和 `model_revision`。超出保留期限或被淘汰时返回 `404 result_expired`。通过 `POST /models/{id}/explore` 可读取属性或展开一跳邻居，提交 `model_revision`、元素的 `kind`、`label` 和字符串数组 `key`，以及 `neighbors`、原查询的 `graph_options` 与可选的 `timeout_ms`。邻居展开还接受 `filter`，包含 `direction`（`both`、`in`、`out`）、`edge_label`，以及最多八条使用所选边类型映射属性的 `properties` 比较条件。比较值按映射列类型解析，精确数值可传字符串。按原请求回传 `next_cursor`、`previous_cursor` 或 `page_cursor` 作为 `cursor`，分别读取下一页、上一页或当前页。邻域按页写入临时文件，首批写完即可返回，其余页面在查询预算内继续生成，后台可同时生成两个新邻域；冷游标恢复使用独立的两个执行槽。每个邻域最多占用 64 MiB 临时文件。服务保留 8 个活跃邻域，文件创建 15 分钟后或被淘汰时，已完成的分页文件可进入磁盘缓存。磁盘缓存最多保留 32 个邻域、合计 256 MiB，最多保留到文件创建后 1 小时。缓存命中时验证来源版本后直接读取目标页。缓存未命中时，只要服务未重启且来源版本可验证并且未变，签名游标记录页首位置，可跳过更早的边类型，并在可按键定位时先按键过滤再做多表去重。无业务键或不能按键定位时按稳定排序和序号跳到目标页，不生成之前的页面；平行边保留原临时标识。游标保留最近的若干页锚点供后退，锚点超出大小预算或较早的页未记录时，按可用位置恢复。两级缓存都未命中时，读取量仍取决于来源排序、索引和 Parquet 行组统计。回传同一邻域的任意有效游标并附带 `search: {query, offset, hidden_nodes, hidden_edges}` 可以搜索全部批次，`offset` 和隐藏类型数组可省略。过滤端点或边类型后，每组最多返回 100 个去重结果，并包含 `total` 与每项所在页及其游标。独立的有界搜索索引可在分页缓存淘汰后复用，并在复用前校验来源版本。不支持版本校验的来源无法安全重建时返回 `neighbor_session_expired`，可重跑原查询。可发送 `source_versions`（来源标识到版本的映射）拒绝已变更的可比较来源版本，游标也会校验这些版本。版本不一致时返回 HTTP 409 和 `graph_sources_changed`。版本检查覆盖本次读取与历史记录重合的 PostgreSQL、Parquet、Delta 和 Iceberg 来源。PostgreSQL 在只读快照内计算关系内容指纹。主库普通表、分区表和物化视图在事务可见性不变且无行级安全策略时，续页跳过内容扫描；快照变化时重新计算指纹，无关表写入不会使游标失效。视图、外部表、启用行级安全的表和备库保留内容校验。需要在持续写入的主库跳过整表校验时，由管理员运行 [表版本安装脚本](../examples/postgres-relation-versions.sql)，对参与探索的永久独立表执行 `SELECT graphlake_tracking.watch('schema.table');`，并按脚本给 GraphLake 账号授予两个版本表的只读权限。旧安装重跑脚本即可迁移既有触发器，再为读取账号补授新表权限。触发器覆盖 INSERT、UPDATE、DELETE 和 TRUNCATE；每个事务为每张表追加独立记录，已提交记录在同一只读快照内参与版本计数，回滚不计入。对繁忙的表定期在独立事务中运行 `SELECT graphlake_tracking.compact('schema.table');`，将已提交记录折入基准计数并控制日志大小，游标版本不变。对表做绕过触发器的维护后，应重新执行 `watch`。GraphLake 不会自行修改源库。Parquet 续页只检查对象版本。导出完成后返回短期单次下载票据，通过 `GET /downloads/{ticket}` 下载。取消执行使用 `DELETE /queries/{request_id}`。所有管理请求校验 Host，修改与执行类请求还需匹配 Origin。
+`POST /models/{id}/query` 和 `POST /models/{id}/export` 均要求 UUID `request_id` 与当前 `model_revision`。普通语句必须提供 `language`（`cypher`、`sql`、`gremlin`）和 `query`。CLI 的默认语言是 Cypher。可选字段包括 `timeout_ms`、`graph_options`（对象或 JSON 文本）、`freshness`，以及仅供 Cypher 使用的 `parameters_json`（JSON 对象的文本）。结构化分区图请求使用 `csr`，省略语句、参数和图范围。通过 `csr_generation` 指定代次时，需要明确指定 Cypher 或 Gremlin，图范围使用代次构建时的配置。查询传 `capture_result: true` 可保留完整结果。
 
-版本历史提供「下线模型」「检查生效版本数据源」和归档恢复。管理员可通过 `POST /models/{id}/unpublish` 提交当前 `active_revision` 下线，保留草稿与历史，可回退或重新发布。下线模型拒绝新的查询、导出和探索。活动归档损坏时可回退到健康版本，或用哈希一致的原始 YAML 恢复。授权客户端可用 `GET /models/{id}/readiness` 检查当前生效版本的映射、跨源端点类型和各 Worker 的来源可用性。参见[部署手册](../deploy/README.md#运行检查)。
+**结果与图分页。** 响应的 `snapshot` 可用于 `GET /models/{id}/results/{snapshot}` 下载，`snapshot_complete` 表示是否包含本次执行的全部行。查询预览的 `graph` 包含图元素及仅用于显示遍历的 `steps`。传 `capture_graph: true` 可为图预览保留后续批次。响应包含 `graph_snapshot` 和从零开始的 `graph_next` 时，执行者可通过 `GET /models/{id}/results/{graph_snapshot}/graph/{graph_next}` 读取一批，返回 `graph`、`next`、`incomplete` 和 `model_revision`。超出保留期限或被淘汰时返回 `404 result_expired`。
+
+**邻域与搜索。** 通过 `POST /models/{id}/explore` 可读取属性或展开一跳邻居，提交 `model_revision`、元素的 `kind`、`label` 和字符串数组 `key`，以及 `neighbors`、原查询的 `graph_options` 与可选的 `timeout_ms`。邻居展开还接受 `filter`，包含 `direction`（`both`、`in`、`out`）、`edge_label`，以及最多八条使用所选边类型映射属性的 `properties` 比较条件。比较值按映射列类型解析，精确数值可传字符串。按原请求回传 `next_cursor`、`previous_cursor` 或 `page_cursor` 作为 `cursor`，分别读取下一页、上一页或当前页。邻域按页写入临时文件，首批写完即可返回，其余页面在查询预算内继续生成，后台可同时生成两个新邻域；冷游标恢复使用独立的两个执行槽。每个邻域最多占用 64 MiB 临时文件。服务保留 8 个活跃邻域，文件创建 15 分钟后或被淘汰时，已完成的分页文件可进入磁盘缓存。磁盘缓存最多保留 32 个邻域、合计 256 MiB，最多保留到文件创建后 1 小时。缓存命中时验证来源版本后直接读取目标页。缓存未命中时，只要服务未重启且来源版本可验证并且未变，签名游标记录页首位置，可跳过更早的边类型，并在可按键定位时先按键过滤再做多表去重。无业务键或不能按键定位时按稳定排序和序号跳到目标页，不生成之前的页面；平行边保留原临时标识。游标保留最近的若干页锚点供后退，锚点超出大小预算或较早的页未记录时，按可用位置恢复。两级缓存都未命中时，读取量仍取决于来源排序、索引和 Parquet 行组统计。回传同一邻域的任意有效游标并附带 `search: {query, offset, hidden_nodes, hidden_edges}` 可以搜索全部批次，`offset` 和隐藏类型数组可省略。过滤端点或边类型后，每组最多返回 100 个去重结果，并包含 `total` 与每项所在页及其游标。独立的有界搜索索引可在分页缓存淘汰后复用，并在复用前校验来源版本。不支持版本校验的来源无法安全重建时返回 `neighbor_session_expired`，可重跑原查询。可发送 `source_versions`（来源标识到版本的映射）拒绝已变更的可比较来源版本，游标也会校验这些版本。版本不一致时返回 HTTP 409 和 `graph_sources_changed`。
+
+**来源版本。** 版本检查覆盖本次读取与历史记录重合的 PostgreSQL、Parquet、Delta 和 Iceberg 来源。PostgreSQL 在只读快照内计算关系内容指纹。主库普通表、分区表和物化视图在事务可见性不变且无行级安全策略时，续页跳过内容扫描；快照变化时重新计算指纹，无关表写入不会使游标失效。视图、外部表、启用行级安全的表和备库保留内容校验。需要在持续写入的主库跳过整表校验时，由管理员运行 [表版本安装脚本](../examples/postgres-relation-versions.sql)，对参与探索的永久独立表执行 `SELECT graphlake_tracking.watch('schema.table');`，并按脚本给 GraphLake 账号授予两个版本表的只读权限。旧安装重跑脚本即可迁移既有触发器，再为读取账号补授新表权限。触发器覆盖 INSERT、UPDATE、DELETE 和 TRUNCATE；每个事务为每张表追加独立记录，已提交记录在同一只读快照内参与版本计数，回滚不计入。对繁忙的表定期在独立事务中运行 `SELECT graphlake_tracking.compact('schema.table');`，将已提交记录折入基准计数并控制日志大小，游标版本不变。对表做绕过触发器的维护后，应重新执行 `watch`。GraphLake 不会自行修改源库。Parquet 续页检查对象版本。Delta 和 Iceberg 的具体版本语义见下文。
+
+导出完成后返回短期单次下载票据，通过 `GET /downloads/{ticket}` 下载。取消执行使用 `DELETE /queries/{request_id}`。在集群中可用 `GET /queries/{request_id}` 检查状态或取回结果。
+
+版本历史提供「下线模型」「检查生效版本数据源」和归档恢复。有发布权限的身份可通过 `POST /models/{id}/unpublish` 提交当前 `active_revision` 下线，保留草稿与历史，可回退或重新发布。下线模型拒绝新的查询、导出和探索。活动归档损坏时可回退到健康版本，或用哈希一致的原始 YAML 恢复。授权客户端可用 `GET /models/{id}/readiness` 检查当前生效版本的映射、跨源端点类型和各 Worker 的来源可用性。参见[部署手册](../deploy/README.md#运行检查)。
 
 参见[模型目录实景](../web/design/model-list.png)、[图模型编辑器实景](../web/design/model-editor.png)和[实库与 Chrome 验证记录](../web/design/verification.md)。
 
@@ -122,6 +104,8 @@ cargo run --locked --features admin --bin graphlake-admin -- \
 ## 图映射与连接器
 
 ### 扩展数据库与对象存储
+
+配置分为直接读取、通过 Trino Catalog 联邦读取，以及对象存储上的文件读取。源端版本与一致性能力取决于实际连接器和查询。
 
 数据源卡片包含直连与 Trino 两种入口。旧的 `sqlserver`、`oracle`、`mongodb` 配置仍通过 Trino；新增直连类型分别为 `sqlserver_native`、`oracle_native`、`mongodb_native`，不会自动改变已有连接方式。完整配置示例见 [extended-sources.yaml](../examples/extended-sources.yaml)。
 
@@ -256,7 +240,7 @@ sources:
 
 节点或边的 `source` 可写作 `lake.finance.transfers`。省略 `version` 时选择最新提交。Delta 的 S3 配置沿用 Parquet 的 AWS 环境变量，本地相对路径以 YAML 所在目录为准。
 
-Delta 的 API 来源版本仍为提交号。探索续页和邻域搜索还会校验表 ID 和可用的事务日志身份。同一提交号下，表 ID 或日志身份变化后，旧游标返回 HTTP 409 和 `graph_sources_changed`，重新展开会读取当前快照。只剩检查点时用表 ID 和提交号续页。如果外部工具替换了仅有检查点的快照并保留这两项，应重新运行原查询。
+Delta 的 API 来源版本仍为提交号。探索续页和邻域搜索还会校验表 ID 和可用的事务日志身份。同一路径和提交号也可能对应另一张表。表 ID 或可比较的日志身份变化后，旧游标返回 HTTP 409 和 `graph_sources_changed`。先重跑查询，再从新结果展开。只剩检查点时用表 ID 和提交号续页。如果外部工具替换了仅有检查点的快照并保留这两项，应重新运行原查询。
 
 Snowflake SQL API 和 BigQuery Jobs API 按来源固定 Time Travel 时间戳，分批读取映射列，物化为 Arrow 批次后执行本机关联。`as_of` 可指定保留期内的 RFC 3339 时间戳，省略时从该来源读取当前时间。凭据由调用方通过 `token_env` 注入。引擎使用 TLS 验证 API 证书，明文 HTTP 仅用于回环地址测试。请求带远端执行时限，取消或超时会在运行时仍可用时尝试取消远端作业。
 
@@ -391,7 +375,7 @@ freshness:
     max_reconciliation_age_seconds: 3600
 ```
 
-REST 查询和 MCP 的 `freshness` 请求对象可收紧模型策略，字段为 `max_observation_age_seconds`、`max_reconciliation_age_seconds`、`require_current_csr` 和 `require_consistent_snapshot`。年龄约束保守地检查模型映射用到的本地副本，未知观察或对账时间会拒绝。要求追平 CSR 时提供 `csr_generation` 或 `csr`。要求统一快照的 CSR 需以 `graph_options.require_consistent_snapshot: true` 构建。严格请求必须指向当前发布模型，并在交付前复核本地代次。Bolt、Gremlin 驱动入口和图邻居探索要求采用查询 API 或 MCP 执行这类模型的严格策略。
+REST 查询和 MCP 的 `freshness` 请求对象可收紧模型策略，字段为 `max_observation_age_seconds`、`max_reconciliation_age_seconds`、`require_current_csr` 和 `require_consistent_snapshot`。年龄约束保守地检查模型映射用到的本地副本，未知观察或对账时间会拒绝。要求追平 CSR 时提供 `csr_generation` 或 `csr`。要求统一快照的 CSR 需以 `graph_options.require_consistent_snapshot: true` 构建。严格请求必须指向当前发布模型，并在交付前复核本地代次。受严格新鲜度策略约束的模型应使用 HTTP 查询 API 或 MCP。Bolt、Gremlin 驱动及邻居探索会拒绝无法满足该策略的请求。监控进程的 `max_csr_age_seconds` 属于部署侧配置，模型策略以 `require_current_csr` 检查 CSR 与依赖副本的对应关系。
 
 `GET /api/v1/models/{id}/freshness` 返回当前发布模型的观察、对账、删除覆盖、CSR 构建时间和刷新状态。查询结果的 `freshness` 区分副本当前代次和结果使用的 `result_generation`。普通查询可读取刷新失败时保留的 CSR，并可从代次差异看出落后。自动刷新每两秒观察相关本地代次，每个 Coordinator 同时运行一个 CSR 构建；失败保留原代次，30 秒后重试。构建过程中来源更新时，已构建代次仍标记落后，下一次构建捕获最新输入。来源代次一致仅说明读到相同副本版本，统一事务的证明由快照策略提供。
 
@@ -619,20 +603,20 @@ RETURN id, rank
 use futures::TryStreamExt;
 use graphlake::{Catalog, Engine, Language, QueryOptions};
 
-# async fn run() -> anyhow::Result<()> {
-let engine = Engine::new(Catalog::load("/tmp/graphlake-demo/graph.yaml")?)?;
-let options = QueryOptions::default();
-let mut result = engine.query(
-    Language::Sql,
-    r#"SELECT count(*) AS n FROM "Transfer""#,
-    options,
-).await?;
-while let Some(batch) = result.batches.try_next().await? {
-    println!("{batch:?}");
+async fn run() -> anyhow::Result<()> {
+    let engine = Engine::new(Catalog::load("/tmp/graphlake-demo/graph.yaml")?)?;
+    let options = QueryOptions::default();
+    let mut result = engine.query(
+        Language::Sql,
+        r#"SELECT count(*) AS n FROM "Transfer""#,
+        options,
+    ).await?;
+    while let Some(batch) = result.batches.try_next().await? {
+        println!("{batch:?}");
+    }
+    println!("{:?}", result.metrics());
+    Ok(())
 }
-println!("{:?}", result.metrics());
-# Ok(())
-# }
 ```
 
 `Engine::traverse` 接受显式类型的复合键，`Engine::traverse_with_strategy` 可固定访问方式。`Engine::with_cache` 指定本地缓存及权限范围，`Engine::refresh` 发布代次。`Engine::analyze_graph` 运行单边类型算法，`Engine::analyze_projection` 和 `Engine::route` 接受 `GraphProjection` 并返回 Arrow 结果流。应用可保留 `QueryOptions::cancellation` 的克隆以取消运行中的查询。
@@ -641,7 +625,7 @@ println!("{:?}", result.metrics());
 
 ## Python 绑定
 
-在 Python 3.10 或更新版本的虚拟环境中构建。绑定通过 Arrow C Data Interface 返回 PyArrow 批次。
+在 Python 3.10 或更新版本的虚拟环境中构建。绑定通过 Arrow C Data Interface 返回 PyArrow 批次。在包含 Rust 和 C/C++ 工具链的 Linux 环境中，从仓库根目录执行。
 
 ```sh
 python -m pip install 'maturin>=1.9.4,<2'
@@ -658,7 +642,7 @@ with engine.query('SELECT count(*) AS n FROM "Transfer"', language="sql") as que
     print(query.versions, query.metrics())
 ```
 
-`Engine.traverse`、`Engine.refresh` 和 `Engine.analyze` 共用 Rust 引擎。遍历复合键按映射顺序传入字符串列表。同步调用在等待 Rust 查询时释放 GIL，查询对象可显式取消或用上下文管理器关闭。使用结束后可调用 `engine.close()` 关闭引擎，关闭后不能发起新查询；建议先关闭所有结果流。Python 流式验证可运行 `python tests/python_smoke.py /tmp/graphlake-demo/graph.yaml`。
+`Engine.traverse`、`Engine.refresh` 和 `Engine.analyze` 共用 Rust 引擎。遍历复合键按映射顺序传入字符串列表。同步调用在等待 Rust 查询时释放 GIL，查询对象可显式取消或用上下文管理器关闭。使用结束后先关闭结果流，再调用 `engine.close()`。关闭后的引擎不能启动新查询。Python 流式验证可运行 `python tests/python_smoke.py /tmp/graphlake-demo/graph.yaml`。
 
 `Engine.query(..., parameters={"tenant": 1})` 将 Python 字典中的值绑定到 Cypher 查询，`Engine.route(..., strategy="bellman_ford")` 可显式选择路径策略。
 
@@ -673,7 +657,7 @@ with engine.analyze_projection(["Transfer"], "node2vec",
 
 ## C ABI
 
-`graphlake-c` 构建共享库。[C 头文件](../bindings/c/graphlake.h) 定义同步 SQL、Cypher 和 Gremlin 查询入口，结果通过 Arrow C Stream Interface 交付。调用方负责调用 Arrow 的 release 回调，结果流可以在引擎句柄关闭后继续读取。`graphlake_engine_query_with_graph` 额外接收图选项 JSON，支持 `logical_partition`、`snapshot_time` 和 `require_consistent_snapshot`。`graphlake_engine_query_with_parameters` 同时接收图选项 JSON 和 Cypher 参数 JSON。[C 验证程序](../tests/c_smoke.c) 使用 `demo` 生成的图映射。
+`graphlake-c` 构建共享库。[C 头文件](../bindings/c/graphlake.h) 定义同步 SQL、Cypher 和 Gremlin 查询入口，结果通过 Arrow C Stream Interface 交付。一个结果流每次由一个线程消费，可以在引擎句柄关闭后继续读取。分别调用结果流、schema 和各批次的 Arrow `release` 回调。失败时用 `graphlake_error_free` 释放可选错误字符串。同步 API 及其释放回调在 Tokio 运行时线程之外调用。`graphlake_engine_query_with_graph` 额外接收图选项 JSON，支持 `logical_partition`、`snapshot_time` 和 `require_consistent_snapshot`。`graphlake_engine_query_with_parameters` 同时接收图选项 JSON 和 Cypher 参数 JSON。[C 验证程序](../tests/c_smoke.c) 使用 `demo` 生成的图映射。
 
 ```sh
 cargo build --locked -p graphlake-c

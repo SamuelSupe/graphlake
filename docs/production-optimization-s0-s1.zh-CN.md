@@ -1,5 +1,7 @@
 # GraphLake S0 和 S1 实施与验证记录
 
+本文保留当时的实现与验证记录。测量值对应文中构建、数据集和环境。当前操作和支持边界见 [技术参考](reference.zh-CN.md) 与 [部署指南](deployment.md)。
+
 验证环境为 OrbStack ARM64 Linux，使用 Rust 1.99.1 同一构建配置比较基线 `8189ac3` 和当前 worktree。性能结果来自本地测试夹具。
 
 ## 来源查询

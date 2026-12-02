@@ -4,10 +4,10 @@ GraphLake 为已发布模型提供离职账号和告警调查任务。身份归�
 
 | 任务 | 参数 | 结果 |
 | --- | --- | --- |
-| `offboarded_account_exposure` | `namespace`、`person_id`、`as_of`、`window_start`、`window_end` | 截至指定时点的直接与一级角色授权，以及离职后的成功、失败和未知访问事件。历史访问按事件时点关联账号归属。 |
+| `offboarded_account_exposure` | `namespace`、`person_id`、`as_of`、`window_start`、`window_end` | 截至指定时点的直接授权与一层角色授权，以及窗口内离职后的成功、失败和未知结果的访问事件。历史访问按事件时点关联账号归属。 |
 | `alert_identity_device_context` | `alert_id`、`window_start`、`window_end` | 告警直接记录的账号和设备、告警时点的身份归属、窗口内的设备使用与共享 IP 线索。多个身份候选保留各自证据。 |
 
-参数中的时间采用 RFC3339，精度至毫秒。事件窗口为 `[window_start, window_end)`，最长 31 天。离职任务要求窗口结束不晚于 `as_of`。告警窗口须包含告警时点。两个接口都继承调用者的查询权限和租户范围。若当前范围内有多个同标识的主体，任务返回歧义错误。租户由服务端确定。
+参数中的时间采用 RFC3339，精度至毫秒。事件窗口为 `[window_start, window_end)`，最长 31 天。离职任务要求窗口结束不晚于 `as_of`。告警窗口须包含告警时点。两个任务都继承调用者的查询权限和租户范围。若当前范围内有多个同标识的主体，任务返回歧义错误。租户由服务端确定。
 
 授权结果是来源中的授权事实。只有结果为 `success` 的访问事件产生“成功访问”的发现。拒绝、条件策略、账号停用和实时有效访问范围需要额外证据。共享 IP 和设备共用保留为关联线索。空结果表示在当前输入与范围内未找到记录。
 
@@ -68,4 +68,4 @@ fixture_dir=$(mktemp -d)
 python3 examples/security-tasks/prepare.py "$fixture_dir/catalog"
 ```
 
-按 [工作台快速开始](quickstart.md#open-the-workbench) 启动服务，将生成的 `catalog` 目录传给 `--catalog-dir`。示例包含两个租户和重复标识。发布 `security` 后，给查询身份配置 `tenant_id = "t1"`，再运行参数化任务。套件验证了有效期结束边界、账号转交、撤销前成功访问、失败与未知结果、多个身份候选以及共享 IP。
+按 [工作台快速开始](quickstart.md#open-the-workbench) 启动服务，将生成的 `catalog` 目录传给 `--catalog-dir`。示例包含两个租户和重复标识。发布 `security` 后，给查询身份配置 `tenant_id = "t1"`，用 MCP 查询服务运行参数化任务。随示例提供的固定场景覆盖有效期结束边界、账号转交、撤销前成功访问、失败与未知结果、多个身份候选以及共享 IP。

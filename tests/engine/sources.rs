@@ -761,6 +761,56 @@ async fn sqlite_small_reads_preserve_order_filters_and_key_validation() -> Resul
 }
 
 #[tokio::test]
+async fn sqlite_wide_point_reads_fit_the_query_budget() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let connection = rusqlite::Connection::open(dir.path().join("data.db"))?;
+    let columns = (0..100)
+        .map(|index| format!("value_{index}"))
+        .collect::<Vec<_>>();
+    let definitions = columns
+        .iter()
+        .map(|column| format!("{column} TEXT"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let values = std::iter::repeat_n("'x'", columns.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    connection.execute_batch(&format!(
+        "CREATE TABLE sample (id INTEGER PRIMARY KEY, {definitions}) STRICT;
+         INSERT INTO sample VALUES (1, {values});"
+    ))?;
+    drop(connection);
+    let catalog = dir.path().join("graph.yaml");
+    std::fs::write(
+        &catalog,
+        format!(
+            "graph: wide SQLite read\nsources:\n  db: {{type: sqlite, path: data.db}}\nnodes:\n  Sample: {{source: db.sample, key: [id], properties: [{}]}}\n",
+            columns.join(", "),
+        ),
+    )?;
+    let engine = Engine::new(Catalog::load(catalog)?)?;
+    let mut result = engine
+        .query(
+            Language::Sql,
+            r#"SELECT * FROM "Sample" WHERE id = 1 LIMIT 1"#,
+            QueryOptions {
+                memory_bytes: 1024 * 1024,
+                spill_bytes: 0,
+                ..Default::default()
+            },
+        )
+        .await?;
+    let actual = rows(&mut result).await?;
+    assert_eq!(actual.len(), 1);
+    let mut expected = serde_json::json!({"id": 1});
+    for column in columns {
+        expected[&column] = serde_json::json!("x");
+    }
+    assert_eq!(actual[0], expected);
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires a writable GraphLake test S3 bucket"]
 async fn text_sources_s3_keep_versions_and_read_new_objects_on_next_query() -> Result<()> {
     let bucket = std::env::var("GRAPHLAKE_TEST_BUCKET")?;

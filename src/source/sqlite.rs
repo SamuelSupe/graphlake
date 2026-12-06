@@ -234,12 +234,13 @@ impl Scan {
         let mut statement = connection.prepare(&self.sql)?;
         let mut rows = statement.query(params_from_iter(self.params))?;
         let raw = MemoryConsumer::new("GraphLake SQLite batch").register(pool);
-        let cap = self.batch_size.min(4096);
+        // A cursor may yield only one row. Arrow charges retained column
+        // capacity to the query budget, so grow builders as rows arrive.
         let mut columns = self
             .schema
             .fields()
             .iter()
-            .map(|field| ColumnBuilder::with_capacity(field.data_type(), cap))
+            .map(|field| ColumnBuilder::new(field.data_type()))
             .collect::<Result<Vec<_>>>()?;
         let row_fixed = self.schema.fields().len().saturating_mul(32);
         let mut count = 0;
@@ -444,13 +445,13 @@ enum ColumnBuilder {
 }
 
 impl ColumnBuilder {
-    fn with_capacity(kind: &DataType, capacity: usize) -> Result<Self> {
+    fn new(kind: &DataType) -> Result<Self> {
         Ok(match kind {
-            DataType::Int64 => Self::Int64(Int64Builder::with_capacity(capacity)),
-            DataType::Float64 => Self::Float64(Float64Builder::with_capacity(capacity)),
-            DataType::Boolean => Self::Boolean(BooleanBuilder::with_capacity(capacity)),
-            DataType::Utf8 => Self::String(StringBuilder::with_capacity(capacity, capacity * 16)),
-            DataType::Binary => Self::Binary(BinaryBuilder::with_capacity(capacity, capacity * 16)),
+            DataType::Int64 => Self::Int64(Int64Builder::with_capacity(0)),
+            DataType::Float64 => Self::Float64(Float64Builder::with_capacity(0)),
+            DataType::Boolean => Self::Boolean(BooleanBuilder::with_capacity(0)),
+            DataType::Utf8 => Self::String(StringBuilder::with_capacity(0, 0)),
+            DataType::Binary => Self::Binary(BinaryBuilder::with_capacity(0, 0)),
             _ => bail!("unsupported SQLite column type {kind}"),
         })
     }

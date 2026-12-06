@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{io::BufWriter, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use datafusion::{
@@ -29,7 +29,7 @@ use crate::engine::QueryScope;
 
 struct Bucket {
     file: Arc<dyn SpillFile>,
-    writer: StreamWriter<Box<dyn SpillWriter>>,
+    writer: StreamWriter<BufWriter<Box<dyn SpillWriter>>>,
 }
 
 pub(super) async fn write(
@@ -87,8 +87,11 @@ pub(super) async fn write(
                         .create_tmp_file("writing distributed shuffle")?;
                     let ipc = IpcWriteOptions::default()
                         .try_with_compression(Some(CompressionType::LZ4_FRAME))?;
-                    let writer =
-                        StreamWriter::try_new_with_options(file.open_writer()?, &schema, ipc)?;
+                    let writer = StreamWriter::try_new_with_options(
+                        BufWriter::with_capacity(64 * 1024, file.open_writer()?),
+                        &schema,
+                        ipc,
+                    )?;
                     *entry = Some(Bucket { file, writer });
                 }
                 entry
@@ -113,23 +116,42 @@ pub(super) async fn write(
         worker,
         operator_spill: 0,
     };
+    let mut prepared = Vec::new();
     for (index, bucket) in buckets.into_iter().enumerate() {
         let Some(bucket) = bucket else { continue };
         let file = crate::blocking(|| -> Result<_> {
-            bucket.writer.into_inner()?.finish()?;
+            bucket
+                .writer
+                .into_inner()?
+                .into_inner()
+                .map_err(|err| err.into_error())?
+                .finish()?;
             Ok(bucket.file)
         })?;
         let bytes = file.size().context("shuffle file length")?;
-        let key = cluster.key(task, &format!("bucket-{index}.arrow"));
-        let buffer =
-            MemoryConsumer::new("GraphLake shuffle upload").register(&scope.runtime.memory_pool);
-        buffer.try_grow(bytes.min(5 * 1024 * 1024) as usize)?;
-        cluster
-            .shared
-            .objects
-            .put_file(&key, file.path().context("shuffle file path")?, bytes)
-            .await?;
-        output.buckets[index] = bytes;
+        prepared.push((index, file, bytes));
+    }
+    while !prepared.is_empty() {
+        let end = prepared.len().min(8);
+        let chunk: Vec<_> = prepared.drain(..end).collect();
+        let uploaded = futures::future::try_join_all(chunk.into_iter().map(
+            |(index, file, bytes)| async move {
+                let key = cluster.key(task, &format!("bucket-{index}.arrow"));
+                let buffer = MemoryConsumer::new("GraphLake shuffle upload")
+                    .register(&scope.runtime.memory_pool);
+                buffer.try_grow(bytes.min(5 * 1024 * 1024) as usize)?;
+                cluster
+                    .shared
+                    .objects
+                    .put_file(&key, file.path().context("shuffle file path")?, bytes)
+                    .await?;
+                Ok::<_, anyhow::Error>((index, bytes))
+            },
+        ))
+        .await?;
+        for (index, bytes) in uploaded {
+            output.buckets[index] = bytes;
+        }
     }
     scope.record_spill(plan.as_ref());
     output.operator_spill = crate::engine::execution_spill(plan.as_ref());

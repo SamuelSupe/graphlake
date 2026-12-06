@@ -234,31 +234,52 @@ impl Scan {
         let mut statement = connection.prepare(&self.sql)?;
         let mut rows = statement.query(params_from_iter(self.params))?;
         let raw = MemoryConsumer::new("GraphLake SQLite batch").register(pool);
+        let cap = self.batch_size.min(4096);
         let mut columns = self
             .schema
             .fields()
             .iter()
-            .map(|field| ColumnBuilder::new(field.data_type()))
+            .map(|field| ColumnBuilder::with_capacity(field.data_type(), cap))
             .collect::<Result<Vec<_>>>()?;
+        let row_fixed = self.schema.fields().len().saturating_mul(32);
         let mut count = 0;
+        let mut pending_bytes = 0usize;
         loop {
             ensure!(!snapshot.cancelled.is_cancelled(), "SQLite read cancelled");
             let row = rows.next()?;
             let done = row.is_none();
             if let Some(row) = row {
-                let mut needed = self.schema.fields().len().saturating_mul(32);
-                for index in 0..self.schema.fields().len() {
-                    if let ValueRef::Text(bytes) | ValueRef::Blob(bytes) = row.get_ref(index)? {
-                        needed = needed.saturating_add(bytes.len().saturating_mul(2));
-                    }
-                }
-                raw.try_grow(needed)?;
+                let mut row_bytes = row_fixed;
                 for (index, field) in self.schema.fields().iter().enumerate() {
-                    columns[index].push(row.get_ref(index)?, field)?;
+                    let value = row.get_ref(index)?;
+                    if let ValueRef::Text(bytes) | ValueRef::Blob(bytes) = value {
+                        let extra = bytes.len().saturating_mul(2);
+                        if extra >= 64 * 1024 {
+                            raw.try_grow(
+                                pending_bytes
+                                    .saturating_add(row_bytes)
+                                    .saturating_add(extra),
+                            )?;
+                            pending_bytes = 0;
+                            row_bytes = 0;
+                        } else {
+                            row_bytes = row_bytes.saturating_add(extra);
+                        }
+                    }
+                    columns[index].push(value, field)?;
+                }
+                pending_bytes = pending_bytes.saturating_add(row_bytes);
+                if pending_bytes >= 64 * 1024 {
+                    raw.try_grow(pending_bytes)?;
+                    pending_bytes = 0;
                 }
                 count += 1;
             }
             if count > 0 && (done || count == self.batch_size) {
+                if pending_bytes > 0 {
+                    raw.try_grow(pending_bytes)?;
+                    pending_bytes = 0;
+                }
                 let arrays = columns.iter_mut().map(ColumnBuilder::finish).collect();
                 let batch = RecordBatch::try_new(self.schema.clone(), arrays)?;
                 snapshot.stats.sqlite_batch(&batch);
@@ -423,13 +444,13 @@ enum ColumnBuilder {
 }
 
 impl ColumnBuilder {
-    fn new(kind: &DataType) -> Result<Self> {
+    fn with_capacity(kind: &DataType, capacity: usize) -> Result<Self> {
         Ok(match kind {
-            DataType::Int64 => Self::Int64(Int64Builder::with_capacity(0)),
-            DataType::Float64 => Self::Float64(Float64Builder::with_capacity(0)),
-            DataType::Boolean => Self::Boolean(BooleanBuilder::with_capacity(0)),
-            DataType::Utf8 => Self::String(StringBuilder::with_capacity(0, 0)),
-            DataType::Binary => Self::Binary(BinaryBuilder::with_capacity(0, 0)),
+            DataType::Int64 => Self::Int64(Int64Builder::with_capacity(capacity)),
+            DataType::Float64 => Self::Float64(Float64Builder::with_capacity(capacity)),
+            DataType::Boolean => Self::Boolean(BooleanBuilder::with_capacity(capacity)),
+            DataType::Utf8 => Self::String(StringBuilder::with_capacity(capacity, capacity * 16)),
+            DataType::Binary => Self::Binary(BinaryBuilder::with_capacity(capacity, capacity * 16)),
             _ => bail!("unsupported SQLite column type {kind}"),
         })
     }

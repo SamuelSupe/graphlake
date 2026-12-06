@@ -740,7 +740,7 @@ impl Objects {
         ranges: &[std::ops::Range<u64>],
     ) -> Result<Vec<bytes::Bytes>> {
         Ok(
-            object_store::coalesce_ranges(ranges, |range| self.store.get_range(key, range), 0)
+            object_store::coalesce_ranges(ranges, |range| self.store.get_range(key, range), 4096)
                 .await?,
         )
     }

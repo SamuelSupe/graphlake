@@ -551,6 +551,7 @@ impl Snapshot {
                 .collect(),
             scan_filter: None,
             top: None,
+            collations: Arc::new(tokio::sync::OnceCell::new()),
         })
     }
 }
@@ -607,6 +608,7 @@ pub(crate) struct PgTable {
     types: Vec<Type>,
     scan_filter: Option<String>,
     top: Option<(String, usize)>,
+    collations: Arc<tokio::sync::OnceCell<BTreeMap<String, String>>>,
 }
 
 impl std::fmt::Debug for PgTable {
@@ -828,27 +830,33 @@ impl PgTable {
         {
             return Ok(BTreeMap::new());
         }
-        self.snapshot.stats.request();
-        let rows = self
-            .snapshot
-            .request(self.snapshot.client.query(
-                "SELECT a.attname::text, n.nspname::text, c.collname::text
-             FROM pg_catalog.pg_attribute a
-             JOIN pg_catalog.pg_collation c ON c.oid = a.attcollation
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.collnamespace
-             WHERE a.attrelid = $1::text::regclass AND a.attnum > 0 AND NOT a.attisdropped",
-                &[&self.relation],
-            ))
-            .await?;
-        rows.iter()
-            .map(|row| {
-                let name: &str = row.try_get(0)?;
-                Ok((
-                    name.into(),
-                    format!("{}.{}", ident(row.try_get(1)?), ident(row.try_get(2)?)),
-                ))
+        let cached = self
+            .collations
+            .get_or_try_init(|| async {
+                self.snapshot.stats.request();
+                let rows = self
+                    .snapshot
+                    .request(self.snapshot.client.query(
+                        "SELECT a.attname::text, n.nspname::text, c.collname::text
+                     FROM pg_catalog.pg_attribute a
+                     JOIN pg_catalog.pg_collation c ON c.oid = a.attcollation
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.collnamespace
+                     WHERE a.attrelid = $1::text::regclass AND a.attnum > 0 AND NOT a.attisdropped",
+                        &[&self.relation],
+                    ))
+                    .await?;
+                rows.iter()
+                    .map(|row| {
+                        let name: &str = row.try_get(0)?;
+                        Ok::<_, anyhow::Error>((
+                            name.into(),
+                            format!("{}.{}", ident(row.try_get(1)?), ident(row.try_get(2)?)),
+                        ))
+                    })
+                    .collect::<Result<BTreeMap<_, _>>>()
             })
-            .collect()
+            .await?;
+        Ok(cached.clone())
     }
 
     pub(crate) async fn verify_local_snapshot(&self) -> Result<()> {
@@ -1036,14 +1044,17 @@ impl PartitionStream for PgPartition {
                 let result = snapshot.client.query_raw(statement.as_str(), std::iter::empty::<&str>())
                     .await.map_err(external)?;
                 futures::pin_mut!(result);
-                let mut rows = Vec::new();
+                let mut rows = Vec::with_capacity(size.min(4096));
                 let mut raw_bytes = 0usize;
                 while let Some(row) = result.try_next().await.map_err(external)? {
                     raw_bytes = raw_bytes.saturating_add(row.raw_size_bytes().saturating_add(std::mem::size_of::<Row>()));
-                    if raw_bytes > raw.size() {
+                    if raw_bytes > raw.size().saturating_add(64 * 1024) {
                         raw.try_resize(raw_bytes)?;
                     }
                     rows.push(row);
+                }
+                if raw_bytes > raw.size() {
+                    raw.try_resize(raw_bytes)?;
                 }
                 request.finish();
                 if rows.is_empty() {

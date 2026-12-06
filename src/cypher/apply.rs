@@ -32,6 +32,12 @@ use crate::{
     source::snapshot::Buffer,
 };
 
+#[derive(Clone)]
+enum CachedInner {
+    Batches(Arc<Vec<RecordBatch>>),
+    Table(Arc<dyn TableProvider>),
+}
+
 /// A returning CALL with outer imports. The outer input and every subquery share the
 /// query's source snapshots.
 pub(crate) struct Apply {
@@ -206,8 +212,8 @@ impl Apply {
             )?;
             let inner_schema = Arc::clone(inner.schema().inner());
             let cache_limit = (scope.options.memory_bytes / 8).min(8 * 1024 * 1024);
-            let mut memo = HashMap::new();
-            let mut oversized: Option<(Vec<u8>, Arc<dyn TableProvider>, MemoryReservation)> = None;
+            let mut memo: HashMap<Vec<u8>, (CachedInner, MemoryReservation)> = HashMap::new();
+            let mut oversized: Option<(Vec<u8>, CachedInner, MemoryReservation)> = None;
             let mut cached_bytes = 0usize;
             let mut remaining = self.limit;
             let mut sequence = 0u64;
@@ -222,14 +228,14 @@ impl Apply {
                 )?;
                 for (index, key) in keys.iter().enumerate() {
                     scope.check()?;
-                    let table = if let Some((_, table, _)) = oversized
+                    let cached = if let Some((_, entry, _)) = oversized
                         .as_ref()
                         .filter(|(saved, _, _)| saved.as_slice() == key.as_ref())
                     {
-                        Arc::clone(table)
-                    } else if let Some((table, _)) = memo.get(key.as_ref()) {
+                        entry.clone()
+                    } else if let Some((entry, _)) = memo.get(key.as_ref()) {
                         oversized = None;
-                        Arc::clone(table)
+                        entry.clone()
                     } else {
                         oversized = None;
                         let input = batch.slice(index, 1);
@@ -260,10 +266,12 @@ impl Apply {
                             let frame = graph_frame(context, &self.inner).await?;
                             frame.execute_stream().await?
                         };
-                        let mut saved = buffer();
                         let key_bytes = key.as_ref().len().saturating_add(64);
                         let mut bytes = key_bytes;
                         let mut budget_rows = remaining;
+                        let mut in_mem = Vec::new();
+                        let mut spilled: Option<Buffer> = None;
+                        let inline_limit = cache_limit.min(256 * 1024);
                         while let Some(result) = inner.try_next().await? {
                             scope.check()?;
                             let result = if let Some(left) = &mut budget_rows {
@@ -274,15 +282,36 @@ impl Apply {
                                 result
                             };
                             bytes = bytes.saturating_add(result.get_array_memory_size());
-                            saved.push(result)?;
+                            if let Some(buf) = &mut spilled {
+                                buf.push(result)?;
+                            } else if bytes <= inline_limit {
+                                in_mem.push(result);
+                            } else {
+                                let mut buf = buffer();
+                                for prior in in_mem.drain(..) {
+                                    buf.push(prior)?;
+                                }
+                                buf.push(result)?;
+                                spilled = Some(buf);
+                            }
                             if budget_rows == Some(0) {
                                 break;
                             }
                         }
                         drop(inner);
                         self.remove_nested(context)?;
-                        let (table, budget) =
-                            saved.finish(Arc::clone(&inner_schema), &scope.reads)?;
+                        let (entry, budget) = if let Some(saved) = spilled {
+                            let (table, budget) =
+                                saved.finish(Arc::clone(&inner_schema), &scope.reads)?;
+                            (CachedInner::Table(table), budget)
+                        } else {
+                            let budget = datafusion::execution::memory_pool::MemoryConsumer::new(
+                                "GraphLake CALL row cache",
+                            )
+                            .register(&scope.runtime.memory_pool);
+                            budget.try_grow(bytes)?;
+                            (CachedInner::Batches(Arc::new(in_mem)), budget)
+                        };
                         if bytes <= cache_limit {
                             if memo.len() >= 128 || cached_bytes.saturating_add(bytes) > cache_limit
                             {
@@ -290,22 +319,23 @@ impl Apply {
                                 cached_bytes = 0;
                             }
                             if budget.try_grow(key_bytes).is_ok() {
-                                memo.insert(key.as_ref().to_vec(), (Arc::clone(&table), budget));
+                                memo.insert(key.as_ref().to_vec(), (entry.clone(), budget));
                                 cached_bytes += bytes;
                             } else {
-                                oversized =
-                                    Some((key.as_ref().to_vec(), Arc::clone(&table), budget));
+                                oversized = Some((key.as_ref().to_vec(), entry.clone(), budget));
                             }
                         } else {
-                            oversized = Some((key.as_ref().to_vec(), Arc::clone(&table), budget));
+                            oversized = Some((key.as_ref().to_vec(), entry.clone(), budget));
                         }
-                        table
+                        entry
                     };
-                    let mut inner = context.read_table(table)?.execute_stream().await?;
-                    while let Some(result) = inner.try_next().await? {
+                    let mut append_inner = |result: RecordBatch| -> Result<bool> {
                         scope.check()?;
                         let rows =
                             remaining.map_or(result.num_rows(), |left| left.min(result.num_rows()));
+                        if rows == 0 {
+                            return Ok(remaining == Some(0));
+                        }
                         let result = result.slice(0, rows);
                         let indexes = UInt32Array::from_value(0, result.num_rows());
                         let mut columns = batch
@@ -324,11 +354,28 @@ impl Apply {
                         if let Some(left) = &mut remaining {
                             *left -= rows;
                             if *left == 0 {
-                                break 'outer;
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    };
+                    match cached {
+                        CachedInner::Batches(batches) => {
+                            for result in batches.iter() {
+                                if append_inner(result.clone())? {
+                                    break 'outer;
+                                }
+                            }
+                        }
+                        CachedInner::Table(table) => {
+                            let mut inner = context.read_table(table)?.execute_stream().await?;
+                            while let Some(result) = inner.try_next().await? {
+                                if append_inner(result)? {
+                                    break 'outer;
+                                }
                             }
                         }
                     }
-                    tokio::task::yield_now().await;
                 }
             }
         }

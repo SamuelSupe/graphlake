@@ -6,7 +6,7 @@ resolver = "3"
 
 [package]
 name = "graphlake"
-version = "1.1.9"
+version = "1.1.10"
 default-run = "graphlake"
 edition = "2024"
 rust-version = "1.95"
@@ -21,6 +21,7 @@ path = "src/bin/graphlake-admin.rs"
 required-features = ["admin"]
 
 [dependencies]
+ahash = "0.8"
 anyhow = "1"
 argon2 = { version = "0.5.3", optional = true }
 arrow-array-58 = { package = "arrow-array", version = "58" }
@@ -52,6 +53,7 @@ hmac = { version = "0.13", optional = true }
 iceberg = "0.10.1"
 iceberg-catalog-rest = "0.10.1"
 iceberg-storage-opendal = { version = "0.10.1", default-features = false, features = ["opendal-fs", "opendal-s3"] }
+itoa = "1"
 mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12", "ring", "chrono"] }
 mongodb = { version = "3.10.1", features = ["redact-errors"] }
 oracle = { version = "0.6.3", features = ["chrono"] }
@@ -69,6 +71,8 @@ prost = { version = "0.14", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query", "gzip"] }
 rpassword = { version = "7", optional = true }
 rusqlite = { version = "0.42", features = ["bundled", "hooks"] }
+rustc-hash = "2"
+ryu = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }

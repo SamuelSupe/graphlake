@@ -1,17 +1,15 @@
 # Deploy GraphLake
 
-The v1.1.9 release provides Linux packages for `aarch64` (ARM64) and `x86_64` (AMD64). Debian 12 with systemd is the installation baseline. For each host, keep the architecture-specific archive, its SHA-256 file, and the `BUILD-INFO` stored inside the archive.
+GraphLake provides Linux packages for `aarch64` (ARM64) and `x86_64` (AMD64). Debian 12 with systemd is the installation baseline. For each host, keep the architecture-specific archive, its SHA-256 file, and the `BUILD-INFO` stored inside the archive.
 
 ## Standalone service
 
-For a fresh installation, download the archive and checksum for the host architecture. The middle part of the filename is derived from the source archive SHA-256 in `BUILD-INFO`. Run these commands in a download directory and continue with installation after verification reports `OK`. [v1.1.9 release assets](https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.9)
+For a fresh installation, download the archive and its matching checksum for the host architecture into an empty directory. The source digest in `BUILD-INFO` supplies the middle part of the filename. Run these commands in that directory and continue after verification reports `OK`. [Latest release assets](https://github.com/SamuelSupe/graphlake/releases/latest)
 
 ```sh
-artifact=graphlake-v1.1.9-9e0fb77afe9e-linux-$(uname -m)
-base=https://github.com/SamuelSupe/graphlake/releases/download/v1.1.9
-curl -fLO "$base/$artifact.tar.gz"
-curl -fLO "$base/$artifact.tar.gz.sha256"
-sha256sum -c "$artifact.tar.gz.sha256"
+set -- graphlake-*-linux-"$(uname -m)".tar.gz.sha256
+test "$#" -eq 1 && sha256sum -c "$1"
+artifact=${1%.tar.gz.sha256}
 ```
 
 In the same shell, install the release into a new directory.
@@ -89,7 +87,7 @@ docker compose -f tests/production-compose.yml down -v
 On Debian 12, install Rust 1.95 or later, a native C/C++ toolchain, binutils, LLD, Git, and Node.js 24. From a clean checkout, run:
 
 ```sh
-RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.9 dist
+RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.10 dist
 ```
 
 Build natively on each target architecture. For cross-compilation, install the corresponding Rust target, Debian 12 target system libraries and cross linker, then set `GRAPHLAKE_BUILD_TARGET` to `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. The script checks the architecture, embedded source version, and glibc baseline and writes an accompanying source archive and checksums.

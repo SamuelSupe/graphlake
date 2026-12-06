@@ -662,6 +662,60 @@ async fn routes_rank_large_integer_and_decimal_costs_exactly() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn routes_preserve_integer_weights_when_decimal_scale_exceeds_fixed_capacity() -> Result<()> {
+    let (files, engine, mut projection) = fixture()?;
+    projection.edges = vec!["Invalid".into(), "Transfer".into()];
+    let integer_edges = RecordBatch::try_from_iter([
+        ("id", Arc::new(Int64Array::from(vec![0, 1])) as ArrayRef),
+        ("src", Arc::new(Int64Array::from(vec![1, 1]))),
+        ("dst", Arc::new(Int64Array::from(vec![2, 2]))),
+        ("weight", Arc::new(Int64Array::from(vec![1, 20]))),
+    ])?;
+    let decimal_edges = RecordBatch::try_from_iter([
+        ("id", Arc::new(Int64Array::from(vec![0])) as ArrayRef),
+        ("src", Arc::new(Int64Array::from(vec![2]))),
+        ("dst", Arc::new(Int64Array::from(vec![3]))),
+        (
+            "weight",
+            Arc::new(
+                Decimal128Array::from(vec![5 * 10_i128.pow(36)])
+                    .with_precision_and_scale(38, 37)?,
+            ),
+        ),
+    ])?;
+    std::fs::write(
+        files.path().join("invalid.parquet"),
+        parquet(&integer_edges)?,
+    )?;
+    std::fs::write(
+        files.path().join("transfers.parquet"),
+        parquet(&decimal_edges)?,
+    )?;
+    let key = |id| VertexKey {
+        label: "Account".into(),
+        key: vec![ScalarValue::Int64(Some(id))],
+    };
+    let mut result = engine
+        .route(
+            projection,
+            Route {
+                start: key(1),
+                target: key(3),
+                k: 2,
+            },
+            QueryOptions::default(),
+        )
+        .await?;
+    let result = rows(&mut result).await?;
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0]["edges"][0]["key"], json!(["0"]));
+    assert_eq!(result[0]["cost_exact"], "1.5");
+    assert_eq!(result[1]["edges"][0]["key"], json!(["1"]));
+    assert_eq!(result[1]["cost_exact"], "20.5");
+    Ok(())
+}
+
 #[test]
 fn community_detection_can_stop_during_local_moving() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};

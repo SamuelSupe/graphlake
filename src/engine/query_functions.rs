@@ -23,19 +23,19 @@ use datafusion::{
     prelude::SessionContext,
 };
 
+#[cfg(test)]
+fn register_inner(context: &SessionContext, scope: Option<&crate::engine::query::QueryScope>) {
+    register_stateless(context);
+    cypher::register_scoped(context, scope);
+}
+
 #[cfg(feature = "admin")]
 pub(crate) fn register(context: &SessionContext) {
-    register_inner(context, None);
+    register_stateless(context);
+    cypher::register_scoped(context, None);
 }
 
-pub(in crate::engine) fn register_scoped(
-    context: &SessionContext,
-    scope: &crate::engine::query::QueryScope,
-) {
-    register_inner(context, Some(scope));
-}
-
-fn register_inner(context: &SessionContext, scope: Option<&crate::engine::query::QueryScope>) {
+pub(in crate::engine) fn register_stateless(context: &SessionContext) {
     context.register_udf(ScalarUDF::from(Items(Signature::any(
         1,
         Volatility::Immutable,
@@ -56,7 +56,7 @@ fn register_inner(context: &SessionContext, scope: Option<&crate::engine::query:
         1,
         Volatility::Immutable,
     ))));
-    cypher::register_inner(context, scope);
+    cypher::register_stateless(context);
     context.register_udf(ScalarUDF::from(QueryValue {
         name: "__graphlake_numeric_input",
         signature: Signature::variadic_any(Volatility::Immutable),
@@ -74,6 +74,13 @@ fn register_inner(context: &SessionContext, scope: Option<&crate::engine::query:
             signature: Signature::any(1, Volatility::Immutable),
         }));
     }
+}
+
+pub(in crate::engine) fn register_scoped_only(
+    context: &SessionContext,
+    scope: &crate::engine::query::QueryScope,
+) {
+    cypher::register_scoped(context, Some(scope));
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]

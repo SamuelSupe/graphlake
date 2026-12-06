@@ -726,6 +726,10 @@ pub(super) async fn decode(
             .1
             .clone()
             .with_parquet_file_reader_factory(ParquetTable::pinned_scan(&objects, scope).await?);
+        let object_by_path: ahash::AHashMap<&str, &crate::source::parquet::ScanObject> = objects
+            .iter()
+            .map(|object| (object.path.as_str(), object))
+            .collect();
         let mut groups = config.file_groups.clone();
         groups[task.partition] = FileGroup::new(
             files
@@ -733,9 +737,9 @@ pub(super) async fn decode(
                 .iter()
                 .cloned()
                 .map(|file| {
-                    let object = objects
-                        .iter()
-                        .find(|object| object.path == file.object_meta.location.as_ref());
+                    let object = object_by_path
+                        .get(file.object_meta.location.as_ref())
+                        .copied();
                     if let Some(mask) = object.and_then(|object| object.mask.as_ref()) {
                         crate::source::parquet_snapshot::select_rows(file, mask.rows, &mask.deleted)
                     } else {

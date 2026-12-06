@@ -125,6 +125,16 @@ impl Buffer {
         &self.memory
     }
 
+    pub(crate) fn into_memory(
+        self,
+    ) -> std::result::Result<(Vec<RecordBatch>, MemoryReservation), Self> {
+        if self.file.is_none() {
+            Ok((self.memory, self.budget))
+        } else {
+            Err(self)
+        }
+    }
+
     pub(crate) fn push(&mut self, batch: RecordBatch) -> Result<()> {
         self.push_chunks(batch, usize::MAX)
     }
@@ -275,13 +285,17 @@ impl PartitionStream for Partition {
                 StreamReader::try_new_buffered(File::open(path)?, None)?
             ))?;
             let budget = MemoryConsumer::new("GraphLake source snapshot read").register(context.memory_pool());
+            let mut yielded = 0usize;
             while let Some(batch) = crate::blocking(|| reader.next()) {
                 let batch = batch?;
                 let bytes = ipc_batch_bytes(&batch);
                 budget.try_grow(bytes)?;
                 yield batch;
                 budget.shrink(bytes);
-                tokio::task::yield_now().await;
+                yielded += 1;
+                if yielded.is_multiple_of(16) {
+                    tokio::task::yield_now().await;
+                }
             }
         };
         Box::pin(RecordBatchStreamAdapter::new(

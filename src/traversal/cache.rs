@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     fs::{File, OpenOptions, TryLockError},
-    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{BufReader, BufWriter, Read, Write},
     mem::size_of,
     path::{Path, PathBuf},
     sync::Arc,
@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{Engine, QueryOptions, ReadMetrics, SourceVersion, engine::QueryScope};
 
-use super::{COOPERATIVE_INTERVAL, Direction, Neighbor, Topology, row_converter, scan_plans};
+use super::{COOPERATIVE_INTERVAL, Direction, Neighbor, Topology, scan_plans};
 
 const MAGIC: &[u8; 8] = b"GLCSR001";
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
@@ -223,7 +223,7 @@ impl Engine {
                 let budget = MemoryConsumer::new("GraphLake CSR refresh")
                     .register(&scope.runtime.memory_pool);
                 let topology = inputs.load(context.task_ctx(), &budget).await?;
-                let reverse = reverse(&topology, &budget).await?;
+                let reverse = reverse(&topology, &budget)?;
                 let manifest = Manifest::new(&binding, edge, &topology, &prepared.versions);
                 let vertices = manifest.vertices;
                 let edges = manifest.edges;
@@ -431,7 +431,7 @@ fn clean_staging(directory: &Path, prefix: &str) -> Result<()> {
 
 type Adjacency = (Vec<usize>, Vec<Neighbor>);
 
-async fn reverse(topology: &Topology, budget: &MemoryReservation) -> Result<Adjacency> {
+fn reverse(topology: &Topology, budget: &MemoryReservation) -> Result<Adjacency> {
     let n = topology.keys.num_rows();
     let m = topology.neighbors.len();
     budget.try_grow(
@@ -439,41 +439,95 @@ async fn reverse(topology: &Topology, budget: &MemoryReservation) -> Result<Adja
             .saturating_mul(2 * size_of::<usize>())
             .saturating_add(m.saturating_mul(size_of::<Neighbor>())),
     )?;
-    let mut offsets = vec![0; n + 1];
-    for chunk in topology.neighbors.chunks(COOPERATIVE_INTERVAL) {
-        for neighbor in chunk {
+    Ok(crate::blocking(|| {
+        let mut offsets = vec![0usize; n + 1];
+        for neighbor in &topology.neighbors {
             offsets[neighbor.vertex + 1] += 1;
         }
-        tokio::task::yield_now().await;
-    }
-    for i in 1..=n {
-        offsets[i] += offsets[i - 1];
-        if i % COOPERATIVE_INTERVAL == 0 {
-            tokio::task::yield_now().await;
+        for i in 1..=n {
+            offsets[i] += offsets[i - 1];
         }
-    }
-    let mut positions = offsets[..n].to_vec();
-    let mut neighbors = vec![Neighbor { vertex: 0, edge: 0 }; m];
-    let mut work = 0;
-    for (from, range) in topology.offsets.windows(2).enumerate() {
-        for edge in &topology.neighbors[range[0]..range[1]] {
-            let position = &mut positions[edge.vertex];
-            neighbors[*position] = Neighbor {
-                vertex: from,
-                edge: edge.edge,
-            };
-            *position += 1;
-            work += 1;
-            if work == COOPERATIVE_INTERVAL {
-                work = 0;
-                tokio::task::yield_now().await;
+        let mut positions = offsets[..n].to_vec();
+        let mut neighbors = vec![Neighbor { vertex: 0, edge: 0 }; m];
+        for (from, range) in topology.offsets.windows(2).enumerate() {
+            for edge in &topology.neighbors[range[0]..range[1]] {
+                let pos = positions[edge.vertex];
+                positions[edge.vertex] = pos + 1;
+                neighbors[pos] = Neighbor {
+                    vertex: from,
+                    edge: edge.edge,
+                };
             }
         }
-        if from % COOPERATIVE_INTERVAL == 0 {
-            tokio::task::yield_now().await;
+        (offsets, neighbors)
+    }))
+}
+
+struct HashingWriter<W> {
+    inner: W,
+    digest: Sha256,
+}
+
+impl<W: Write> HashingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            digest: Sha256::new(),
         }
     }
-    Ok((offsets, neighbors))
+
+    fn finish(mut self) -> std::io::Result<[u8; 32]> {
+        self.inner.flush()?;
+        Ok(self.digest.finalize().into())
+    }
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.digest.update(&buf[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+struct HashingReader<R> {
+    inner: R,
+    digest: Sha256,
+    bytes_read: u64,
+}
+
+impl<R: Read> HashingReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            digest: Sha256::new(),
+            bytes_read: 0,
+        }
+    }
+
+    fn drain_hash(&mut self, mut remaining: u64, scope: &QueryScope) -> Result<()> {
+        let mut buf = [0_u8; 64 * 1024];
+        while remaining > 0 {
+            scope.check()?;
+            let chunk = remaining.min(buf.len() as u64) as usize;
+            self.read_exact(&mut buf[..chunk])?;
+            remaining -= chunk as u64;
+        }
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.digest.update(&buf[..read]);
+        self.bytes_read += read as u64;
+        Ok(read)
+    }
 }
 
 fn stage(
@@ -492,8 +546,9 @@ fn stage(
         manifest.len() <= MAX_MANIFEST_BYTES,
         "CSR manifest exceeds size limit"
     );
-    {
-        let mut writer = BufWriter::new(file.as_file_mut());
+    let hash = {
+        let mut writer =
+            HashingWriter::new(BufWriter::with_capacity(256 * 1024, file.as_file_mut()));
         writer.write_all(MAGIC)?;
         write_word(&mut writer, manifest.len())?;
         writer.write_all(&manifest)?;
@@ -501,17 +556,15 @@ fn stage(
         write_arrow(&mut writer, &topology.identities, scope)?;
         write_csr(&mut writer, &topology.offsets, &topology.neighbors, scope)?;
         write_csr(&mut writer, &reverse.0, &reverse.1, scope)?;
-        writer.flush()?;
-    }
-    let body = file.as_file().metadata()?.len();
-    let hash = hash_prefix(file.as_file_mut(), body, scope)?;
+        writer.finish()?
+    };
     file.write_all(&hash)?;
     file.as_file().sync_all()?;
     Ok((file, hex(&hash)))
 }
 
 fn read(
-    mut file: File,
+    file: File,
     binding: &str,
     edge: &str,
     direction: Direction,
@@ -522,12 +575,7 @@ fn read(
     let budget =
         MemoryConsumer::new("GraphLake persisted CSR").register(&scope.runtime.memory_pool);
     budget.try_grow(usize::try_from(size)?)?;
-    let hash = hash_prefix(&mut file, body, scope)?;
-    let mut expected = [0_u8; 32];
-    file.read_exact(&mut expected)?;
-    ensure!(hash == expected, "CSR generation checksum mismatch");
-    file.rewind()?;
-    let mut reader = BufReader::new(file);
+    let mut reader = HashingReader::new(BufReader::with_capacity(256 * 1024, file));
     let mut magic = [0_u8; 8];
     reader.read_exact(&mut magic)?;
     ensure!(&magic == MAGIC, "unsupported CSR file format");
@@ -546,13 +594,17 @@ fn read(
         keys.num_rows() == manifest.vertices,
         "CSR vertex count mismatch"
     );
+    ensure!(
+        keys.columns().iter().all(|column| column.null_count() == 0),
+        "null node key in CSR generation"
+    );
     let csr_bytes = manifest
         .vertices
         .checked_add(1)
         .and_then(|n| n.checked_add(manifest.edges.checked_mul(2)?))
         .and_then(|n| n.checked_mul(8))
         .context("invalid CSR array size")?;
-    let arrays = reader.stream_position()?;
+    let arrays = reader.bytes_read;
     ensure!(
         arrays.checked_add(
             (csr_bytes as u64)
@@ -561,92 +613,88 @@ fn read(
         ) == Some(body),
         "CSR array lengths do not match file size"
     );
-    if matches!(direction, Direction::Incoming) {
-        reader.seek(SeekFrom::Start(arrays + csr_bytes as u64))?;
-    }
-    let (mut offsets, mut neighbors) = read_csr(
-        &mut reader,
-        manifest.vertices,
-        manifest.edges,
-        identities.num_rows(),
-        scope,
-    )?;
-    if matches!(direction, Direction::Undirected) {
-        let (reverse_offsets, reverse_neighbors) = read_csr(
-            &mut reader,
-            manifest.vertices,
-            manifest.edges,
-            identities.num_rows(),
-            scope,
-        )?;
-        budget.try_grow(
-            manifest
-                .edges
-                .saturating_mul(2 * size_of::<Neighbor>())
-                .saturating_add(manifest.vertices.saturating_add(1) * size_of::<usize>()),
-        )?;
-        let mut combined_offsets = Vec::with_capacity(offsets.len());
-        let mut combined = Vec::with_capacity(neighbors.len().saturating_mul(2));
-        combined_offsets.push(0);
-        for vertex in 0..manifest.vertices {
-            if vertex % COOPERATIVE_INTERVAL == 0 {
-                scope.check()?;
+    let (mut offsets, mut neighbors) = match direction {
+        Direction::Outgoing => {
+            let forward = read_csr(
+                &mut reader,
+                manifest.vertices,
+                manifest.edges,
+                identities.num_rows(),
+                scope,
+            )?;
+            reader.drain_hash(csr_bytes as u64, scope)?;
+            forward
+        }
+        Direction::Incoming => {
+            reader.drain_hash(csr_bytes as u64, scope)?;
+            read_csr(
+                &mut reader,
+                manifest.vertices,
+                manifest.edges,
+                identities.num_rows(),
+                scope,
+            )?
+        }
+        Direction::Undirected => {
+            let (fwd_offsets, fwd_neighbors) = read_csr(
+                &mut reader,
+                manifest.vertices,
+                manifest.edges,
+                identities.num_rows(),
+                scope,
+            )?;
+            let (reverse_offsets, reverse_neighbors) = read_csr(
+                &mut reader,
+                manifest.vertices,
+                manifest.edges,
+                identities.num_rows(),
+                scope,
+            )?;
+            budget.try_grow(
+                manifest
+                    .edges
+                    .saturating_mul(2 * size_of::<Neighbor>())
+                    .saturating_add(manifest.vertices.saturating_add(1) * size_of::<usize>()),
+            )?;
+            let mut combined_offsets = Vec::with_capacity(fwd_offsets.len());
+            let mut combined = Vec::with_capacity(fwd_neighbors.len().saturating_mul(2));
+            combined_offsets.push(0);
+            for vertex in 0..manifest.vertices {
+                if vertex % COOPERATIVE_INTERVAL == 0 {
+                    scope.check()?;
+                }
+                combined.extend_from_slice(
+                    &fwd_neighbors[fwd_offsets[vertex]..fwd_offsets[vertex + 1]],
+                );
+                combined.extend(
+                    reverse_neighbors[reverse_offsets[vertex]..reverse_offsets[vertex + 1]]
+                        .iter()
+                        .filter(|neighbor| neighbor.vertex != vertex)
+                        .copied(),
+                );
+                combined_offsets.push(combined.len());
             }
-            combined.extend_from_slice(&neighbors[offsets[vertex]..offsets[vertex + 1]]);
-            combined.extend(
-                reverse_neighbors[reverse_offsets[vertex]..reverse_offsets[vertex + 1]]
-                    .iter()
-                    .filter(|neighbor| neighbor.vertex != vertex)
-                    .copied(),
-            );
-            combined_offsets.push(combined.len());
+            (combined_offsets, combined)
         }
-        offsets = combined_offsets;
-        neighbors = combined;
-    }
-    let converter = row_converter(&keys.schema())?;
-    let mut index = HashMap::new();
-    let mut index_bytes = 0usize;
-    for offset in (0..keys.num_rows()).step_by(IPC_ROWS) {
-        scope.check()?;
-        let batch = keys.slice(offset, IPC_ROWS.min(keys.num_rows() - offset));
-        ensure!(
-            batch
-                .columns()
-                .iter()
-                .all(|column| column.null_count() == 0),
-            "null node key in CSR generation"
-        );
-        for row in converter.convert_columns(batch.columns())?.iter() {
-            let entry_bytes = row.data().len().saturating_add(160);
-            budget.try_grow(entry_bytes)?;
-            index_bytes = index_bytes.saturating_add(entry_bytes);
-            let id = index.len();
-            ensure!(
-                index.insert(row.data().into(), id).is_none(),
-                "duplicate node key in CSR generation"
-            );
-        }
-    }
-    // Shrink reservation from transient decode peak to actual retained memory so
-    // cache hits and retention thresholds reflect real steady-state footprint.
+    };
+    let hash: [u8; 32] = reader.digest.finalize().into();
+    let mut expected = [0_u8; 32];
+    reader.inner.read_exact(&mut expected)?;
+    ensure!(hash == expected, "CSR generation checksum mismatch");
+
     let retained = keys
         .get_array_memory_size()
         .saturating_add(identities.get_array_memory_size())
         .saturating_add(offsets.capacity().saturating_mul(size_of::<usize>()))
-        .saturating_add(neighbors.capacity().saturating_mul(size_of::<Neighbor>()))
-        .saturating_add(index_bytes);
+        .saturating_add(neighbors.capacity().saturating_mul(size_of::<Neighbor>()));
     if budget.size() > retained {
         budget.shrink(budget.size() - retained);
     }
+    let _ = (&mut offsets, &mut neighbors);
     let graph = Arc::new(Decoded {
-        topology: Arc::new(Topology {
-            keys,
-            identities,
-            offsets,
-            neighbors,
-            index,
-        }),
+        topology: Arc::new(Topology::from_parts(
+            keys, identities, offsets, neighbors, None,
+        )),
         versions: manifest.source_versions()?,
         generation: hex(&hash),
         reserved: budget.size(),
@@ -692,18 +740,23 @@ fn write_csr(
     neighbors: &[Neighbor],
     scope: &QueryScope,
 ) -> Result<()> {
-    for chunk in offsets.chunks(COOPERATIVE_INTERVAL) {
+    let mut buf = Vec::with_capacity(64 * 1024);
+    for chunk in offsets.chunks(8192) {
         scope.check()?;
+        buf.clear();
         for &offset in chunk {
-            write_word(writer, offset)?;
+            buf.extend_from_slice(&(offset as u64).to_le_bytes());
         }
+        writer.write_all(&buf)?;
     }
-    for chunk in neighbors.chunks(COOPERATIVE_INTERVAL) {
+    for chunk in neighbors.chunks(4096) {
         scope.check()?;
+        buf.clear();
         for neighbor in chunk {
-            write_word(writer, neighbor.vertex)?;
-            write_word(writer, neighbor.edge)?;
+            buf.extend_from_slice(&(neighbor.vertex as u64).to_le_bytes());
+            buf.extend_from_slice(&(neighbor.edge as u64).to_le_bytes());
         }
+        writer.write_all(&buf)?;
     }
     Ok(())
 }
@@ -716,27 +769,38 @@ fn read_csr(
     scope: &QueryScope,
 ) -> Result<Adjacency> {
     let mut offsets = Vec::with_capacity(n + 1);
-    for i in 0..=n {
-        if i % COOPERATIVE_INTERVAL == 0 {
-            scope.check()?;
+    let mut buf = vec![0_u8; 64 * 1024];
+    let mut rem_offsets = n + 1;
+    let mut prev = 0usize;
+    while rem_offsets > 0 {
+        scope.check()?;
+        let count = rem_offsets.min(buf.len() / 8);
+        let bytes = &mut buf[..count * 8];
+        reader.read_exact(bytes)?;
+        for chunk in bytes.chunks_exact(8) {
+            let offset = usize::try_from(u64::from_le_bytes(chunk.try_into().unwrap()))?;
+            ensure!(offset <= m && prev <= offset, "invalid CSR offset");
+            prev = offset;
+            offsets.push(offset);
         }
-        let offset = read_word(reader)?;
-        ensure!(
-            offset <= m && offsets.last().is_none_or(|previous| *previous <= offset),
-            "invalid CSR offset"
-        );
-        offsets.push(offset);
+        rem_offsets -= count;
     }
     ensure!(offsets[0] == 0 && offsets[n] == m, "invalid CSR boundaries");
+
     let mut neighbors = Vec::with_capacity(m);
-    for i in 0..m {
-        if i % COOPERATIVE_INTERVAL == 0 {
-            scope.check()?;
+    let mut rem_edges = m;
+    while rem_edges > 0 {
+        scope.check()?;
+        let count = rem_edges.min(buf.len() / 16);
+        let bytes = &mut buf[..count * 16];
+        reader.read_exact(bytes)?;
+        for chunk in bytes.chunks_exact(16) {
+            let vertex = usize::try_from(u64::from_le_bytes(chunk[..8].try_into().unwrap()))?;
+            let edge = usize::try_from(u64::from_le_bytes(chunk[8..16].try_into().unwrap()))?;
+            ensure!(vertex < n && edge < identities, "invalid CSR neighbor");
+            neighbors.push(Neighbor { vertex, edge });
         }
-        let vertex = read_word(reader)?;
-        let edge = read_word(reader)?;
-        ensure!(vertex < n && edge < identities, "invalid CSR neighbor");
-        neighbors.push(Neighbor { vertex, edge });
+        rem_edges -= count;
     }
     Ok((offsets, neighbors))
 }
@@ -749,20 +813,6 @@ fn read_word(reader: &mut impl Read) -> Result<usize> {
 
 fn write_word(writer: &mut impl Write, value: usize) -> Result<()> {
     Ok(writer.write_all(&(value as u64).to_le_bytes())?)
-}
-
-fn hash_prefix(file: &mut File, mut size: u64, scope: &QueryScope) -> Result<[u8; 32]> {
-    file.rewind()?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    while size > 0 {
-        scope.check()?;
-        let chunk = size.min(buffer.len() as u64) as usize;
-        file.read_exact(&mut buffer[..chunk])?;
-        digest.update(&buffer[..chunk]);
-        size -= chunk as u64;
-    }
-    Ok(digest.finalize().into())
 }
 
 fn hex(bytes: &[u8]) -> String {

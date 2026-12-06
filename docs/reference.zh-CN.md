@@ -1,6 +1,6 @@
 # GraphLake 技术参考
 
-本参考以 GraphLake v1.1.9 为基准。GraphLake 的 Rust 引擎在现有表上建立只读图映射。CLI、Rust API、Python 绑定和 C ABI 共用引擎。管理服务可单机运行，也可由 Coordinator 将符合条件的查询交给 Worker，并为部分查询启用跨 Worker 执行。
+本参考以 GraphLake v1.1.10 为基准。GraphLake 的 Rust 引擎在现有表上建立只读图映射。CLI、Rust API、Python 绑定和 C ABI 共用引擎。管理服务可单机运行，也可由 Coordinator 将符合条件的查询交给 Worker，并为部分查询启用跨 Worker 执行。
 
 | 入口 | 使用范围 |
 | --- | --- |

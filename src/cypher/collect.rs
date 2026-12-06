@@ -39,18 +39,10 @@ fn fold_branch(query: &mut SingleQuery) {
             fold_sizes(query);
         }
     }
-    let text = format!("{query:?}");
-    let input_name = |span: Span| {
-        let mut name = format!("__graphlake_collect_item_{}", span.start);
-        while text.contains(&name) {
-            name.push('_');
-        }
-        Variable(name)
-    };
-    if let Some(Clause::Return(ret)) = query.clauses.last_mut()
+    let return_fold = if let Some(Clause::Return(ret)) = query.clauses.last()
         && ret.body.order_by.is_empty()
         && !ret.body.star
-        && let [item] = ret.body.items.as_mut_slice()
+        && let [item] = ret.body.items.as_slice()
         && let ExprKind::FunctionCall {
             name,
             args,
@@ -58,21 +50,46 @@ fn fold_branch(query: &mut SingleQuery) {
         } = &item.expr.kind
         && name.0.eq_ignore_ascii_case("size")
         && let [arg] = args.as_slice()
-        && let Some(mut count) = size_argument(arg)
-        && let Some(input) = dedup_argument(&mut count, input_name(ret.span), ret.span)
     {
+        size_argument(arg).map(|count| (count, ret.span))
+    } else {
+        None
+    };
+    if let Some((mut count, span)) = return_fold {
+        let text = format!("{query:?}");
+        let mut fresh = format!("__graphlake_collect_item_{}", span.start);
+        while text.contains(&fresh) {
+            fresh.push('_');
+        }
+        let Some(input) = dedup_argument(&mut count, Variable(fresh), span) else {
+            return;
+        };
+        let Some(Clause::Return(ret)) = query.clauses.last_mut() else {
+            return;
+        };
+        let [item] = ret.body.items.as_mut_slice() else {
+            return;
+        };
         item.alias
             .get_or_insert_with(|| Variable(item.expr.to_string()));
         item.expr = count;
         query.clauses.insert(query.clauses.len() - 1, input);
         return;
     }
+    let has_with_collect = matches!(
+        query.clauses.as_slice(),
+        [.., Clause::With(with), Clause::Return(ret)]
+            if !with.distinct
+                && !ret.body.star
+                && with.body.items.iter().any(|item| item.alias.is_some() && size_argument(&item.expr).is_some())
+    );
+    if !has_with_collect {
+        return;
+    }
+    let text = format!("{query:?}");
     let [.., Clause::With(with), Clause::Return(ret)] = query.clauses.as_mut_slice() else {
         return;
     };
-    if with.distinct || ret.body.star {
-        return;
-    }
     let one_collect = !with.body.star && with.body.items.len() == 1;
     let mut dedup = None;
     for item in &mut with.body.items {
@@ -101,7 +118,11 @@ fn fold_branch(query: &mut SingleQuery) {
             continue;
         }
         if one_collect {
-            dedup = dedup_argument(&mut count, input_name(with.span), with.span);
+            let mut fresh = format!("__graphlake_collect_item_{}", with.span.start);
+            while text.contains(&fresh) {
+                fresh.push('_');
+            }
+            dedup = dedup_argument(&mut count, Variable(fresh), with.span);
         }
         item.expr = count;
         for item in &mut ret.body.items {

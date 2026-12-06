@@ -58,7 +58,7 @@ impl Walk {
             WalkState::BreadthFirst(bfs) => bfs.restart(start, target),
             WalkState::Trails(trails) => {
                 trails.stack.push(Trails::frame(graph, start));
-                debug_assert!(trails.path.is_empty() && trails.used.is_empty());
+                debug_assert!(trails.path.is_empty());
             }
         }
     }
@@ -311,36 +311,27 @@ impl BreadthFirst {
             return vec![self.reconstruct_single(target, depth)];
         };
         let mut results = Vec::new();
-        let mut stack = vec![(target, 0usize)];
-        let mut edges = Vec::with_capacity(depth);
-        while let Some((vertex, index)) = stack.last_mut() {
-            if *vertex == self.start && edges.len() == depth {
-                let path_edges = edges.iter().rev().copied().collect();
-                let path_vertices = if self.track_vertices {
-                    stack.iter().rev().map(|(v, _)| *v).collect()
-                } else {
-                    Vec::new()
-                };
-                results.push((path_edges, path_vertices));
-                stack.pop();
-                edges.pop();
-                continue;
-            }
-            let next = if *index == 0 {
-                self.predecessor[*vertex]
-            } else {
-                ties.parents[*vertex].get(*index - 1).copied()
-            };
-            if let Some(parent) = next {
-                *index += 1;
-                stack.push((parent.vertex, 0));
-                edges.push(parent.edge);
-            } else {
-                stack.pop();
-                edges.pop();
+        let mut emit = EmitPaths {
+            vertex: target,
+            depth,
+            stack: vec![(target, 0)],
+            edges: Vec::with_capacity(depth),
+            track_vertices: self.track_vertices,
+        };
+        while let Some(step) = emit.step(self.start, &self.predecessor, &ties.parents) {
+            if let Step::Visit { hit: Some(hit), .. } = step {
+                results.push((hit.edges, hit.vertices));
             }
         }
         results
+    }
+
+    fn next_cycle_hit(&mut self) -> Option<Step> {
+        let hit = self.undirected_cycle.as_mut()?.pending_hits.pop_front()?;
+        Some(Step::Visit {
+            depth: hit.depth,
+            hit: Some(hit),
+        })
     }
 
     fn materialize_undirected_cycles(&mut self) {
@@ -494,13 +485,8 @@ impl BreadthFirst {
     }
 
     fn step(&mut self, graph: &Topology, max_hops: usize) -> Step {
-        if let Some(cycle) = &mut self.undirected_cycle
-            && let Some(hit) = cycle.pending_hits.pop_front()
-        {
-            return Step::Visit {
-                depth: hit.depth,
-                hit: Some(hit),
-            };
+        if let Some(step) = self.next_cycle_hit() {
+            return step;
         }
         if let Some(emit) = &mut self.emit {
             match emit.step(
@@ -617,13 +603,8 @@ impl BreadthFirst {
                 .is_some_and(|c| !c.emitted && c.best_len.is_some())
             {
                 self.materialize_undirected_cycles();
-                if let Some(cycle) = &mut self.undirected_cycle
-                    && let Some(hit) = cycle.pending_hits.pop_front()
-                {
-                    return Step::Visit {
-                        depth: hit.depth,
-                        hit: Some(hit),
-                    };
+                if let Some(step) = self.next_cycle_hit() {
+                    return step;
                 }
             }
             return Step::Done;
@@ -634,15 +615,7 @@ impl BreadthFirst {
         {
             self.queue.clear();
             self.materialize_undirected_cycles();
-            if let Some(cycle) = &mut self.undirected_cycle
-                && let Some(hit) = cycle.pending_hits.pop_front()
-            {
-                return Step::Visit {
-                    depth: hit.depth,
-                    hit: Some(hit),
-                };
-            }
-            return Step::Done;
+            return self.next_cycle_hit().unwrap_or(Step::Done);
         }
         let meets_min = self.shortest.is_none_or(|(_, min)| depth >= min);
         let found =
@@ -753,7 +726,7 @@ impl EmitPaths {
 struct Trails {
     stack: Vec<TrailFrame>,
     path: Vec<usize>,
-    used: HashSet<usize>,
+    used_bits: Vec<u64>,
     min_hops: usize,
     track_vertices: bool,
 }
@@ -769,7 +742,7 @@ impl Trails {
         Self {
             stack: vec![Self::frame(graph, start)],
             path: Vec::new(),
-            used: HashSet::new(),
+            used_bits: Vec::new(),
             min_hops,
             track_vertices,
         }
@@ -807,15 +780,31 @@ impl Trails {
             && let Some(index) = frame.range.next()
         {
             let edge = graph.neighbors[index];
-            if self.used.insert(edge.edge) {
+            let fresh = if max_hops <= 24 {
+                !self.path.contains(&edge.edge)
+            } else {
+                let word = edge.edge >> 6;
+                let mask = 1u64 << (edge.edge & 63);
+                if word >= self.used_bits.len() {
+                    self.used_bits.resize(word + 1, 0);
+                }
+                let seen = (self.used_bits[word] & mask) != 0;
+                if !seen {
+                    self.used_bits[word] |= mask;
+                }
+                !seen
+            };
+            if fresh {
                 self.path.push(edge.edge);
                 self.stack.push(Self::frame(graph, edge.vertex));
             }
             return Step::Continue;
         }
         self.stack.pop();
-        if let Some(edge) = self.path.pop() {
-            self.used.remove(&edge);
+        if let Some(edge) = self.path.pop()
+            && !self.used_bits.is_empty()
+        {
+            self.used_bits[edge >> 6] &= !(1u64 << (edge & 63));
         }
         Step::Continue
     }

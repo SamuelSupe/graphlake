@@ -1,8 +1,18 @@
 use std::{collections::BTreeMap, fs::File, path::Path, sync::Arc};
 
+use ahash::AHashSet;
 use anyhow::{Context, Result, ensure};
 use datafusion::{
-    arrow::datatypes::DataType,
+    arrow::{
+        array::{Array, AsArray},
+        compute,
+        datatypes::{
+            DataType, Date32Type, Date64Type, Int8Type, Int16Type, Int32Type, Int64Type,
+            TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+            TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+        },
+        row::{RowConverter, SortField},
+    },
     common::{DataFusionError, ScalarValue},
     dataframe::DataFrame,
     execution::{
@@ -14,6 +24,7 @@ use datafusion::{
 };
 use futures::TryStreamExt;
 use parquet::{arrow::ArrowWriter, file::properties::WriterProperties};
+use rustc_hash::FxHashSet;
 
 use super::{
     key_index, overlay, row_groups,
@@ -236,7 +247,18 @@ async fn load(
     }
     let root = path.parent().context("missing local table directory")?;
     let delta = staging_file(root)?;
-    let loaded = write(incoming, delta.as_file().try_clone()?, scope).await?;
+    let write_stats = write_observed(
+        incoming,
+        delta.as_file().try_clone()?,
+        scope,
+        Some(ObserveSpec {
+            key_columns: &config.key_columns,
+            watermark_column: config.watermark_column.as_deref(),
+            deleted_column: config.deleted_column.as_deref(),
+        }),
+    )
+    .await?;
+    let loaded = write_stats.rows;
     let delta_bytes = delta.as_file().metadata()?.len();
     scope.reads.local_parquet_write(delta_bytes);
     if snapshot.is_some() {
@@ -274,47 +296,34 @@ async fn load(
         );
     }
     if !config.key_columns.is_empty() {
-        let keys = config
-            .key_columns
-            .iter()
-            .map(|name| ident(name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let nulls = config
-            .key_columns
-            .iter()
-            .map(|name| format!("{} IS NULL", ident(name)))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        ensure!(
-            !any(
-                &context,
-                &format!("SELECT 1 FROM incoming WHERE {nulls} LIMIT 1")
-            )
-            .await?,
-            "主键不能包含空值"
-        );
-        ensure!(
-            !any(
-                &context,
-                &format!("SELECT 1 FROM incoming GROUP BY {keys} HAVING COUNT(*) > 1 LIMIT 1")
-            )
-            .await?,
-            "来源包含重复主键；请修正来源后重试"
-        );
+        ensure!(!write_stats.key_null, "主键不能包含空值");
+        match write_stats.key_dups {
+            KeyDupState::Unique => {}
+            KeyDupState::Duplicate => {
+                anyhow::bail!("来源包含重复主键；请修正来源后重试");
+            }
+            KeyDupState::Unchecked => {
+                let keys = config
+                    .key_columns
+                    .iter()
+                    .map(|name| ident(name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ensure!(
+                    !any(
+                        &context,
+                        &format!(
+                            "SELECT 1 FROM incoming GROUP BY {keys} HAVING COUNT(*) > 1 LIMIT 1"
+                        )
+                    )
+                    .await?,
+                    "来源包含重复主键；请修正来源后重试"
+                );
+            }
+        }
     }
-    if let Some(name) = &config.watermark_column {
-        ensure!(
-            !any(
-                &context,
-                &format!(
-                    "SELECT 1 FROM incoming WHERE {} IS NULL LIMIT 1",
-                    ident(name)
-                )
-            )
-            .await?,
-            "增量字段不能包含空值"
-        );
+    if config.watermark_column.is_some() {
+        ensure!(!write_stats.watermark_null, "增量字段不能包含空值");
     }
     let deleted = if let Some(column) = &config.deleted_column {
         let field = incoming.schema().field_with_unqualified_name(column)?;
@@ -324,20 +333,8 @@ async fn load(
             kind if kind.is_integer() => format!("{column} <> 0"),
             _ => anyhow::bail!("删除标记必须是布尔值或整数"),
         };
-        ensure!(
-            !any(
-                &context,
-                &format!("SELECT 1 FROM incoming WHERE {column} IS NULL LIMIT 1")
-            )
-            .await?,
-            "删除标记不能包含空值"
-        );
-        any(
-            &context,
-            &format!("SELECT 1 FROM incoming WHERE {condition} LIMIT 1"),
-        )
-        .await?
-        .then_some(condition)
+        ensure!(!write_stats.deleted_null, "删除标记不能包含空值");
+        write_stats.has_deleted.then_some(condition)
     } else {
         None
     };
@@ -347,12 +344,15 @@ async fn load(
             &config.key_columns,
             config.deleted_column.is_some() || config.lookback != 0,
         ) {
-        let result = context
-            .sql(&format!("SELECT MAX({}) FROM incoming", ident(column)))
-            .await?
-            .collect()
-            .await?;
-        let highest = ScalarValue::try_from_array(result[0].column(0), 0)?;
+        let highest = match write_stats.max_watermark {
+            Some(value) => value,
+            None => ScalarValue::try_from(
+                incoming
+                    .schema()
+                    .field_with_unqualified_name(column)?
+                    .data_type(),
+            )?,
+        };
         let highest = match watermark {
             Some(old) if highest.is_null() || highest < *old => old.clone(),
             _ => highest,
@@ -701,7 +701,130 @@ async fn any(context: &SessionContext, sql: &str) -> Result<bool> {
         .any(|b| b.num_rows() > 0))
 }
 
+struct ObserveSpec<'a> {
+    key_columns: &'a [String],
+    watermark_column: Option<&'a str>,
+    deleted_column: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyDupState {
+    Unique,
+    Duplicate,
+    Unchecked,
+}
+
+struct WriteStats {
+    rows: u64,
+    key_null: bool,
+    key_dups: KeyDupState,
+    watermark_null: bool,
+    deleted_null: bool,
+    has_deleted: bool,
+    max_watermark: Option<ScalarValue>,
+}
+
+enum KeyTracker {
+    Int64(usize, FxHashSet<i64>),
+    Bytes(Vec<usize>, RowConverter, AHashSet<Box<[u8]>>),
+    Done(KeyDupState),
+}
+
+fn batch_has_deleted(col: &dyn Array) -> bool {
+    if col.is_empty() || col.null_count() == col.len() {
+        return false;
+    }
+    macro_rules! check_int {
+        ($ty:ty) => {{
+            let arr = col.as_primitive::<$ty>();
+            if arr.null_count() == 0 {
+                arr.values().iter().any(|&v| v != 0)
+            } else {
+                arr.iter().any(|v| matches!(v, Some(x) if x != 0))
+            }
+        }};
+    }
+    match col.data_type() {
+        DataType::Boolean => col.as_boolean().true_count() > 0,
+        DataType::Int8 => check_int!(Int8Type),
+        DataType::Int16 => check_int!(Int16Type),
+        DataType::Int32 => check_int!(Int32Type),
+        DataType::Int64 => check_int!(Int64Type),
+        DataType::UInt8 => check_int!(UInt8Type),
+        DataType::UInt16 => check_int!(UInt16Type),
+        DataType::UInt32 => check_int!(UInt32Type),
+        DataType::UInt64 => check_int!(UInt64Type),
+        _ => false,
+    }
+}
+
+fn batch_max_watermark(col: &dyn Array) -> Option<ScalarValue> {
+    if col.is_empty() || col.null_count() == col.len() {
+        return None;
+    }
+    match col.data_type() {
+        DataType::Int8 => {
+            compute::max(col.as_primitive::<Int8Type>()).map(|v| ScalarValue::Int8(Some(v)))
+        }
+        DataType::Int16 => {
+            compute::max(col.as_primitive::<Int16Type>()).map(|v| ScalarValue::Int16(Some(v)))
+        }
+        DataType::Int32 => {
+            compute::max(col.as_primitive::<Int32Type>()).map(|v| ScalarValue::Int32(Some(v)))
+        }
+        DataType::Int64 => {
+            compute::max(col.as_primitive::<Int64Type>()).map(|v| ScalarValue::Int64(Some(v)))
+        }
+        DataType::UInt8 => {
+            compute::max(col.as_primitive::<UInt8Type>()).map(|v| ScalarValue::UInt8(Some(v)))
+        }
+        DataType::UInt16 => {
+            compute::max(col.as_primitive::<UInt16Type>()).map(|v| ScalarValue::UInt16(Some(v)))
+        }
+        DataType::UInt32 => {
+            compute::max(col.as_primitive::<UInt32Type>()).map(|v| ScalarValue::UInt32(Some(v)))
+        }
+        DataType::UInt64 => {
+            compute::max(col.as_primitive::<UInt64Type>()).map(|v| ScalarValue::UInt64(Some(v)))
+        }
+        DataType::Date32 => {
+            compute::max(col.as_primitive::<Date32Type>()).map(|v| ScalarValue::Date32(Some(v)))
+        }
+        DataType::Date64 => {
+            compute::max(col.as_primitive::<Date64Type>()).map(|v| ScalarValue::Date64(Some(v)))
+        }
+        DataType::Timestamp(unit, tz) => match unit {
+            datafusion::arrow::datatypes::TimeUnit::Second => {
+                compute::max(col.as_primitive::<TimestampSecondType>())
+                    .map(|v| ScalarValue::TimestampSecond(Some(v), tz.clone()))
+            }
+            datafusion::arrow::datatypes::TimeUnit::Millisecond => {
+                compute::max(col.as_primitive::<TimestampMillisecondType>())
+                    .map(|v| ScalarValue::TimestampMillisecond(Some(v), tz.clone()))
+            }
+            datafusion::arrow::datatypes::TimeUnit::Microsecond => {
+                compute::max(col.as_primitive::<TimestampMicrosecondType>())
+                    .map(|v| ScalarValue::TimestampMicrosecond(Some(v), tz.clone()))
+            }
+            datafusion::arrow::datatypes::TimeUnit::Nanosecond => {
+                compute::max(col.as_primitive::<TimestampNanosecondType>())
+                    .map(|v| ScalarValue::TimestampNanosecond(Some(v), tz.clone()))
+            }
+        },
+        _ => None,
+    }
+}
+
 async fn write(frame: DataFrame, file: File, scope: &QueryScope) -> Result<u64> {
+    Ok(write_observed(frame, file, scope, None).await?.rows)
+}
+
+async fn write_observed(
+    frame: DataFrame,
+    file: File,
+    scope: &QueryScope,
+    observe: Option<ObserveSpec<'_>>,
+) -> Result<WriteStats> {
     use std::sync::atomic::{AtomicBool, Ordering};
     struct AbortGuard(Arc<AtomicBool>, bool);
     impl Drop for AbortGuard {
@@ -715,6 +838,54 @@ async fn write(frame: DataFrame, file: File, scope: &QueryScope) -> Result<u64> 
     let mut stream = frame.execute_stream().await?;
     let schema = stream.schema();
     let flush_limit = scope.options.memory_bytes / 8;
+    let key_indices: Vec<usize> = observe
+        .as_ref()
+        .map(|spec| {
+            spec.key_columns
+                .iter()
+                .filter_map(|name| schema.index_of(name).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let watermark_index = observe
+        .as_ref()
+        .and_then(|spec| spec.watermark_column)
+        .and_then(|name| schema.index_of(name).ok());
+    let deleted_index = observe
+        .as_ref()
+        .and_then(|spec| spec.deleted_column)
+        .and_then(|name| schema.index_of(name).ok());
+    let key_budget =
+        MemoryConsumer::new("local table key validation").register(&scope.runtime.memory_pool);
+    let key_cap = scope.options.memory_bytes / 8;
+    let mut key_reserved = 0usize;
+    let mut key_tracker = if let Some(spec) = &observe
+        && !spec.key_columns.is_empty()
+        && key_indices.len() == spec.key_columns.len()
+    {
+        if key_indices.len() == 1
+            && matches!(schema.field(key_indices[0]).data_type(), DataType::Int64)
+        {
+            KeyTracker::Int64(key_indices[0], FxHashSet::default())
+        } else {
+            let fields = key_indices
+                .iter()
+                .map(|&i| SortField::new(schema.field(i).data_type().clone()))
+                .collect();
+            match RowConverter::new(fields) {
+                Ok(converter) => KeyTracker::Bytes(key_indices.clone(), converter, AHashSet::new()),
+                Err(_) => KeyTracker::Done(KeyDupState::Unchecked),
+            }
+        }
+    } else {
+        KeyTracker::Done(KeyDupState::Unchecked)
+    };
+    let mut key_null = false;
+    let mut watermark_null = false;
+    let mut deleted_null = false;
+    let mut has_deleted = false;
+    let mut max_watermark: Option<ScalarValue> = None;
+
     let (send, mut receive) = tokio::sync::mpsc::channel::<(
         datafusion::arrow::array::RecordBatch,
         datafusion::execution::memory_pool::MemoryReservation,
@@ -761,6 +932,93 @@ async fn write(frame: DataFrame, file: File, scope: &QueryScope) -> Result<u64> 
                     stream_err = Some(error);
                     break;
                 }
+                if observe.is_some() && batch.num_rows() > 0 {
+                    if !key_null
+                        && key_indices
+                            .iter()
+                            .any(|&i| batch.column(i).null_count() > 0)
+                    {
+                        key_null = true;
+                        key_tracker = KeyTracker::Done(KeyDupState::Unchecked);
+                        key_budget.free();
+                    }
+                    if !key_null {
+                        match &mut key_tracker {
+                            KeyTracker::Int64(idx, set) => {
+                                let vals = batch.column(*idx).as_primitive::<Int64Type>().values();
+                                let need = vals.len().saturating_mul(16);
+                                if key_reserved.saturating_add(need) <= key_cap
+                                    && key_budget.try_grow(need).is_ok()
+                                {
+                                    key_reserved = key_reserved.saturating_add(need);
+                                    set.reserve(vals.len());
+                                    if vals.iter().any(|&v| !set.insert(v)) {
+                                        key_tracker = KeyTracker::Done(KeyDupState::Duplicate);
+                                        key_budget.free();
+                                    }
+                                } else {
+                                    key_tracker = KeyTracker::Done(KeyDupState::Unchecked);
+                                    key_budget.free();
+                                }
+                            }
+                            KeyTracker::Bytes(indices, converter, set) => {
+                                let cols: Vec<_> =
+                                    indices.iter().map(|&i| batch.column(i).clone()).collect();
+                                match converter.convert_columns(&cols) {
+                                    Ok(encoded) => {
+                                        let need = encoded
+                                            .size()
+                                            .saturating_add(batch.num_rows().saturating_mul(32));
+                                        if key_reserved.saturating_add(need) <= key_cap
+                                            && key_budget.try_grow(need).is_ok()
+                                        {
+                                            key_reserved = key_reserved.saturating_add(need);
+                                            set.reserve(batch.num_rows());
+                                            for row in encoded.iter() {
+                                                if !set.insert(Box::from(row.as_ref())) {
+                                                    key_tracker =
+                                                        KeyTracker::Done(KeyDupState::Duplicate);
+                                                    key_budget.free();
+                                                    break;
+                                                }
+                                            }
+                                        } else {
+                                            key_tracker = KeyTracker::Done(KeyDupState::Unchecked);
+                                            key_budget.free();
+                                        }
+                                    }
+                                    Err(_) => {
+                                        key_tracker = KeyTracker::Done(KeyDupState::Unchecked);
+                                        key_budget.free();
+                                    }
+                                }
+                            }
+                            KeyTracker::Done(_) => {}
+                        }
+                    }
+                    if let Some(idx) = watermark_index {
+                        let col = batch.column(idx);
+                        if col.null_count() > 0 {
+                            watermark_null = true;
+                        }
+                        if let Some(candidate) = batch_max_watermark(col.as_ref())
+                            && max_watermark
+                                .as_ref()
+                                .is_none_or(|current| candidate > *current)
+                        {
+                            max_watermark = Some(candidate);
+                        }
+                    }
+                    if let Some(idx) = deleted_index {
+                        let col = batch.column(idx);
+                        if col.null_count() > 0 {
+                            deleted_null = true;
+                        }
+                        if !has_deleted && batch_has_deleted(col.as_ref()) {
+                            has_deleted = true;
+                        }
+                    }
+                }
                 let budget = datafusion::execution::memory_pool::MemoryConsumer::new(
                     "local table parquet write queue",
                 )
@@ -780,6 +1038,7 @@ async fn write(frame: DataFrame, file: File, scope: &QueryScope) -> Result<u64> 
             }
         }
     }
+    key_budget.free();
     if stream_err.is_some() {
         aborted.store(true, Ordering::Relaxed);
     } else {
@@ -790,7 +1049,19 @@ async fn write(frame: DataFrame, file: File, scope: &QueryScope) -> Result<u64> 
     if let Some(error) = stream_err {
         return Err(error);
     }
-    written
+    let key_dups = match key_tracker {
+        KeyTracker::Int64(..) | KeyTracker::Bytes(..) => KeyDupState::Unique,
+        KeyTracker::Done(state) => state,
+    };
+    Ok(WriteStats {
+        rows: written?,
+        key_null,
+        key_dups,
+        watermark_null,
+        deleted_null,
+        has_deleted,
+        max_watermark,
+    })
 }
 
 pub(super) fn writer_properties() -> WriterProperties {

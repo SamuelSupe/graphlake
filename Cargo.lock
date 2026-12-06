@@ -3634,8 +3634,9 @@ dependencies = [
 
 [[package]]
 name = "graphlake"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
+ "ahash",
  "anyhow",
  "argon2",
  "arrow-array 58.4.1",
@@ -3665,6 +3666,7 @@ dependencies = [
  "iceberg",
  "iceberg-catalog-rest",
  "iceberg-storage-opendal",
+ "itoa",
  "leiden-rs",
  "libc",
  "mongodb",
@@ -3684,8 +3686,10 @@ dependencies = [
  "reqwest 0.13.5",
  "rpassword",
  "rusqlite",
+ "rustc-hash",
  "rustls",
  "rustls-native-certs",
+ "ryu",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -3705,7 +3709,7 @@ dependencies = [
 
 [[package]]
 name = "graphlake-c"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "anyhow",
  "arrow-array 59.3.2",
@@ -3716,7 +3720,7 @@ dependencies = [
 
 [[package]]
 name = "graphlake-python"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "anyhow",
  "arrow-pyarrow",

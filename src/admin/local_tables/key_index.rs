@@ -6,13 +6,14 @@ use std::{
     sync::Arc,
 };
 
+use ahash::AHashSet;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use datafusion::{
     arrow::{
-        array::{Array, BooleanArray, RecordBatch, RecordBatchReader},
+        array::{Array, AsArray, BooleanArray, RecordBatch, RecordBatchReader},
         compute::{cast, filter_record_batch, not},
-        datatypes::{DataType, Schema},
+        datatypes::{DataType, Int64Type, Schema},
         row::{RowConverter, Rows, SortField},
     },
     execution::memory_pool::MemoryConsumer,
@@ -32,6 +33,7 @@ use parquet::{
     },
 };
 use rusqlite::{OptionalExtension, Transaction, params};
+use rustc_hash::FxHashSet;
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
@@ -180,27 +182,22 @@ pub(super) fn compact(
     deleted: Option<&str>,
     scope: &QueryScope,
 ) -> Result<u64> {
-    let scratch = scratch_file()?;
-    let mut index = rusqlite::Connection::open(scratch.path())?;
-    let cancelled = scope.options.cancellation.clone();
-    let deadline = scope.deadline;
-    index.progress_handler(
-        1024,
-        Some(move || cancelled.is_cancelled() || tokio::time::Instant::now() >= deadline),
-    )?;
     let cache_kib = (scope.options.memory_bytes / 8192).clamp(32, 8192);
-    let batch_size = scope.options.batch_size.min(128);
-    index.pragma_update(None, "cache_size", -(cache_kib as i64))?;
-    index.execute_batch(
-        "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
-         CREATE TABLE incoming (key BLOB PRIMARY KEY) WITHOUT ROWID;",
-    )?;
+    let batch_size = if scope.options.memory_bytes >= 32 * 1024 * 1024 {
+        scope.options.batch_size.min(4096)
+    } else {
+        scope.options.batch_size.min(128)
+    };
     let memory = MemoryConsumer::new("local table compaction").register(&scope.runtime.memory_pool);
-    memory.try_grow(cache_kib * 1024)?;
     let batch_memory = memory.new_empty();
     let data = counted(delta.reopen()?, scope);
     let metadata = ArrowReaderMetadata::load(&data, ArrowReaderOptions::new())?;
     let codec = Codec::new(metadata.schema(), keys)?;
+    let single_i64 = keys.len() == 1
+        && matches!(
+            metadata.schema().field(codec.indices[0]).data_type(),
+            DataType::Int64
+        );
     let builder = ParquetRecordBatchReaderBuilder::new_with_metadata(data, metadata.clone());
     let projection = ProjectionMask::roots(builder.parquet_schema(), codec.indices.iter().copied());
     let reader = builder
@@ -208,22 +205,146 @@ pub(super) fn compact(
         .with_batch_size(batch_size)
         .build()?;
     let key_codec = Codec::new(reader.schema().as_ref(), keys)?;
-    let tx = index.transaction()?;
-    {
-        let mut insert = tx.prepare("INSERT INTO incoming VALUES (?)")?;
-        for batch in reader {
-            scope.check()?;
-            let batch = batch?;
-            batch_memory.try_resize(batch.get_array_memory_size())?;
-            let encoded = key_codec.rows(&batch)?;
-            batch_memory.try_grow(encoded.size())?;
-            for key in encoded.iter() {
-                insert.execute([key.as_ref()])?;
+
+    enum IncomingKeys {
+        Int64(FxHashSet<i64>),
+        Bytes(AHashSet<Box<[u8]>>),
+        Sqlite {
+            conn: rusqlite::Connection,
+            _scratch: NamedTempFile,
+        },
+    }
+
+    let open_sqlite =
+        |scope: &QueryScope, cache_kib: usize| -> Result<(rusqlite::Connection, NamedTempFile)> {
+            let scratch = scratch_file()?;
+            let mut conn = rusqlite::Connection::open(scratch.path())?;
+            let cancelled = scope.options.cancellation.clone();
+            let deadline = scope.deadline;
+            conn.progress_handler(
+                1024,
+                Some(move || cancelled.is_cancelled() || tokio::time::Instant::now() >= deadline),
+            )?;
+            conn.pragma_update(None, "cache_size", -(cache_kib as i64))?;
+            conn.execute_batch(
+                "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
+             CREATE TABLE incoming (key BLOB PRIMARY KEY) WITHOUT ROWID;",
+            )?;
+            Ok((conn, scratch))
+        };
+
+    // Fast in-memory key filter when delta keys fit comfortably within memory_bytes / 4;
+    // falls back seamlessly to disk-backed SQLite when the memory budget is tight.
+    let in_mem_cap = scope.options.memory_bytes / 4;
+    let mut incoming = if single_i64 {
+        IncomingKeys::Int64(FxHashSet::default())
+    } else {
+        IncomingKeys::Bytes(AHashSet::new())
+    };
+    let mut reserved_keys = 0usize;
+    for batch in reader {
+        scope.check()?;
+        let batch = batch?;
+        batch_memory.try_resize(batch.get_array_memory_size())?;
+        match &mut incoming {
+            IncomingKeys::Int64(set) => {
+                let col = batch.column(0);
+                ensure!(col.null_count() == 0, "主键不能包含空值");
+                let vals = col.as_primitive::<Int64Type>().values();
+                let need = vals.len().saturating_mul(16);
+                if reserved_keys.saturating_add(need) <= in_mem_cap && memory.try_grow(need).is_ok()
+                {
+                    reserved_keys = reserved_keys.saturating_add(need);
+                    set.reserve(vals.len());
+                    set.extend(vals.iter().copied());
+                    continue;
+                }
+                // Spill accumulated keys + current batch to SQLite.
+                let mut existing = FxHashSet::default();
+                std::mem::swap(set, &mut existing);
+                memory.free();
+                memory.try_grow(cache_kib * 1024)?;
+                let (mut conn, scratch) = open_sqlite(scope, cache_kib)?;
+                let tx = conn.transaction()?;
+                {
+                    let mut insert = tx.prepare("INSERT OR IGNORE INTO incoming VALUES (?)")?;
+                    for v in existing {
+                        insert.execute([v.to_le_bytes().as_slice()])?;
+                    }
+                    for &v in vals.iter() {
+                        insert.execute([v.to_le_bytes().as_slice()])?;
+                    }
+                }
+                tx.commit()?;
+                incoming = IncomingKeys::Sqlite {
+                    conn,
+                    _scratch: scratch,
+                };
+            }
+            IncomingKeys::Bytes(set) => {
+                let encoded = key_codec.rows(&batch)?;
+                batch_memory.try_grow(encoded.size())?;
+                let need = encoded
+                    .size()
+                    .saturating_add(batch.num_rows().saturating_mul(32));
+                if reserved_keys.saturating_add(need) <= in_mem_cap && memory.try_grow(need).is_ok()
+                {
+                    reserved_keys = reserved_keys.saturating_add(need);
+                    set.reserve(batch.num_rows());
+                    for key in encoded.iter() {
+                        set.insert(Box::from(key.as_ref()));
+                    }
+                    continue;
+                }
+                let mut existing = AHashSet::new();
+                std::mem::swap(set, &mut existing);
+                memory.free();
+                memory.try_grow(cache_kib * 1024)?;
+                let (mut conn, scratch) = open_sqlite(scope, cache_kib)?;
+                let tx = conn.transaction()?;
+                {
+                    let mut insert = tx.prepare("INSERT OR IGNORE INTO incoming VALUES (?)")?;
+                    for key in existing {
+                        insert.execute([key.as_ref()])?;
+                    }
+                    for key in encoded.iter() {
+                        insert.execute([key.as_ref()])?;
+                    }
+                }
+                tx.commit()?;
+                incoming = IncomingKeys::Sqlite {
+                    conn,
+                    _scratch: scratch,
+                };
+            }
+            IncomingKeys::Sqlite { conn, .. } => {
+                let tx = conn.transaction()?;
+                {
+                    let mut insert = tx.prepare("INSERT OR IGNORE INTO incoming VALUES (?)")?;
+                    if single_i64 {
+                        let col = batch.column(0);
+                        ensure!(col.null_count() == 0, "主键不能包含空值");
+                        for &v in col.as_primitive::<Int64Type>().values().iter() {
+                            insert.execute([v.to_le_bytes().as_slice()])?;
+                        }
+                    } else {
+                        let encoded = key_codec.rows(&batch)?;
+                        batch_memory.try_grow(encoded.size())?;
+                        for key in encoded.iter() {
+                            insert.execute([key.as_ref()])?;
+                        }
+                    }
+                }
+                tx.commit()?;
             }
         }
     }
-    tx.commit()?;
-    let mut contains = index.prepare("SELECT 1 FROM incoming WHERE key = ?")?;
+    let mut contains = match &incoming {
+        IncomingKeys::Sqlite { conn, .. } => {
+            Some(conn.prepare("SELECT 1 FROM incoming WHERE key = ?")?)
+        }
+        _ => None,
+    };
     // A previous snapshot may contain NULLs in a column that the latest source
     // schema declares non-null. Normalize fields to nullable before writing so
     // ArrowWriter preserves all historical NULLs instead of writing raw buffers.
@@ -239,6 +360,9 @@ pub(super) fn compact(
     let mut writer = ArrowWriter::try_new(output, output_schema, Some(writer_properties()))?;
     let mut total = 0;
     let mut append = |batch: RecordBatch| -> Result<()> {
+        if batch.num_rows() == 0 {
+            return Ok(());
+        }
         total += batch.num_rows() as u64;
         writer.write(&batch)?;
         if writer.memory_size() > scope.options.memory_bytes / 8 {
@@ -260,19 +384,70 @@ pub(super) fn compact(
         }
         let reader = reader.build()?;
         let codec = Codec::new(reader.schema().as_ref(), keys)?;
+        let prev_single_i64 = single_i64
+            && matches!(
+                reader.schema().field(codec.indices[0]).data_type(),
+                DataType::Int64
+            );
         for batch in reader {
             scope.check()?;
             let batch = batch?;
+            let n = batch.num_rows();
+            if n == 0 {
+                continue;
+            }
             batch_memory.try_resize(batch.get_array_memory_size().saturating_mul(2))?;
-            let encoded = codec.rows(&batch)?;
-            batch_memory.try_grow(encoded.size())?;
-            let keep = BooleanArray::from(
-                encoded
-                    .iter()
-                    .map(|key| Ok(!contains.exists([key.as_ref()])?))
-                    .collect::<Result<Vec<_>>>()?,
-            );
-            append(filter_record_batch(&batch, &keep)?)?;
+            let mut keep_vec = Vec::with_capacity(n);
+            let mut kept = 0usize;
+            match &incoming {
+                IncomingKeys::Int64(set) if prev_single_i64 => {
+                    let col = batch.column(codec.indices[0]);
+                    ensure!(col.null_count() == 0, "主键不能包含空值");
+                    for &v in col.as_primitive::<Int64Type>().values().iter() {
+                        let k = !set.contains(&v);
+                        kept += usize::from(k);
+                        keep_vec.push(k);
+                    }
+                }
+                IncomingKeys::Bytes(set) => {
+                    let encoded = codec.rows(&batch)?;
+                    batch_memory.try_grow(encoded.size())?;
+                    for key in encoded.iter() {
+                        let k = !set.contains(key.as_ref());
+                        kept += usize::from(k);
+                        keep_vec.push(k);
+                    }
+                }
+                IncomingKeys::Sqlite { .. } => {
+                    let stmt = contains.as_mut().expect("sqlite lookup");
+                    if prev_single_i64 {
+                        let col = batch.column(codec.indices[0]);
+                        ensure!(col.null_count() == 0, "主键不能包含空值");
+                        for &v in col.as_primitive::<Int64Type>().values().iter() {
+                            let k = !stmt.exists([v.to_le_bytes().as_slice()])?;
+                            kept += usize::from(k);
+                            keep_vec.push(k);
+                        }
+                    } else {
+                        let encoded = codec.rows(&batch)?;
+                        batch_memory.try_grow(encoded.size())?;
+                        for key in encoded.iter() {
+                            let k = !stmt.exists([key.as_ref()])?;
+                            kept += usize::from(k);
+                            keep_vec.push(k);
+                        }
+                    }
+                }
+                IncomingKeys::Int64(_) => {
+                    unreachable!("previous snapshot schema matched delta schema")
+                }
+            }
+            if kept == n {
+                append(batch)?;
+            } else if kept > 0 {
+                let keep = BooleanArray::from(keep_vec);
+                append(filter_record_batch(&batch, &keep)?)?;
+            }
         }
         Ok(())
     };
@@ -283,6 +458,9 @@ pub(super) fn compact(
     } else {
         copy_previous(File::open(anchor)?, None)?;
     }
+    drop(contains);
+    drop(incoming);
+    memory.free();
     let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(
         counted(delta.reopen()?, scope),
         metadata,
@@ -304,7 +482,12 @@ pub(super) fn compact(
                 .as_any()
                 .downcast_ref::<BooleanArray>()
                 .context("invalid deletion column")?;
-            batch = filter_record_batch(&batch, &not(marks)?)?;
+            if marks.true_count() == marks.len() {
+                continue;
+            }
+            if marks.true_count() > 0 {
+                batch = filter_record_batch(&batch, &not(marks)?)?;
+            }
         }
         append(batch)?;
     }

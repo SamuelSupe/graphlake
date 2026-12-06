@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     ops::Range,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -98,10 +98,71 @@ fn snapshot_version(location: &str, snapshot: &Snapshot) -> SourceVersion {
     }
 }
 
+fn local_store() -> Arc<dyn ObjectStore> {
+    static LOCAL: LazyLock<Arc<dyn ObjectStore>> =
+        LazyLock::new(|| Arc::new(object_store::local::LocalFileSystem::new()));
+    Arc::clone(&LOCAL)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FooterKey {
+    location: Arc<str>,
+    size: u64,
+    e_tag: Option<String>,
+    version: Option<String>,
+    policy: u8,
+}
+
+fn policy_tag(options: Option<&ArrowReaderOptions>) -> u8 {
+    let encode = |p: PageIndexPolicy| match p {
+        PageIndexPolicy::Skip => 0u8,
+        PageIndexPolicy::Optional => 1u8,
+        PageIndexPolicy::Required => 2u8,
+    };
+    match options {
+        None => 0,
+        Some(opts) => {
+            encode(opts.column_index_policy()) | (encode(opts.offset_index_policy()) << 2)
+        }
+    }
+}
+
+fn footer_cache_op(
+    get: Option<&FooterKey>,
+    insert: Option<(FooterKey, Arc<ParquetMetaData>)>,
+) -> Option<Arc<ParquetMetaData>> {
+    static CACHE: Mutex<VecDeque<(FooterKey, Arc<ParquetMetaData>)>> = Mutex::new(VecDeque::new());
+    let mut cache = CACHE.lock().unwrap();
+    if let Some(key) = get {
+        let idx = cache.iter().position(|(k, _)| k == key)?;
+        let entry = cache.remove(idx).expect("cached footer");
+        let meta = Arc::clone(&entry.1);
+        cache.push_front(entry);
+        return Some(meta);
+    }
+    if let Some((key, meta)) = insert {
+        if let Some(idx) = cache.iter().position(|(k, _)| k == &key) {
+            cache.remove(idx);
+        }
+        cache.push_front((key, meta));
+        cache.truncate(128);
+    }
+    None
+}
+
+fn footer_cache_get(key: &FooterKey) -> Option<Arc<ParquetMetaData>> {
+    footer_cache_op(Some(key), None)
+}
+
+fn footer_cache_insert(key: FooterKey, meta: Arc<ParquetMetaData>) {
+    footer_cache_op(None, Some((key, meta)));
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct PinnedFile {
     store: Arc<dyn ObjectStore>,
     meta: ObjectMeta,
+    cache_key: Option<Arc<str>>,
     local: bool,
     parallel_ranges: bool,
     pool: Arc<dyn MemoryPool>,
@@ -144,7 +205,7 @@ impl PinnedFile {
     ) -> Result<Self> {
         if let Some(store) = store {
             let path = super::storage::object_path(file)?;
-            return Self::pin(Arc::clone(store), path, false, pool, stats).await;
+            return Self::pin(Arc::clone(store), path, None, false, pool, stats).await;
         }
         let url = if file.contains("://") {
             Url::parse(file).context("invalid Parquet object URL")?
@@ -164,6 +225,7 @@ impl PinnedFile {
                 && url.fragment().is_none(),
             "Parquet URLs must be object locations without credentials, query parameters or fragments"
         );
+        let cache_key = Some(Arc::from(url.as_str()));
         let (store, path): (Arc<dyn ObjectStore>, ObjectPath) = if url.scheme() == "s3" {
             let store =
                 super::storage::s3_from_env(url.host_str().context("S3 URL requires a bucket")?)?;
@@ -171,15 +233,18 @@ impl PinnedFile {
         } else if matches!(url.scheme(), "http" | "https") {
             (http_store(&url)?, ObjectPath::from_url_path(url.path())?)
         } else {
-            let (store, path) = object_store::parse_url(&url)?;
-            (Arc::from(store), path)
+            let fs_path = url
+                .to_file_path()
+                .map_err(|_| anyhow::anyhow!("invalid local Parquet file URL"))?;
+            (local_store(), ObjectPath::from_filesystem_path(fs_path)?)
         };
-        Self::pin(store, path, url.scheme() == "file", pool, stats).await
+        Self::pin(store, path, cache_key, url.scheme() == "file", pool, stats).await
     }
 
     async fn pin(
         store: Arc<dyn ObjectStore>,
         path: ObjectPath,
+        cache_key: Option<Arc<str>>,
         local: bool,
         pool: Arc<dyn MemoryPool>,
         stats: Arc<ReadStats>,
@@ -200,6 +265,7 @@ impl PinnedFile {
         Ok(Self {
             store,
             meta,
+            cache_key,
             local,
             parallel_ranges: false,
             pool,
@@ -361,7 +427,7 @@ impl AsyncFileReader for PinnedFile {
     ) -> BoxFuture<'_, ParquetResult<Vec<Bytes>>> {
         async move {
             #[cfg(unix)]
-            if self.parallel_ranges && self.local && ranges.len() > 1 {
+            if self.local && ranges.len() > 1 {
                 return self.read_local_ranges(ranges).await;
             }
             if !self.local {
@@ -420,23 +486,38 @@ impl AsyncFileReader for PinnedFile {
         options: Option<&'a ArrowReaderOptions>,
     ) -> BoxFuture<'a, ParquetResult<Arc<ParquetMetaData>>> {
         async move {
+            let policy = policy_tag(options);
             // Managed parts keep their UUID for the lifetime of their contents.
             // Reuse the pinned footer read while resolving the table schema.
-            if let Some(footer) = &self.footer
-                && options.is_none_or(|options| {
-                    options.column_index_policy() == PageIndexPolicy::Skip
-                        && options.offset_index_policy() == PageIndexPolicy::Skip
-                })
+            if policy == 0
+                && let Some(footer) = &self.footer
             {
                 return Ok(Arc::clone(footer));
             }
+            let cache_key = self.cache_key.as_ref().map(|location| FooterKey {
+                location: Arc::clone(location),
+                size: self.meta.size,
+                e_tag: self.meta.e_tag.clone(),
+                version: self.meta.version.clone(),
+                policy,
+            });
+            if let Some(key) = &cache_key
+                && let Some(cached) = footer_cache_get(key)
+            {
+                return Ok(cached);
+            }
             let size = self.meta.size;
-            let metadata = ParquetMetaDataReader::new()
-                .with_prefetch_hint(Some(64 * 1024))
-                .with_arrow_reader_options(options)
-                .load_and_finish(self, size)
-                .await?;
-            Ok(Arc::new(metadata))
+            let metadata = Arc::new(
+                ParquetMetaDataReader::new()
+                    .with_prefetch_hint(Some(64 * 1024))
+                    .with_arrow_reader_options(options)
+                    .load_and_finish(self, size)
+                    .await?,
+            );
+            if let Some(key) = cache_key {
+                footer_cache_insert(key, Arc::clone(&metadata));
+            }
+            Ok(metadata)
         }
         .boxed()
     }
@@ -832,14 +913,7 @@ impl OpenedParquet {
             MemoryConsumer::new("GraphLake Parquet footer metadata").register(pool);
         #[cfg(feature = "admin")]
         let mut scan_objects = Vec::new();
-        let parallelism = if store.is_some()
-            || inputs.iter().all(|(location, part, _, _)| {
-                part.is_some() || location.contains("://") && !location.starts_with("file://")
-            }) {
-            8
-        } else {
-            1
-        };
+        let parallelism = 8;
         let mut inputs = futures::stream::iter(inputs.into_iter().enumerate().map(
             |(index, (location, mask, lease, expected))| {
                 let pool = Arc::clone(pool);
@@ -1014,6 +1088,27 @@ fn snapshot_inputs(
         .collect()
 }
 
+fn is_selective_filter(expr: &Expr) -> bool {
+    match expr {
+        Expr::BinaryExpr(b)
+            if matches!(
+                b.op,
+                Operator::Eq | Operator::Lt | Operator::LtEq | Operator::Gt | Operator::GtEq
+            ) =>
+        {
+            matches!(
+                (b.left.as_ref(), b.right.as_ref()),
+                (Expr::Column(_), Expr::Literal(..)) | (Expr::Literal(..), Expr::Column(_))
+            )
+        }
+        Expr::InList(in_list) if !in_list.negated => {
+            matches!(in_list.expr.as_ref(), Expr::Column(_))
+                && in_list.list.iter().all(|e| matches!(e, Expr::Literal(..)))
+        }
+        _ => false,
+    }
+}
+
 fn column_equality(expr: &Expr) -> Option<(&str, &ScalarValue)> {
     let Expr::BinaryExpr(expr) = expr else {
         return None;
@@ -1121,12 +1216,12 @@ impl TableProvider for ParquetTable {
             .with_parquet_file_reader_factory(open.readers.clone());
         if let Some(predicate) = conjunction(filters.iter().cloned()) {
             let schema = DFSchema::try_from(self.schema())?;
-            let point_filter = split_conjunction(&predicate)
+            let selective_filter = split_conjunction(&predicate)
                 .into_iter()
-                .any(|filter| column_equality(filter).is_some());
+                .any(is_selective_filter);
             // Full scans also carry the model's key null checks. A row filter
             // costs memory on those scans without avoiding payload pages.
-            if point_filter
+            if selective_filter
                 && open
                     .readers
                     .readers
@@ -1177,6 +1272,7 @@ mod range_tests {
         let mut reader = PinnedFile::pin(
             store,
             path,
+            None,
             false,
             Arc::new(UnboundedMemoryPool::default()),
             Arc::clone(&stats),

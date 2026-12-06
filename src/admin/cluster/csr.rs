@@ -761,7 +761,26 @@ fn compact_byte_view<T: datafusion::arrow::datatypes::ByteViewType>(
     Arc::new(gc)
 }
 
+fn has_view_type(ty: &datafusion::arrow::datatypes::DataType) -> bool {
+    use datafusion::arrow::datatypes::DataType;
+    match ty {
+        DataType::Utf8View | DataType::BinaryView => true,
+        DataType::Struct(fields) => fields.iter().any(|f| has_view_type(f.data_type())),
+        DataType::List(f)
+        | DataType::LargeList(f)
+        | DataType::FixedSizeList(f, _)
+        | DataType::ListView(f)
+        | DataType::LargeListView(f)
+        | DataType::Map(f, _) => has_view_type(f.data_type()),
+        DataType::Dictionary(_, v) => has_view_type(v),
+        _ => false,
+    }
+}
+
 fn compact_view(array: datafusion::arrow::array::ArrayRef) -> datafusion::arrow::array::ArrayRef {
+    if !has_view_type(array.data_type()) {
+        return array;
+    }
     use datafusion::arrow::{
         array::{
             BinaryViewArray, DictionaryArray, FixedSizeListArray, LargeListArray, ListArray,

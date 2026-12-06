@@ -481,7 +481,7 @@ impl Traversers<'_> {
                     self.scalar(&value, false, Kind::Label);
                 }
                 ("is", [value]) if self.entity.is_none() => {
-                    self.restrict(&condition("v.value", value)?)
+                    self.restrict(&condition_in_where("v.value", value)?)
                 }
                 ("count", []) => self.count(),
                 ("mean", []) => self.mean()?,
@@ -588,7 +588,7 @@ impl Traversers<'_> {
 
     fn has(&mut self, field: &str, value: &str) -> Result<()> {
         let field = text(field)?;
-        let test = has_condition(&qualified("v", &field), value)?;
+        let test = has_where_condition(&qualified("v", &field), value)?;
         if self.entity()?.fields.contains(&field) {
             self.restrict(&test);
         } else {
@@ -974,7 +974,15 @@ fn labels_match(label: &str, values: &[&str]) -> Result<bool> {
 }
 
 fn has_condition(field: &str, arg: &str) -> Result<String> {
-    let test = condition(field, arg)?;
+    has_condition_inner(field, arg, false)
+}
+
+fn has_where_condition(field: &str, arg: &str) -> Result<String> {
+    has_condition_inner(field, arg, true)
+}
+
+fn has_condition_inner(field: &str, arg: &str, in_where: bool) -> Result<String> {
+    let test = condition_inner(field, arg, in_where)?;
     Ok(if arg.eq_ignore_ascii_case("null") {
         test
     } else {
@@ -983,6 +991,14 @@ fn has_condition(field: &str, arg: &str) -> Result<String> {
 }
 
 fn condition(field: &str, arg: &str) -> Result<String> {
+    condition_inner(field, arg, false)
+}
+
+fn condition_in_where(field: &str, arg: &str) -> Result<String> {
+    condition_inner(field, arg, true)
+}
+
+fn condition_inner(field: &str, arg: &str, in_where: bool) -> Result<String> {
     let expression = parse_expr(arg)?;
     if let ExprKind::FunctionCall {
         name,
@@ -1010,9 +1026,29 @@ fn condition(field: &str, arg: &str) -> Result<String> {
                 } else {
                     &args
                 };
+                if in_where
+                    && within
+                    && values.len() >= 4
+                    && values
+                        .iter()
+                        .all(|value| !matches!(value.kind, ExprKind::Null))
+                {
+                    let items = values.iter().map(literal).collect::<Result<Vec<_>>>()?;
+                    return Ok(format!(
+                        "__graphlake_cypher_in({field}, __graphlake_cypher_list({}))",
+                        items.join(", ")
+                    ));
+                }
                 let values = values
                     .iter()
-                    .map(|value| Ok(gremlin_compare(field, "=", &literal(value)?)))
+                    .map(|value| {
+                        Ok(gremlin_compare(
+                            field,
+                            "=",
+                            &literal(value)?,
+                            in_where && within && !matches!(value.kind, ExprKind::Null),
+                        ))
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 let matches = disjoin(&values);
                 return Ok(if within {
@@ -1026,15 +1062,31 @@ fn condition(field: &str, arg: &str) -> Result<String> {
         let [value] = args.as_slice() else {
             bail!("{}() requires one argument", name.0);
         };
-        return Ok(gremlin_compare(field, op, &literal(value)?));
+        let direct = in_where && op != "<>" && !matches!(value.kind, ExprKind::Null);
+        return Ok(gremlin_compare(field, op, &literal(value)?, direct));
     }
     if matches!(expression.kind, ExprKind::Null) {
         return Ok(format!("{field} IS NULL"));
     }
-    Ok(gremlin_compare(field, "=", &literal(&expression)?))
+    Ok(gremlin_compare(
+        field,
+        "=",
+        &literal(&expression)?,
+        in_where,
+    ))
 }
 
-fn gremlin_compare(field: &str, op: &str, value: &str) -> String {
+fn gremlin_compare(field: &str, op: &str, value: &str, direct_in_where: bool) -> String {
+    if direct_in_where {
+        // In a WHERE clause, NULL filters identically to FALSE, and for non-null
+        // literals every comparison except `<>` has unknown fallback FALSE.
+        // Omitting `coalesce` lets Predicate::simplify rewrite to native SQL
+        // predicates and push them down to Parquet / Postgres / SQLite / Iceberg.
+        return format!(
+            "__graphlake_cypher_compare({field}, {value}, {})",
+            string(op)
+        );
+    }
     let unknown = match op {
         "=" => format!("({field} IS NULL AND {value} IS NULL)"),
         "<>" => format!("NOT ({field} IS NULL AND {value} IS NULL)"),

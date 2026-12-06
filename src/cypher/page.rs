@@ -24,7 +24,6 @@ pub(super) fn defer_properties(catalog: &Catalog, query: &mut Query, extensions:
     if !query.unions.is_empty() {
         return;
     }
-    let text = format!("{query:?}");
     let span = Span::empty(query.span.end + 1);
     let clauses = &mut query.initial.clauses;
     let [prefix @ .., Clause::Call(call), Clause::Return(ret)] = clauses.as_mut_slice() else {
@@ -44,6 +43,7 @@ pub(super) fn defer_properties(catalog: &Catalog, query: &mut Query, extensions:
     if !(outer_page || plan.paged) {
         return;
     }
+    let text = format!("{prefix:?}{call:?}{ret:?}");
     let mut order = ret.body.order_by.clone();
     if outer_page {
         for sort in &mut order {
@@ -696,6 +696,150 @@ pub(super) fn referenced_names(expr: &Expr) -> BTreeSet<String> {
     let mut visitor = Variables(BTreeSet::new());
     visitor.visit_expr(expr);
     visitor.0
+}
+
+/// Prune unreferenced node properties across multi-clause single queries so
+/// DataFusion & Parquet/Postgres scans skip unused wide columns before entity packing.
+pub(super) fn prune_unused_properties(query: &Query, extensions: &mut Extensions) {
+    if !query.unions.is_empty() {
+        return;
+    }
+    let clauses = &query.initial.clauses;
+    if clauses.iter().any(|c| {
+        matches!(c, Clause::Call(_))
+            || matches!(c, Clause::With(w) if w.body.star)
+            || matches!(c, Clause::Return(r) if r.body.star)
+    }) {
+        return;
+    }
+    struct PruneVisitor {
+        node_spans: Vec<(String, usize)>,
+        needed: BTreeMap<String, BTreeSet<String>>,
+        opaque: BTreeSet<String>,
+    }
+    impl PruneVisitor {
+        fn record_node_props(&mut self, node: &NodePattern) {
+            if let Some(var) = &node.variable {
+                self.node_spans.push((var.0.clone(), node.span.start));
+                if let Some(Properties::Map(entries)) = &node.properties {
+                    for (key, value) in entries {
+                        self.needed
+                            .entry(var.0.clone())
+                            .or_default()
+                            .insert(key.0.clone());
+                        self.visit_expr(value);
+                    }
+                } else if let Some(Properties::Param(_)) = &node.properties {
+                    self.opaque.insert(var.0.clone());
+                }
+            }
+        }
+    }
+    impl Visitor for PruneVisitor {
+        fn visit_pattern_part(&mut self, part: &PatternPart) {
+            if part.variable.is_some() {
+                // Path variable `p = ...` may inspect nodes(p) / properties.
+                for node in std::iter::once(&part.element.start)
+                    .chain(part.element.chain.iter().map(|(_, n)| n))
+                {
+                    if let Some(var) = &node.variable {
+                        self.opaque.insert(var.0.clone());
+                    }
+                }
+            }
+            for node in std::iter::once(&part.element.start)
+                .chain(part.element.chain.iter().map(|(_, n)| n))
+            {
+                self.record_node_props(node);
+            }
+            for (rel, _) in &part.element.chain {
+                if let Some(Properties::Map(entries)) = &rel.properties {
+                    for (_, value) in entries {
+                        self.visit_expr(value);
+                    }
+                }
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &Expr) {
+            match &expr.kind {
+                ExprKind::Property { base, key } if matches!(&base.kind, ExprKind::Variable(_)) => {
+                    if let ExprKind::Variable(var) = &base.kind {
+                        self.needed
+                            .entry(var.0.clone())
+                            .or_default()
+                            .insert(key.0.clone());
+                    }
+                }
+                ExprKind::IsNull(inner) | ExprKind::IsNotNull(inner)
+                    if matches!(&inner.kind, ExprKind::Variable(_)) => {}
+                ExprKind::FunctionCall { name, args, .. }
+                    if matches!(
+                        name.0.to_ascii_lowercase().as_str(),
+                        "id" | "elementid" | "labels" | "type" | "count"
+                    ) && matches!(args.as_slice(), [arg] if matches!(&arg.kind, ExprKind::Variable(_))) =>
+                    {}
+                ExprKind::Variable(var) => {
+                    self.opaque.insert(var.0.clone());
+                }
+                _ => walk_expr(self, expr),
+            }
+        }
+    }
+
+    let mut visitor = PruneVisitor {
+        node_spans: Vec::new(),
+        needed: BTreeMap::new(),
+        opaque: BTreeSet::new(),
+    };
+    for clause in clauses {
+        match clause {
+            Clause::Match(m) => {
+                for part in &m.patterns {
+                    visitor.visit_pattern_part(part);
+                }
+                if let Some(pred) = &m.where_clause {
+                    visitor.visit_expr(pred);
+                }
+            }
+            Clause::With(w) => {
+                for item in &w.body.items {
+                    let passthrough = matches!(&item.expr.kind, ExprKind::Variable(v)
+                        if item.alias.is_none() || item.alias.as_ref() == Some(v));
+                    if !passthrough {
+                        if let Some(alias) = &item.alias {
+                            visitor.opaque.insert(alias.0.clone());
+                        }
+                        visitor.visit_expr(&item.expr);
+                    }
+                }
+                visit_order(&mut visitor, &w.body.order_by);
+                if let Some(pred) = &w.where_clause {
+                    visitor.visit_expr(pred);
+                }
+            }
+            Clause::Return(r) => {
+                for item in &r.body.items {
+                    visitor.visit_expr(&item.expr);
+                }
+                visit_order(&mut visitor, &r.body.order_by);
+            }
+            Clause::Unwind(u) => {
+                visitor.opaque.insert(u.variable.0.clone());
+                visitor.visit_expr(&u.expr);
+            }
+            _ => return,
+        }
+    }
+    for (var, span_start) in visitor.node_spans {
+        if !visitor.opaque.contains(&var) {
+            let fields = visitor.needed.get(&var).cloned().unwrap_or_default();
+            extensions
+                .page_fields
+                .entry(span_start)
+                .or_insert((var, fields));
+        }
+    }
 }
 
 struct Variables(BTreeSet<String>);

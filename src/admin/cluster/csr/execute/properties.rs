@@ -119,8 +119,7 @@ impl Read<'_> {
                 .collect::<Vec<_>>();
             let projected = Arc::new(schema.project(&projection)?);
             let df_schema = DFSchema::try_from_qualified_schema("src", &projected)?;
-            let expr = state.create_logical_expr(&sql, &df_schema)?;
-            let expr = state.create_physical_expr(expr, &df_schema)?;
+            let expr = state.create_physical_expr(logical.clone(), &df_schema)?;
             let projection = projection
                 .into_iter()
                 .map(|index| index + 1)
@@ -399,7 +398,7 @@ impl Read<'_> {
         let ids = ids.iter().collect::<Vec<_>>();
         for ids in ids.chunk_by(|left, right| id_label(left) == id_label(right)) {
             let label = unescape(id_label(ids[0]));
-            let label = label.as_str();
+            let label: &str = label.as_ref();
             let Some(blocks) = self.manifest.tables.get(label) else {
                 continue;
             };
@@ -543,11 +542,16 @@ fn id_label(id: &str) -> &str {
     id.split_once('[').map_or("", |(label, _)| label)
 }
 
-fn unescape(text: &str) -> String {
-    text.replace("%2C", ",")
-        .replace("%5B", "[")
-        .replace("%5D", "]")
-        .replace("%25", "%")
+fn unescape(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('%') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(
+        text.replace("%2C", ",")
+            .replace("%5B", "[")
+            .replace("%5D", "]")
+            .replace("%25", "%"),
+    )
 }
 
 fn lower_bound(mut end: usize, mut before: impl FnMut(usize) -> bool) -> usize {
@@ -584,9 +588,8 @@ fn entity(
         .1;
     let keys = key
         .split(',')
-        .map(|part| ScalarValue::Utf8(Some(unescape(part))))
+        .map(|part| ScalarValue::Utf8(Some(unescape(part).into_owned())))
         .collect::<Vec<_>>();
-    let offsets = UInt32Array::from(vec![u32::try_from(row)?]);
     let props = |ty: &DataType| -> Result<ScalarValue> {
         let DataType::Struct(fields) = ty else {
             anyhow::bail!("invalid CSR property layout")
@@ -595,7 +598,7 @@ fn entity(
             .iter()
             .map(|field| -> Result<ArrayRef> {
                 if let Some(array) = batch.column_by_name(field.name()) {
-                    let array = compact_view(take(array, &offsets, None)?);
+                    let array = compact_view(array.slice(row, 1));
                     if array.data_type() == field.data_type() {
                         Ok(array)
                     } else {
@@ -774,9 +777,9 @@ impl Hydrate {
             .try_as_str()
             .flatten()
             .context("invalid CSR entity kind")?;
-        let mut indices = BTreeMap::new();
-        let mut payloads = Vec::new();
-        let mut payload_sizes = Vec::new();
+        let mut indices = ahash::AHashMap::with_capacity(unique.len());
+        let mut payloads = Vec::with_capacity(unique.len());
+        let mut payload_sizes = Vec::with_capacity(unique.len());
         source
             .identities(
                 &unique,

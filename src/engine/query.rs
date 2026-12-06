@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     future::Future,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     task::{Poll, Waker},
@@ -13,10 +13,14 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use datafusion::{
+    catalog::{
+        CatalogProvider, CatalogProviderList, MemoryCatalogProvider, MemoryCatalogProviderList,
+        MemorySchemaProvider,
+    },
     common::DataFusionError,
     dataframe::DataFrame,
     execution::{
-        SendableRecordBatchStream,
+        SendableRecordBatchStream, SessionStateBuilder,
         context::SessionState,
         memory_pool::{FairSpillPool, PeakRecordingPool},
         runtime_env::{RuntimeEnv, RuntimeEnvBuilder},
@@ -34,6 +38,43 @@ use tokio_util::sync::CancellationToken;
 use crate::{GraphOptions, ReadMetrics, SourceVersion, source::ReadStats};
 
 use super::Prepared;
+
+fn fresh_catalog_list() -> Arc<dyn CatalogProviderList> {
+    let schema = Arc::new(MemorySchemaProvider::new());
+    let catalog = Arc::new(MemoryCatalogProvider::new());
+    let _ = catalog.register_schema("public", schema);
+    let list = Arc::new(MemoryCatalogProviderList::new());
+    list.register_catalog("datafusion".into(), catalog);
+    list
+}
+
+fn base_session_template() -> &'static SessionState {
+    static BASE: OnceLock<SessionState> = OnceLock::new();
+    BASE.get_or_init(|| SessionContext::new().state())
+}
+
+fn graph_session_template() -> &'static SessionState {
+    static GRAPH: OnceLock<SessionState> = OnceLock::new();
+    GRAPH.get_or_init(|| {
+        let state = base_session_template().clone();
+        // DataFusion 55 can extract the same nested field twice across subquery aliases.
+        let rules = state
+            .optimizer()
+            .rules
+            .iter()
+            .filter(|rule| rule.name() != "push_down_leaf_projections")
+            .cloned()
+            .collect();
+        let context = SessionContext::new_with_state(
+            SessionStateBuilder::new_from_existing(state)
+                .with_optimizer_rules(rules)
+                .with_catalog_list(fresh_catalog_list())
+                .build(),
+        );
+        super::query_functions::register_stateless(&context);
+        context.state()
+    })
+}
 
 pub(crate) fn graph_statement(
     state: &SessionState,
@@ -461,34 +502,49 @@ impl QueryScope {
         let config = SessionConfig::new()
             .with_target_partitions(self.options.partitions)
             .with_batch_size(self.options.batch_size);
-        let context = SessionContext::new_with_config_rt(config, Arc::clone(&self.runtime));
+        let state = SessionStateBuilder::new_from_existing(base_session_template().clone())
+            .with_config(config)
+            .with_runtime_env(Arc::clone(&self.runtime))
+            .with_catalog_list(fresh_catalog_list())
+            .with_session_id(uuid::Uuid::new_v4().to_string())
+            .build();
+        let context = SessionContext::new_with_state(state);
         allocation::register(&context, self, allocation::BUILT_INS);
         context
     }
 
     #[cfg(feature = "admin")]
     pub(crate) fn exploration_session(&self) -> SessionContext {
-        let mut state = self.session().state();
-        state
-            .config_mut()
-            .options_mut()
-            .execution
-            .parquet
-            .pushdown_filters = true;
-        SessionContext::new_with_state(state)
+        let mut config = SessionConfig::new()
+            .with_target_partitions(self.options.partitions)
+            .with_batch_size(self.options.batch_size);
+        config.options_mut().execution.parquet.pushdown_filters = true;
+        let state = SessionStateBuilder::new_from_existing(base_session_template().clone())
+            .with_config(config)
+            .with_runtime_env(Arc::clone(&self.runtime))
+            .with_catalog_list(fresh_catalog_list())
+            .with_session_id(uuid::Uuid::new_v4().to_string())
+            .build();
+        let context = SessionContext::new_with_state(state);
+        allocation::register(&context, self, allocation::BUILT_INS);
+        context
     }
 
     pub(crate) fn graph_session(&self) -> SessionContext {
-        let mut state = self.session().state();
+        let mut config = SessionConfig::new()
+            .with_target_partitions(self.options.partitions)
+            .with_batch_size(self.options.batch_size);
         // The generated list comprehensions use SQL lambdas.
-        state.config_mut().options_mut().sql_parser.dialect = datafusion::config::Dialect::DuckDB;
+        config.options_mut().sql_parser.dialect = datafusion::config::Dialect::DuckDB;
         if self.options.memory_bytes <= 32 * 1024 * 1024 && self.options.spill_bytes > 0 {
-            let optimizer = &mut state.config_mut().options_mut().optimizer;
-            optimizer.enable_distinct_aggregation_soft_limit = false;
+            config
+                .options_mut()
+                .optimizer
+                .enable_distinct_aggregation_soft_limit = false;
         }
         // Several graph branches can hold sort reservations concurrently, even
         // on small inputs. Size each reservation against the shared query budget.
-        let execution = &mut state.config_mut().options_mut().execution;
+        let execution = &mut config.options_mut().execution;
         // Concurrent wide aggregation and external merge each need space
         // for several input batches, even when their state is spillable.
         let workers = (self.options.memory_bytes / (16 * 1024 * 1024)).max(1);
@@ -497,20 +553,15 @@ impl QueryScope {
         execution.sort_spill_reservation_bytes = execution
             .sort_spill_reservation_bytes
             .min(per_sort.max(64 * 1024));
-        // DataFusion 55 can extract the same nested field twice across subquery aliases.
-        let rules = state
-            .optimizer()
-            .rules
-            .iter()
-            .filter(|rule| rule.name() != "push_down_leaf_projections")
-            .cloned()
-            .collect();
-        let context = SessionContext::new_with_state(
-            datafusion::execution::SessionStateBuilder::new_from_existing(state)
-                .with_optimizer_rules(rules)
-                .build(),
-        );
-        super::query_functions::register_scoped(&context, self);
+        let state = SessionStateBuilder::new_from_existing(graph_session_template().clone())
+            .with_config(config)
+            .with_runtime_env(Arc::clone(&self.runtime))
+            .with_catalog_list(fresh_catalog_list())
+            .with_session_id(uuid::Uuid::new_v4().to_string())
+            .build();
+        let context = SessionContext::new_with_state(state);
+        allocation::register(&context, self, allocation::BUILT_INS);
+        super::query_functions::register_scoped_only(&context, self);
         allocation::register(&context, self, &["__graphlake_cypher_range"]);
         super::query_functions::cypher::reduce::register(&context, self);
         super::query_functions::cypher::collect::register(

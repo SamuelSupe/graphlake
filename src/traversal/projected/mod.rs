@@ -22,9 +22,7 @@ use datafusion::{
 };
 use leiden_rs::{GraphDataBuilder, Leiden, LeidenConfig, QualityType};
 
-use super::{
-    COOPERATIVE_INTERVAL, Direction, GraphAlgorithm, GraphAlgorithmMetrics, algorithms::root,
-};
+use super::{COOPERATIVE_INTERVAL, Direction, GraphAlgorithm, GraphAlgorithmMetrics};
 use crate::{
     Engine, QueryOptions, QueryResult, ScalarValue, engine::QueryScope, source::snapshot::Buffer,
 };
@@ -179,34 +177,7 @@ impl Engine {
         options: QueryOptions,
     ) -> Result<QueryResult> {
         algorithm.validate()?;
-        let labels = Labels::new(&self.catalog, &projection)?;
-        let scope = self.scope(options).await?;
-        scope
-            .run(async {
-                let context = scope.session();
-                let mut prepared = self
-                    .prepare_full_topology(
-                        &scope,
-                        &context,
-                        labels.all(),
-                        projection.weight.as_deref(),
-                    )
-                    .await?;
-                let (table, output) = projection_table(
-                    &self.catalog,
-                    &projection,
-                    algorithm,
-                    &context,
-                    &scope,
-                    false,
-                )
-                .await?;
-                prepared.reservations.push(output);
-                let frame = context.read_table(table)?;
-                scope
-                    .result(&self.catalog.graph, &context, frame, prepared, None)
-                    .await
-            })
+        self.run_projected(&projection, ProjectedTask::Analyze(algorithm), options)
             .await
     }
 
@@ -230,7 +201,21 @@ impl Engine {
         options: QueryOptions,
     ) -> Result<QueryResult> {
         validate_route_count(request.k, strategy)?;
-        let labels = Labels::new(&self.catalog, &projection)?;
+        self.run_projected(
+            &projection,
+            ProjectedTask::Route(&request, strategy),
+            options,
+        )
+        .await
+    }
+
+    async fn run_projected(
+        &self,
+        projection: &GraphProjection,
+        task: ProjectedTask<'_>,
+        options: QueryOptions,
+    ) -> Result<QueryResult> {
+        let labels = Labels::new(&self.catalog, projection)?;
         let scope = self.scope(options).await?;
         scope
             .run(async {
@@ -243,16 +228,31 @@ impl Engine {
                         projection.weight.as_deref(),
                     )
                     .await?;
-                let (table, output) = route_table(
-                    &self.catalog,
-                    &projection,
-                    &request,
-                    strategy,
-                    &context,
-                    &scope,
-                    false,
-                )
-                .await?;
+                let (table, output) = match task {
+                    ProjectedTask::Analyze(algorithm) => {
+                        projection_table(
+                            &self.catalog,
+                            projection,
+                            algorithm,
+                            &context,
+                            &scope,
+                            false,
+                        )
+                        .await?
+                    }
+                    ProjectedTask::Route(request, strategy) => {
+                        route_table(
+                            &self.catalog,
+                            projection,
+                            request,
+                            strategy,
+                            &context,
+                            &scope,
+                            false,
+                        )
+                        .await?
+                    }
+                };
                 prepared.reservations.push(output);
                 let frame = context.read_table(table)?;
                 scope
@@ -261,6 +261,11 @@ impl Engine {
             })
             .await
     }
+}
+
+enum ProjectedTask<'a> {
+    Analyze(ProjectionAlgorithm),
+    Route(&'a Route, RouteStrategy),
 }
 
 pub(crate) async fn projection_table(
@@ -384,31 +389,38 @@ pub(crate) async fn route_table(
     let start = graph.vertex(&request.start)?;
     let target = graph.vertex(&request.target)?;
     let working = graph_budget.new_empty();
-    let (paths, name) =
-        route_strategies::find(&graph, start, target, request.k, strategy, scope, &working).await?;
+    let (paths, name) = crate::blocking(|| {
+        route_strategies::find(&graph, start, target, request.k, strategy, scope, &working)
+    })?;
     let mut buffer = Buffer::new(
         &scope.runtime.memory_pool,
         Some(&scope.runtime.disk_manager),
     );
+    let mut edge_cache: rustc_hash::FxHashMap<usize, Identity> = rustc_hash::FxHashMap::default();
+    for path in &paths {
+        for &id in &path.edges {
+            if let std::collections::hash_map::Entry::Vacant(slot) = edge_cache.entry(id) {
+                slot.insert(graph.route_edge_identity(id)?);
+            }
+        }
+    }
+    let entity_bytes = |entity: &Identity| {
+        entity
+            .label
+            .len()
+            .saturating_add(entity.key.iter().map(String::len).sum::<usize>())
+            .saturating_add(entity.key.len().saturating_mul(4))
+            .saturating_add(16)
+    };
     for (chunk, paths) in paths.chunks(batch_size).enumerate() {
         scope.check()?;
         let mut chunk_bytes = paths.len().saturating_mul(64);
         for path in paths {
             for &id in &path.vertices {
-                let entity = &graph.vertices[id];
-                chunk_bytes = chunk_bytes
-                    .saturating_add(entity.label.len())
-                    .saturating_add(entity.key.iter().map(String::len).sum::<usize>())
-                    .saturating_add(entity.key.len().saturating_mul(4))
-                    .saturating_add(16);
+                chunk_bytes = chunk_bytes.saturating_add(entity_bytes(&graph.vertices[id]));
             }
             for &id in &path.edges {
-                let entity = &graph.route_edges[id];
-                chunk_bytes = chunk_bytes
-                    .saturating_add(entity.label.len())
-                    .saturating_add(entity.key.iter().map(String::len).sum::<usize>())
-                    .saturating_add(entity.key.len().saturating_mul(4))
-                    .saturating_add(16);
+                chunk_bytes = chunk_bytes.saturating_add(entity_bytes(&edge_cache[&id]));
             }
         }
         let chunk_budget = working.new_empty();
@@ -421,7 +433,7 @@ pub(crate) async fn route_table(
         let edges = identity_lists(
             paths
                 .iter()
-                .map(|path| path.edges.iter().map(|&id| &graph.route_edges[id])),
+                .map(|path| path.edges.iter().map(|&id| &edge_cache[&id])),
         )?;
         let batch = RecordBatch::try_new(
             Arc::clone(&schema),
@@ -460,7 +472,7 @@ fn metrics(name: &'static str, graph: &Graph) -> GraphAlgorithmMetrics {
     GraphAlgorithmMetrics {
         name,
         vertices: graph.vertices.len(),
-        edges: graph.links.len(),
+        edges: graph.edge_count,
         iterations: None,
         converged: None,
         components: None,
@@ -529,41 +541,18 @@ impl ProjectionAlgorithm {
             } => {
                 budget.try_grow(stats.vertices.saturating_mul(3 * size_of::<f64>()))?;
                 let (ranks, iterations, converged) =
-                    pagerank(graph, scope, damping, tolerance, max_iterations).await?;
+                    crate::blocking(|| pagerank(graph, scope, damping, tolerance, max_iterations))?;
                 stats.iterations = Some(iterations);
                 stats.converged = Some(converged);
-                Scores::Rank(ranks)
+                Scores::Rank(ScalarBuffer::from(ranks))
             }
             Self::WeaklyConnectedComponents => {
                 let n = stats.vertices;
-                budget.try_grow(n.saturating_mul(3 * size_of::<usize>()))?;
-                let mut parents = (0..n).collect::<Vec<_>>();
-                let mut sizes = vec![1; n];
-                for (i, link) in graph.links.iter().enumerate() {
-                    let mut a = root(&mut parents, link.from);
-                    let mut b = root(&mut parents, link.to);
-                    if a != b {
-                        if sizes[a] < sizes[b] {
-                            std::mem::swap(&mut a, &mut b);
-                        }
-                        parents[b] = a;
-                        sizes[a] += sizes[b];
-                    }
-                    cooperate(scope, i).await?;
-                }
-                let mut best = vec![usize::MAX; n];
-                let mut count = 0;
-                for (vertex, label) in sizes.iter_mut().enumerate() {
-                    let component = root(&mut parents, vertex);
-                    if best[component] == usize::MAX {
-                        best[component] = vertex;
-                        count += 1;
-                    }
-                    *label = best[component];
-                    cooperate(scope, vertex).await?;
-                }
+                budget.try_grow(n.saturating_mul(3 * size_of::<u32>()))?;
+                let (components, count) =
+                    crate::blocking(|| weak_components_links(n, &graph.links, scope))?;
                 stats.components = Some(count);
-                Scores::Components(sizes)
+                Scores::Components(components)
             }
             Self::Louvain(options) | Self::Leiden(options) => {
                 let working = if graph.links.iter().any(|link| link.weight > 0.0) {
@@ -589,21 +578,15 @@ impl ProjectionAlgorithm {
                 )
                 .await?;
                 stats.components = Some(count);
-                Scores::Communities(labels)
+                Scores::Communities(ScalarBuffer::from(labels))
             }
             Self::LabelPropagation { max_iterations } => {
-                let (labels, iterations, converged) =
-                    label_propagation(graph, scope, budget, max_iterations).await?;
+                let (labels, iterations, converged, components) =
+                    crate::blocking(|| label_propagation(graph, scope, budget, max_iterations))?;
                 stats.iterations = Some(iterations);
                 stats.converged = Some(converged);
-                stats.components = Some(
-                    labels
-                        .iter()
-                        .copied()
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .len(),
-                );
-                Scores::Communities(labels)
+                stats.components = Some(components);
+                Scores::Communities(ScalarBuffer::from(labels))
             }
             Self::Node2Vec(options) => {
                 stats.workspace_bytes = Some(embedding::workspace(stats.vertices, options));
@@ -631,7 +614,7 @@ impl ProjectionAlgorithm {
                 }
                 stats.iterations = Some(options.epochs);
                 Scores::Embedding {
-                    values,
+                    values: ScalarBuffer::from(values),
                     dimensions: options.dimensions,
                 }
             }
@@ -724,7 +707,54 @@ fn reserve_workspace(
     )))
 }
 
-async fn pagerank(
+fn weak_components_links(
+    n: usize,
+    links: &[graph::Link],
+    scope: &QueryScope,
+) -> Result<(Vec<u32>, usize)> {
+    let mut parents: Vec<u32> = (0..n as u32).collect();
+    let mut sizes = vec![1_u32; n];
+    for (i, link) in links.iter().enumerate() {
+        if i.is_multiple_of(65536) {
+            scope.check()?;
+        }
+        let mut a = dsu_root(&mut parents, link.from as u32);
+        let mut b = dsu_root(&mut parents, link.to as u32);
+        if a != b {
+            if sizes[a as usize] < sizes[b as usize] {
+                std::mem::swap(&mut a, &mut b);
+            }
+            parents[b as usize] = a;
+            sizes[a as usize] += sizes[b as usize];
+        }
+    }
+    let mut best = vec![u32::MAX; n];
+    let mut count = 0usize;
+    for (vertex, label) in sizes.iter_mut().enumerate() {
+        if vertex.is_multiple_of(65536) {
+            scope.check()?;
+        }
+        let component = dsu_root(&mut parents, vertex as u32) as usize;
+        if best[component] == u32::MAX {
+            best[component] = vertex as u32;
+            count += 1;
+        }
+        *label = best[component];
+    }
+    Ok((sizes, count))
+}
+
+#[inline(always)]
+fn dsu_root(parents: &mut [u32], mut v: u32) -> u32 {
+    while parents[v as usize] != v {
+        let gp = parents[parents[v as usize] as usize];
+        parents[v as usize] = gp;
+        v = gp;
+    }
+    v
+}
+
+fn pagerank(
     graph: &Graph,
     scope: &QueryScope,
     damping: f64,
@@ -735,45 +765,47 @@ async fn pagerank(
     if n == 0 {
         return Ok((Vec::new(), 0, true));
     }
-    let mut strength = Vec::with_capacity(n);
-    for (index, row) in graph.adjacency.iter().enumerate() {
-        let sum = row
-            .iter()
-            .map(|neighbor| graph.links[neighbor.edge].weight)
-            .sum::<f64>();
+    let mut inv_strength = vec![0.0_f64; n];
+    let mut dangling_nodes = Vec::new();
+    for u in 0..n {
+        if u.is_multiple_of(65536) {
+            scope.check()?;
+        }
+        let sum: f64 = graph.neighbor_weights(u).iter().copied().sum();
         ensure!(sum.is_finite(), "PageRank outgoing weight exceeds Float64");
-        strength.push(sum);
-        cooperate(scope, index).await?;
+        if sum > 0.0 {
+            inv_strength[u] = damping / sum;
+        } else {
+            dangling_nodes.push(u as u32);
+        }
     }
     let mut rank = vec![1.0 / n as f64; n];
     let mut next = vec![0.0; n];
     for i in 1..=max {
-        let dangling: f64 = rank
-            .iter()
-            .zip(&strength)
-            .filter(|(_, strength)| **strength == 0.0)
-            .map(|(rank, _)| *rank)
-            .sum();
+        scope.check()?;
+        let dangling: f64 = dangling_nodes.iter().map(|&u| rank[u as usize]).sum();
         next.fill((1.0 - damping + damping * dangling) / n as f64);
-        let mut work = 0_usize;
-        for (from, row) in graph.adjacency.iter().enumerate() {
-            if strength[from] > 0.0 {
-                for neighbor in row {
-                    next[neighbor.vertex] +=
-                        damping * rank[from] * (graph.links[neighbor.edge].weight / strength[from]);
-                    work += 1;
-                    if work.is_multiple_of(COOPERATIVE_INTERVAL) {
-                        cooperate(scope, work).await?;
+        for from in 0..n {
+            if from.is_multiple_of(65536) {
+                scope.check()?;
+            }
+            let scale = inv_strength[from];
+            if scale > 0.0 {
+                let share = rank[from] * scale;
+                let nbs = graph.neighbors(from);
+                let ws = graph.neighbor_weights(from);
+                if graph.unweighted {
+                    for nb in nbs {
+                        next[nb.vertex] += share;
+                    }
+                } else {
+                    for (nb, &w) in nbs.iter().zip(ws) {
+                        next[nb.vertex] += share * w;
                     }
                 }
             }
-            cooperate(scope, from).await?;
         }
-        let delta = rank
-            .iter()
-            .zip(&next)
-            .map(|(a, b)| (a - b).abs())
-            .sum::<f64>();
+        let delta: f64 = rank.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
         std::mem::swap(&mut rank, &mut next);
         if delta <= tolerance {
             return Ok((rank, i, true));
@@ -782,59 +814,90 @@ async fn pagerank(
     Ok((rank, max, false))
 }
 
-async fn label_propagation(
+fn label_propagation(
     graph: &Graph,
     scope: &QueryScope,
     budget: &MemoryReservation,
     max_iterations: usize,
-) -> Result<(Vec<u64>, usize, bool)> {
-    let max_degree = graph.adjacency.iter().map(Vec::len).max().unwrap_or(0);
+) -> Result<(Vec<u64>, usize, bool, usize)> {
+    let n = graph.vertices.len();
+    let max_degree = (0..n)
+        .map(|u| graph.adj_offsets[u + 1] - graph.adj_offsets[u])
+        .max()
+        .unwrap_or(0);
     budget.try_grow(
-        graph
-            .vertices
-            .len()
-            .saturating_mul(32)
+        n.saturating_mul(32)
             .saturating_add(max_degree.saturating_mul(96)),
     )?;
-    let mut labels = (0..graph.vertices.len() as u64).collect::<Vec<_>>();
-    let mut votes = std::collections::HashMap::<u64, f64>::with_capacity(max_degree.min(1024));
-    let mut work = 0;
+    let mut labels: Vec<u32> = (0..n as u32).collect();
+    let mut vote_sum = vec![0.0_f64; n];
+    let mut touched: Vec<u32> = Vec::with_capacity(max_degree.min(1024));
+    let mut work = 0usize;
+    let mut iterations = max_iterations;
+    let mut converged = false;
     for iteration in 1..=max_iterations {
         let mut changed = false;
-        for (vertex, neighbors) in graph.adjacency.iter().enumerate() {
+        for vertex in 0..n {
             work += 1;
-            cooperate(scope, work).await?;
-            votes.clear();
-            for neighbor in neighbors {
-                work += 1;
-                cooperate(scope, work).await?;
-                let weight = graph.links[neighbor.edge].weight;
+            if work.is_multiple_of(65536) {
+                scope.check()?;
+            }
+            let nbs = graph.neighbors(vertex);
+            let ws = graph.neighbor_weights(vertex);
+            for (nb, &weight) in nbs.iter().zip(ws) {
                 if weight > 0.0 {
-                    let total = votes.entry(labels[neighbor.vertex]).or_default();
-                    *total += weight;
-                    ensure!(
-                        total.is_finite(),
-                        "label propagation weights exceed Float64"
-                    );
+                    let lbl = labels[nb.vertex];
+                    let slot = &mut vote_sum[lbl as usize];
+                    if *slot == 0.0 {
+                        touched.push(lbl);
+                    }
+                    *slot += weight;
+                    ensure!(slot.is_finite(), "label propagation weights exceed Float64");
                 }
             }
             let current = labels[vertex];
-            let next = votes
-                .iter()
-                .max_by(|(left, a), (right, b)| {
-                    a.total_cmp(b)
-                        .then_with(|| (**left == current).cmp(&(**right == current)))
-                        .then_with(|| right.cmp(left))
-                })
-                .map_or(current, |(&label, _)| label);
+            let mut next = current;
+            let mut best_weight = -1.0_f64;
+            for &lbl in &touched {
+                let w = vote_sum[lbl as usize];
+                vote_sum[lbl as usize] = 0.0;
+                let better = if best_weight < 0.0 {
+                    true
+                } else {
+                    match w.total_cmp(&best_weight) {
+                        std::cmp::Ordering::Greater => true,
+                        std::cmp::Ordering::Less => false,
+                        std::cmp::Ordering::Equal => ((lbl == current).cmp(&(next == current)))
+                            .then_with(|| next.cmp(&lbl))
+                            .is_gt(),
+                    }
+                };
+                if better {
+                    best_weight = w;
+                    next = lbl;
+                }
+            }
+            touched.clear();
             changed |= next != current;
             labels[vertex] = next;
         }
         if !changed {
-            return Ok((labels, iteration, true));
+            iterations = iteration;
+            converged = true;
+            break;
         }
     }
-    Ok((labels, max_iterations, false))
+    let mut seen = vec![false; n];
+    let mut components = 0usize;
+    let mut out = Vec::with_capacity(n);
+    for lbl in labels {
+        if !seen[lbl as usize] {
+            seen[lbl as usize] = true;
+            components += 1;
+        }
+        out.push(lbl as u64);
+    }
+    Ok((out, iterations, converged, components))
 }
 
 async fn cooperate(scope: &QueryScope, index: usize) -> Result<()> {
@@ -846,10 +909,13 @@ async fn cooperate(scope: &QueryScope, index: usize) -> Result<()> {
 }
 
 enum Scores {
-    Rank(Vec<f64>),
-    Components(Vec<usize>),
-    Communities(Vec<u64>),
-    Embedding { values: Vec<f32>, dimensions: usize },
+    Rank(ScalarBuffer<f64>),
+    Components(Vec<u32>),
+    Communities(ScalarBuffer<u64>),
+    Embedding {
+        values: ScalarBuffer<f32>,
+        dimensions: usize,
+    },
 }
 
 impl ProjectionAlgorithm {
@@ -871,23 +937,21 @@ impl ProjectionAlgorithm {
 
 impl Scores {
     fn array(&self, graph: &Graph, start: usize, end: usize) -> Result<ArrayRef> {
+        let len = end - start;
         Ok(match self {
-            Self::Rank(values) => Arc::new(Float64Array::from_iter_values(
-                values[start..end].iter().copied(),
-            )),
+            Self::Rank(values) => Arc::new(Float64Array::new(values.slice(start, len), None)),
             Self::Components(labels) => Arc::new(identities(
-                labels[start..end].iter().map(|&id| &graph.vertices[id]),
+                labels[start..end]
+                    .iter()
+                    .map(|&id| &graph.vertices[id as usize]),
             )?),
-            Self::Communities(values) => Arc::new(UInt64Array::from_iter_values(
-                values[start..end].iter().copied(),
-            )),
+            Self::Communities(values) => Arc::new(UInt64Array::new(values.slice(start, len), None)),
             Self::Embedding { values, dimensions } => {
-                let offsets = (0..=end - start)
+                let offsets = (0..=len)
                     .map(|row| i32::try_from(row * dimensions))
                     .collect::<std::result::Result<Vec<_>, _>>()?;
-                let array = Float32Array::from_iter_values(
-                    values[start * dimensions..end * dimensions].iter().copied(),
-                );
+                let array =
+                    Float32Array::new(values.slice(start * dimensions, len * dimensions), None);
                 Arc::new(ListArray::try_new(
                     Arc::new(Field::new("item", DataType::Float32, false)),
                     OffsetBuffer::new(ScalarBuffer::from(offsets)),

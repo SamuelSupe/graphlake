@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.10
+
+- Reuse eligible Cypher and Gremlin query plans, push down typed predicates, and skip unused node properties in multi-clause queries.
+- Reduce batch conversion and allocation overhead for PostgreSQL, SQLite, Parquet, CSV exports, and Arrow results.
+- Stream validation for managed local-table loads and reuse key indexes during incremental refresh.
+- Improve in-memory and distributed CSR traversal and graph analytics. Preserve exact route costs when mixed integer and Decimal weights require arbitrary-precision arithmetic.
+
 ## v1.1.9
 
 - Check Delta exploration pages and neighbor searches against the table identity and available log evidence, including replacements that reuse a commit number. The API continues to return numeric source versions.

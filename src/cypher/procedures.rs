@@ -48,7 +48,18 @@ impl SchemaProcedure {
         schema_context: &SessionContext,
         context: &SessionContext,
     ) -> Result<()> {
-        let mut rows = Vec::new();
+        use datafusion::{
+            arrow::{
+                array::{ArrayRef, BooleanBuilder, ListBuilder, RecordBatch, StringBuilder},
+                datatypes::{DataType, Field, Schema},
+            },
+            datasource::MemTable,
+        };
+        let mut type_col = StringBuilder::new();
+        let mut labels_col = ListBuilder::new(StringBuilder::new());
+        let mut prop_col = StringBuilder::new();
+        let mut prop_types_col = ListBuilder::new(StringBuilder::new());
+        let mut mandatory_col = BooleanBuilder::new();
         for label in self.labels(catalog) {
             let table = schema_context
                 .table_provider(TableReference::bare(label.as_str()))
@@ -61,37 +72,61 @@ impl SchemaProcedure {
             };
             for name in properties {
                 let field = schema.field_with_name(name)?;
-                let label = string(&label);
-                let name = string(name);
-                let ty = string(&property_type(field.data_type()));
-                let mandatory = if field.is_nullable() { "FALSE" } else { "TRUE" };
-                rows.push(if self.nodes {
-                    format!("({label}, make_array({label}), {name}, make_array({ty}), {mandatory})")
-                } else {
-                    format!("({label}, {name}, make_array({ty}), {mandatory})")
-                });
+                let ty = property_type(field.data_type());
+                type_col.append_value(&label);
+                if self.nodes {
+                    labels_col.values().append_value(&label);
+                    labels_col.append(true);
+                }
+                prop_col.append_value(name);
+                prop_types_col.values().append_value(&ty);
+                prop_types_col.append(true);
+                mandatory_col.append_value(!field.is_nullable());
             }
         }
-        let names = if self.nodes {
-            "\"nodeType\", \"nodeLabels\", \"propertyName\", \"propertyTypes\", mandatory"
+        let list_field = Arc::new(Field::new("item", DataType::Utf8, true));
+        let (schema, columns): (Schema, Vec<ArrayRef>) = if self.nodes {
+            (
+                Schema::new(vec![
+                    Field::new("nodeType", DataType::Utf8, false),
+                    Field::new("nodeLabels", DataType::List(Arc::clone(&list_field)), false),
+                    Field::new("propertyName", DataType::Utf8, false),
+                    Field::new("propertyTypes", DataType::List(list_field), false),
+                    Field::new("mandatory", DataType::Boolean, false),
+                ]),
+                vec![
+                    Arc::new(type_col.finish()),
+                    Arc::new(labels_col.finish()),
+                    Arc::new(prop_col.finish()),
+                    Arc::new(prop_types_col.finish()),
+                    Arc::new(mandatory_col.finish()),
+                ],
+            )
         } else {
-            "\"relType\", \"propertyName\", \"propertyTypes\", mandatory"
-        };
-        let empty = if self.nodes {
-            "CAST(NULL AS VARCHAR), make_array(CAST(NULL AS VARCHAR)), CAST(NULL AS VARCHAR), make_array(CAST(NULL AS VARCHAR)), FALSE"
-        } else {
-            "CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), make_array(CAST(NULL AS VARCHAR)), FALSE"
-        };
-        let sql = if rows.is_empty() {
-            format!("SELECT * FROM (VALUES ({empty})) AS fields({names}) WHERE FALSE")
-        } else {
-            format!(
-                "SELECT * FROM (VALUES {}) AS fields({names})",
-                rows.join(", ")
+            (
+                Schema::new(vec![
+                    Field::new("relType", DataType::Utf8, false),
+                    Field::new("propertyName", DataType::Utf8, false),
+                    Field::new("propertyTypes", DataType::List(list_field), false),
+                    Field::new("mandatory", DataType::Boolean, false),
+                ]),
+                vec![
+                    Arc::new(type_col.finish()),
+                    Arc::new(prop_col.finish()),
+                    Arc::new(prop_types_col.finish()),
+                    Arc::new(mandatory_col.finish()),
+                ],
             )
         };
-        let frame = context.sql(&sql).await?;
-        context.register_table(TableReference::bare(self.table.as_str()), frame.into_view())?;
+        let schema = Arc::new(schema);
+        let batch = RecordBatch::try_new(Arc::clone(&schema), columns)?;
+        let batches = if batch.num_rows() == 0 {
+            vec![]
+        } else {
+            vec![batch]
+        };
+        let mem = MemTable::try_new(schema, vec![batches])?;
+        context.register_table(TableReference::bare(self.table.as_str()), Arc::new(mem))?;
         Ok(())
     }
 }

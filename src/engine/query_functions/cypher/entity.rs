@@ -26,7 +26,7 @@ pub(super) fn register(context: &SessionContext, guard: Option<ScopeGuard>) {
     }
 }
 
-fn is_entity(fields: &Fields) -> bool {
+pub(super) fn is_entity(fields: &Fields) -> bool {
     fields
         .first()
         .is_some_and(|field| field.metadata().contains_key(ENTITY))

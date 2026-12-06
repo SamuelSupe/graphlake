@@ -1,8 +1,6 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
+use ahash::{AHashMap, AHashSet};
 use anyhow::{Context, Result, ensure};
 use datafusion::{
     arrow::{
@@ -12,13 +10,17 @@ use datafusion::{
         row::{RowConverter, Rows, SortField},
     },
     common::TableReference,
-    execution::memory_pool::{MemoryConsumer, MemoryReservation},
+    execution::{
+        SendableRecordBatchStream,
+        memory_pool::{MemoryConsumer, MemoryReservation},
+    },
     prelude::SessionContext,
 };
 use futures::TryStreamExt;
 
 use crate::{
     Catalog,
+    cypher::apply::replay,
     engine::{QueryScope, gremlin_frame},
     source::snapshot::Buffer,
 };
@@ -133,20 +135,50 @@ impl Repeat {
             push(&mut frontier, &schema, batch)?;
         }
         drop(initial);
+        let (checked_plan, body_plan) =
+            if active && (self.checked_nested.is_empty() || self.nested.is_empty()) {
+                replay::register_seed(context, seed.clone(), Arc::clone(&schema))?;
+                let checked_plan = if self.checked_nested.is_empty() {
+                    match gremlin_frame(context, &self.checked).await {
+                        Ok(frame) => Some(replay::Plan::new(context, &frame, seed.clone()).await),
+                        Err(err) => {
+                            let _ = context.deregister_table(seed.clone());
+                            return Err(err.into());
+                        }
+                    }
+                } else {
+                    None
+                };
+                let body_plan = if self.nested.is_empty() {
+                    match gremlin_frame(context, &self.body).await {
+                        Ok(frame) => Some(replay::Plan::new(context, &frame, seed.clone()).await),
+                        Err(err) => {
+                            let _ = context.deregister_table(seed.clone());
+                            return Err(err.into());
+                        }
+                    }
+                } else {
+                    None
+                };
+                context.deregister_table(seed.clone())?;
+                (checked_plan.transpose()?, body_plan.transpose()?)
+            } else {
+                (None, None)
+            };
         if (!self.after || self.emit_before) && active {
-            let budget = install(context, scope, seed.clone(), &schema, frontier)?;
             (frontier, active) = self
                 .partition(
                     catalog,
                     context,
                     scope,
                     &schema,
+                    &seed,
+                    frontier,
+                    checked_plan.as_ref(),
                     (&mut finished, &mut quota),
                     true,
                 )
                 .await?;
-            context.deregister_table(seed.clone())?;
-            drop(budget);
         }
         let mut rounds = 0;
         while active {
@@ -156,46 +188,74 @@ impl Repeat {
             );
             rounds += 1;
             scope.check()?;
-            let budget = install(context, scope, seed.clone(), &schema, frontier)?;
-            let mut nested_budget = Vec::new();
-            for nested in &self.nested {
-                nested_budget
-                    .push(Box::pin(nested.register(catalog, context, scope, false)).await?);
-            }
-            let mut body = gremlin_frame(context, &self.body)
-                .await?
-                .execute_stream()
-                .await?;
             let mut next = buffer(scope);
             let mut produced = false;
-            while let Some(batch) = body.try_next().await? {
-                scope.check()?;
-                produced |= batch.num_rows() > 0;
-                push(&mut next, &schema, batch)?;
+            if let Some(plan) = &body_plan {
+                match frontier.into_memory() {
+                    Ok((batches, _budget)) => {
+                        let mut body = plan.execute_batches(batches)?;
+                        while let Some(batch) = body.try_next().await? {
+                            scope.check()?;
+                            produced |= batch.num_rows() > 0;
+                            push(&mut next, &schema, batch)?;
+                        }
+                    }
+                    Err(spilled) => {
+                        let budget = install(context, scope, seed.clone(), &schema, spilled)?;
+                        let mut body = gremlin_frame(context, &self.body)
+                            .await?
+                            .execute_stream()
+                            .await?;
+                        while let Some(batch) = body.try_next().await? {
+                            scope.check()?;
+                            produced |= batch.num_rows() > 0;
+                            push(&mut next, &schema, batch)?;
+                        }
+                        drop(body);
+                        context.deregister_table(seed.clone())?;
+                        drop(budget);
+                    }
+                }
+            } else {
+                let budget = install(context, scope, seed.clone(), &schema, frontier)?;
+                let mut nested_budget = Vec::new();
+                for nested in &self.nested {
+                    nested_budget
+                        .push(Box::pin(nested.register(catalog, context, scope, false)).await?);
+                }
+                let mut body = gremlin_frame(context, &self.body)
+                    .await?
+                    .execute_stream()
+                    .await?;
+                while let Some(batch) = body.try_next().await? {
+                    scope.check()?;
+                    produced |= batch.num_rows() > 0;
+                    push(&mut next, &schema, batch)?;
+                }
+                drop(body);
+                for nested in &self.nested {
+                    context.deregister_table(TableReference::bare(nested.table()))?;
+                }
+                drop(nested_budget);
+                context.deregister_table(seed.clone())?;
+                drop(budget);
             }
-            drop(body);
-            for nested in &self.nested {
-                context.deregister_table(TableReference::bare(nested.table()))?;
-            }
-            drop(nested_budget);
-            context.deregister_table(seed.clone())?;
-            drop(budget);
             if !produced {
                 break;
             }
-            let budget = install(context, scope, seed.clone(), &schema, next)?;
             (frontier, active) = self
                 .partition(
                     catalog,
                     context,
                     scope,
                     &schema,
+                    &seed,
+                    next,
+                    checked_plan.as_ref(),
                     (&mut finished, &mut quota),
                     false,
                 )
                 .await?;
-            context.deregister_table(seed.clone())?;
-            drop(budget);
             tokio::task::yield_now().await;
         }
         let (provider, budget) = finished.finish(schema, &scope.reads)?;
@@ -203,26 +263,52 @@ impl Repeat {
         Ok(budget)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn partition(
         &self,
         catalog: &Catalog,
         context: &SessionContext,
         scope: &QueryScope,
         schema: &SchemaRef,
+        seed: &TableReference,
+        input: Buffer,
+        checked_plan: Option<&replay::Plan>,
         (finished, quota): (&mut Buffer, &mut Quota),
         initial: bool,
     ) -> Result<(Buffer, bool)> {
         let mut saturated = false;
         let mut frontier = buffer(scope);
         let mut active = false;
-        let mut budget = Vec::new();
-        for nested in &self.checked_nested {
-            budget.push(Box::pin(nested.register(catalog, context, scope, false)).await?);
-        }
-        let mut checked = gremlin_frame(context, &self.checked)
-            .await?
-            .execute_stream()
-            .await?;
+        let mut nested_budget = Vec::new();
+        let mut installed_seed = false;
+        let seed_budget;
+        let mut checked: SendableRecordBatchStream = if let Some(plan) = checked_plan {
+            match input.into_memory() {
+                Ok((batches, budget)) => {
+                    seed_budget = budget;
+                    plan.execute_batches(batches)?
+                }
+                Err(spilled) => {
+                    seed_budget = install(context, scope, seed.clone(), schema, spilled)?;
+                    installed_seed = true;
+                    gremlin_frame(context, &self.checked)
+                        .await?
+                        .execute_stream()
+                        .await?
+                }
+            }
+        } else {
+            seed_budget = install(context, scope, seed.clone(), schema, input)?;
+            installed_seed = true;
+            for nested in &self.checked_nested {
+                nested_budget
+                    .push(Box::pin(nested.register(catalog, context, scope, false)).await?);
+            }
+            gremlin_frame(context, &self.checked)
+                .await?
+                .execute_stream()
+                .await?
+        };
         while let Some(batch) = checked.try_next().await? {
             scope.check()?;
             let flag = |name: &str| -> Result<&BooleanArray> {
@@ -279,6 +365,11 @@ impl Repeat {
         for nested in &self.checked_nested {
             context.deregister_table(TableReference::bare(nested.table()))?;
         }
+        drop(nested_budget);
+        if installed_seed {
+            context.deregister_table(seed.clone())?;
+        }
+        drop(seed_budget);
         if saturated
             && active
             && let Capacity::Groups(groups) = &quota.capacity
@@ -302,7 +393,8 @@ struct Quota {
 
 struct Distinct {
     column: String,
-    seen: HashSet<Vec<u8>>,
+    converter: Option<(datafusion::arrow::datatypes::DataType, RowConverter)>,
+    seen: AHashSet<Box<[u8]>>,
     budget: MemoryReservation,
 }
 
@@ -324,7 +416,7 @@ impl Quota {
                 converter: RowConverter::new(vec![SortField::new(
                     schema.field(index).data_type().clone(),
                 )])?,
-                remaining: HashMap::new(),
+                remaining: AHashMap::new(),
                 budget: MemoryConsumer::new("GraphLake Gremlin per-group limit")
                     .register(&scope.runtime.memory_pool),
             })
@@ -333,7 +425,8 @@ impl Quota {
         };
         let distinct = limit.distinct.as_ref().map(|column| Distinct {
             column: column.clone(),
-            seen: HashSet::new(),
+            converter: None,
+            seen: AHashSet::new(),
             budget: MemoryConsumer::new("GraphLake Gremlin distinct limit")
                 .register(&scope.runtime.memory_pool),
         });
@@ -353,7 +446,7 @@ impl Quota {
     ) -> Result<(RecordBatch, bool)> {
         let keys = self
             .distinct
-            .as_ref()
+            .as_mut()
             .map(|distinct| -> Result<Rows> {
                 let keys = checked
                     .column_by_name(&distinct.column)
@@ -363,10 +456,15 @@ impl Quota {
                     keys.null_count() == 0,
                     "missing emitted Gremlin distinct key"
                 );
-                Ok(
-                    RowConverter::new(vec![SortField::new(keys.data_type().clone())])?
-                        .convert_columns(&[keys])?,
-                )
+                let dt = keys.data_type();
+                let converter = match &distinct.converter {
+                    Some((cached, conv)) if cached == dt => conv,
+                    _ => {
+                        let conv = RowConverter::new(vec![SortField::new(dt.clone())])?;
+                        &distinct.converter.insert((dt.clone(), conv)).1
+                    }
+                };
+                Ok(converter.convert_columns(&[keys])?)
             })
             .transpose()?;
         let mut distinct = self.distinct.as_mut().zip(keys.as_ref());
@@ -386,7 +484,7 @@ impl Quota {
                 return Ok(false);
             }
             state.budget.try_grow(key.len() + 64)?;
-            state.seen.insert(key.to_vec());
+            state.seen.insert(Box::from(key));
             // A duplicate stays discarded even when the first traverser
             // failed a filter after dedup().
             Ok(post.is_none_or(|mask| mask.value(row)))
@@ -419,7 +517,7 @@ struct GroupQuota {
     index: usize,
     count: u64,
     converter: RowConverter,
-    remaining: HashMap<Vec<u8>, u64>,
+    remaining: AHashMap<Box<[u8]>, u64>,
     budget: MemoryReservation,
 }
 
@@ -444,7 +542,7 @@ impl GroupQuota {
                 count
             } else {
                 self.budget.try_grow(key.len() + 64)?;
-                self.remaining.entry(key.to_vec()).or_insert(self.count)
+                self.remaining.entry(Box::from(key)).or_insert(self.count)
             };
             let accepted = *count > 0 && unique(row)?;
             keep.push(accepted);

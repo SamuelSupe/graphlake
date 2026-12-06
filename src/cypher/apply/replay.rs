@@ -14,11 +14,17 @@ use datafusion::{
     prelude::SessionContext,
 };
 
-struct Seed(RecordBatch, TableReference);
+struct Seed(Vec<RecordBatch>, TableReference);
 
 pub(crate) fn seed_batch(context: &TaskContext, name: &str) -> Option<RecordBatch> {
     let seed = context.session_config().get_extension::<Seed>()?;
-    (seed.1 == TableReference::bare(name)).then(|| seed.0.clone())
+    if seed.1 != TableReference::bare(name) {
+        return None;
+    }
+    match seed.0.as_slice() {
+        [batch] => Some(batch.clone()),
+        _ => None,
+    }
 }
 
 pub(crate) fn has_seed(context: &TaskContext) -> bool {
@@ -34,19 +40,21 @@ impl PartitionStream for SeedScan {
     }
 
     fn execute(&self, context: Arc<TaskContext>) -> SendableRecordBatchStream {
-        let batch = context
-            .session_config()
-            .get_extension::<Seed>()
-            .map(|seed| seed.0.clone())
-            .ok_or_else(|| DataFusionError::Execution("missing correlated CALL seed".into()));
+        let batches: Vec<std::result::Result<RecordBatch, DataFusionError>> =
+            match context.session_config().get_extension::<Seed>() {
+                Some(seed) => seed.0.iter().cloned().map(Ok).collect(),
+                None => vec![Err(DataFusionError::Execution(
+                    "missing correlated CALL seed".into(),
+                ))],
+            };
         Box::pin(RecordBatchStreamAdapter::new(
             Arc::clone(&self.0),
-            futures::stream::iter([batch]),
+            futures::stream::iter(batches),
         ))
     }
 }
 
-pub(super) fn register_seed(
+pub(crate) fn register_seed(
     context: &SessionContext,
     name: TableReference,
     schema: SchemaRef,
@@ -64,6 +72,14 @@ pub(super) fn with_seed(
     name: TableReference,
     seed: RecordBatch,
 ) -> Arc<TaskContext> {
+    with_seed_batches(context, name, vec![seed])
+}
+
+pub(crate) fn with_seed_batches(
+    context: TaskContext,
+    name: TableReference,
+    seed: Vec<RecordBatch>,
+) -> Arc<TaskContext> {
     let config = context
         .session_config()
         .clone()
@@ -71,14 +87,14 @@ pub(super) fn with_seed(
     Arc::new(context.with_session_config(config))
 }
 
-pub(super) struct Plan {
+pub(crate) struct Plan {
     physical: Arc<dyn ExecutionPlan>,
     state: datafusion::execution::SessionState,
     seed: TableReference,
 }
 
 impl Plan {
-    pub(super) async fn new(
+    pub(crate) async fn new(
         context: &SessionContext,
         frame: &DataFrame,
         seed: TableReference,
@@ -101,6 +117,15 @@ impl Plan {
 
     pub(super) fn execute(&self, seed: RecordBatch) -> Result<SendableRecordBatchStream> {
         self.execute_with_plan(seed).map(|(stream, _)| stream)
+    }
+
+    pub(crate) fn execute_batches(
+        &self,
+        seed: Vec<RecordBatch>,
+    ) -> Result<SendableRecordBatchStream> {
+        let task = with_seed_batches(TaskContext::from(&self.state), self.seed.clone(), seed);
+        let plan = reset_plan_states(self.physical.clone())?;
+        Ok(execute_stream(plan, task)?)
     }
 
     pub(super) fn execute_with_plan(

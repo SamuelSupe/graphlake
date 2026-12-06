@@ -60,7 +60,7 @@ impl Apply {
         }
         let seed = TableReference::bare(self.seed.as_str());
         let groups = TableReference::bare(plan.table.as_str());
-        let reusable = self.limit.is_none() && self.nested.is_empty() && self.lookups.is_empty();
+        let reusable = self.nested.is_empty() && self.lookups.is_empty();
         if self.limit.is_none() && !plan.uses_traversal_seed {
             // A full CALL can share one spillable set of outer rows between
             // the grouped inner scan and the join that restores multiplicity.
@@ -252,7 +252,10 @@ impl Apply {
                             let encoded = converter.convert_columns(std::slice::from_ref(key))?;
                             let mut keep = Vec::new();
                             for (index, key) in encoded.iter().enumerate() {
-                                let count = group_counts.entry(key.as_ref().to_vec()).or_default();
+                                let count = match group_counts.get_mut(key.as_ref()) {
+                                    Some(c) => c,
+                                    None => group_counts.entry(key.as_ref().to_vec()).or_default(),
+                                };
                                 if *count < cap {
                                     keep.push(index as u32);
                                     *count += 1;

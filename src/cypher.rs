@@ -116,6 +116,7 @@ fn plan_query(
     paths::validate_call_scopes(&ast, &extensions)?;
     collect::fold_sizes(&mut ast);
     page::defer_properties(catalog, &mut ast, &mut extensions);
+    page::prune_unused_properties(&ast, &mut extensions);
     let mut exists = clauses::HasExists(false);
     opencypher::Visitor::visit_query(&mut exists, &ast);
     let mut result = if let [Clause::Match(pattern), Clause::Return(ret)] =
@@ -149,7 +150,7 @@ fn plan_query(
             MatchTypes::Explicit,
         )?;
         if let Some(expr) = &pattern.where_clause {
-            builder.predicates.push(builder.expr(expr)?);
+            builder.predicates.push(builder.where_expr(expr)?);
         }
         let (sql, _output, _) = builder.project(
             &ret.body,
@@ -759,6 +760,50 @@ impl<'a> MatchPlan<'a> {
         self.expr_with_aliases(expression, &BTreeMap::new())
     }
 
+    fn where_expr(&self, expression: &Expr) -> Result<String> {
+        match &expression.kind {
+            ExprKind::Binary {
+                op: BinaryOp::And,
+                lhs,
+                rhs,
+            } => Ok(format!(
+                "({} AND {})",
+                self.where_expr(lhs)?,
+                self.where_expr(rhs)?
+            )),
+            ExprKind::Exists(body) => clauses::exists(
+                self.catalog
+                    .context("EXISTS requires a graph planning context")?,
+                self,
+                &BTreeMap::new(),
+                body,
+                expression.span,
+                true,
+            ),
+            ExprKind::Unary {
+                op: opencypher::UnaryOp::Not,
+                operand,
+            } if matches!(operand.kind, ExprKind::Exists(_)) => {
+                let ExprKind::Exists(body) = &operand.kind else {
+                    unreachable!()
+                };
+                Ok(format!(
+                    "(NOT {})",
+                    clauses::exists(
+                        self.catalog
+                            .context("EXISTS requires a graph planning context")?,
+                        self,
+                        &BTreeMap::new(),
+                        body,
+                        operand.span,
+                        true,
+                    )?
+                ))
+            }
+            _ => self.expr(expression),
+        }
+    }
+
     fn expr_with_aliases(&self, expression: &Expr, aliases: &Aliases) -> Result<String> {
         ensure!(
             expression_step(),
@@ -859,6 +904,7 @@ impl<'a> MatchPlan<'a> {
                 aliases,
                 body,
                 expression.span,
+                false,
             ),
             ExprKind::PatternComprehension { .. } => Ok(clauses::pattern_list(
                 self.catalog
@@ -1057,6 +1103,27 @@ impl<'a> MatchPlan<'a> {
                     BinaryOp::In => {
                         let left = self.comparison_value(lhs, aliases)?;
                         if let ExprKind::List(items) = &rhs.kind {
+                            let all_literals = items.len() >= 4
+                                && items.iter().all(|item| {
+                                    matches!(
+                                        item.kind,
+                                        ExprKind::Integer(_)
+                                            | ExprKind::Float(_)
+                                            | ExprKind::String(_)
+                                            | ExprKind::Boolean(_)
+                                            | ExprKind::Null
+                                    )
+                                });
+                            if all_literals {
+                                let rendered = items
+                                    .iter()
+                                    .map(|item| self.comparison_value(item, aliases))
+                                    .collect::<Result<Vec<_>>>()?;
+                                return Ok(format!(
+                                    "__graphlake_cypher_in({left}, __graphlake_cypher_list({}))",
+                                    rendered.join(", ")
+                                ));
+                            }
                             let items = items
                                 .iter()
                                 .map(|item| {
@@ -1925,6 +1992,13 @@ pub(crate) fn element_id(label: &str, key: &str) -> String {
 }
 
 pub(crate) fn escape_id_component(value: &str, output: &mut String) {
+    if !value
+        .bytes()
+        .any(|b| matches!(b, b'%' | b',' | b'[' | b']'))
+    {
+        output.push_str(value);
+        return;
+    }
     for ch in value.chars() {
         match ch {
             '%' => output.push_str("%25"),

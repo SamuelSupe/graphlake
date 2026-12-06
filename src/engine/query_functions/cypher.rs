@@ -10,7 +10,6 @@ mod sum;
 
 use std::{
     cmp::Ordering,
-    collections::HashSet,
     hash::{Hash, Hasher},
     sync::Arc,
 };
@@ -18,11 +17,12 @@ use std::{
 use datafusion::{
     arrow::{
         array::{
-            Array, ArrayRef, BinaryBuilder, BooleanBuilder, ListArray, MutableArrayData,
-            StructArray, make_array, new_null_array,
+            Array, ArrayRef, AsArray, BinaryBuilder, BooleanArray, BooleanBuilder, Float64Array,
+            Int64Array, ListArray, MutableArrayData, StructArray, make_array, new_null_array,
+            types::{Float32Type, Float64Type, Int64Type},
         },
         buffer::{NullBuffer, OffsetBuffer},
-        compute::cast,
+        compute::{cast, interleave, kernels::zip::zip, take},
         datatypes::{DataType, Field, Fields},
         row::{RowConverter, SortField},
     },
@@ -33,12 +33,15 @@ use datafusion::{
     },
     logical_expr::{
         BinaryExpr, ColumnarValue, Expr, Operator, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
-        Signature, Volatility, expr_fn,
+        Signature, Volatility,
+        expr::InList,
+        expr_fn,
         simplify::{ExprSimplifyResult, SimplifyContext},
         type_coercion::binary::BinaryTypeCoercer,
     },
     prelude::SessionContext,
 };
+use rustc_hash::FxHashSet;
 
 #[derive(Clone, Debug)]
 pub(super) struct ScopeGuard {
@@ -48,7 +51,7 @@ pub(super) struct ScopeGuard {
 }
 
 impl ScopeGuard {
-    fn from_scope(scope: &crate::engine::query::QueryScope) -> Self {
+    pub(super) fn from_scope(scope: &crate::engine::query::QueryScope) -> Self {
         Self {
             runtime: Arc::clone(&scope.runtime),
             cancelled: scope.options.cancellation.clone(),
@@ -64,6 +67,31 @@ impl ScopeGuard {
             return exec_err!("query deadline exceeded");
         }
         Ok(())
+    }
+
+    pub(super) fn reserve(&self, label: &str, bytes: usize) -> Result<Option<MemoryReservation>> {
+        self.check()?;
+        if bytes == 0 {
+            return Ok(None);
+        }
+        let reservation = MemoryConsumer::new(label).register(&self.runtime.memory_pool);
+        reservation.try_grow(bytes)?;
+        Ok(Some(reservation))
+    }
+
+    pub(super) fn reserve_arrays(
+        &self,
+        label: &str,
+        arrays: &[ArrayRef],
+    ) -> Result<Option<MemoryReservation>> {
+        self.check()?;
+        let mut bytes = 0usize;
+        for array in arrays {
+            bytes = bytes.saturating_add(crate::engine::query::allocation::slice_bytes(
+                array.as_ref(),
+            )?);
+        }
+        self.reserve(label, bytes)
     }
 }
 
@@ -112,7 +140,22 @@ pub(super) fn reserve_scalar_broadcast(
     Ok(Some(reservation))
 }
 
-pub(super) fn register_inner(
+#[cfg(test)]
+fn register_inner(context: &SessionContext, scope: Option<&crate::engine::query::QueryScope>) {
+    register_stateless(context);
+    register_scoped(context, scope);
+}
+
+pub(super) fn register_stateless(context: &SessionContext) {
+    context.register_udf(ScalarUDF::from(Size(Signature::any(
+        1,
+        Volatility::Immutable,
+    ))));
+    sum::register(context);
+    range::register(context);
+}
+
+pub(super) fn register_scoped(
     context: &SessionContext,
     scope: Option<&crate::engine::query::QueryScope>,
 ) {
@@ -137,17 +180,11 @@ pub(super) fn register_inner(
         signature: Signature::variadic_any(Volatility::Immutable),
         guard: guard.clone(),
     }));
-    context.register_udf(ScalarUDF::from(Size(Signature::any(
-        1,
-        Volatility::Immutable,
-    ))));
     entity::register(context, guard.clone());
     hydrate::register(context, guard.clone());
     arithmetic::register(context, guard.clone());
     map::register(context, guard.clone());
     numeric_distinct::register(context, guard.clone());
-    sum::register(context);
-    range::register(context);
     for mode in [
         KeyMode::Equivalence,
         KeyMode::Order,
@@ -272,13 +309,23 @@ fn merge_values(arrays: Vec<ArrayRef>, ty: &DataType, rows: usize) -> Result<Arr
             .iter()
             .map(|field| merge_lanes(&lanes, field.data_type(), rows))
             .collect::<Result<Vec<_>>>()?;
-        let present = (0..rows)
-            .map(|index| columns.iter().any(|column| column.is_valid(index)))
-            .collect::<Vec<_>>();
+        let nulls = if columns.iter().any(|c| c.null_count() == 0) {
+            None
+        } else {
+            let mut present = vec![false; rows];
+            for col in &columns {
+                if let Some(n) = col.nulls() {
+                    for (i, slot) in present.iter_mut().enumerate() {
+                        *slot |= n.is_valid(i);
+                    }
+                }
+            }
+            Some(NullBuffer::from(present))
+        };
         Ok(Arc::new(StructArray::try_new(
             fields.clone(),
             columns,
-            Some(NullBuffer::from(present)),
+            nulls,
         )?))
     } else {
         merge_lanes(&lanes, ty, rows)
@@ -330,19 +377,11 @@ impl ScalarUDFImpl for Property {
             let Some(record) = input.as_any().downcast_ref::<StructArray>() else {
                 return exec_err!("CASE value must be a record");
             };
-            let _output_mem = if let Some(guard) = &self.guard {
-                guard.check()?;
-                let bytes = crate::engine::query::allocation::slice_bytes(input.as_ref())?;
-                if bytes > 0 {
-                    let reservation = MemoryConsumer::new("__graphlake_cypher_case output")
-                        .register(&guard.runtime.memory_pool);
-                    reservation.try_grow(bytes)?;
-                    Some(reservation)
-                } else {
-                    None
+            let _output_mem = match &self.guard {
+                Some(guard) => {
+                    guard.reserve_arrays("__graphlake_cypher_case output", &[Arc::clone(&input)])?
                 }
-            } else {
-                None
+                None => None,
             };
             let arrays = record.flatten().1;
             return Ok(ColumnarValue::Array(merge_values(
@@ -356,24 +395,12 @@ impl ScalarUDFImpl for Property {
             .iter()
             .map(|arg| arg.to_array(args.number_rows))
             .collect::<Result<Vec<_>>>()?;
-        let _output_mem = if let Some(guard) = &self.guard {
-            guard.check()?;
-            let mut bytes = 0usize;
-            for array in &arrays {
-                bytes = bytes.saturating_add(crate::engine::query::allocation::slice_bytes(
-                    array.as_ref(),
-                )?);
-            }
-            if bytes > 0 {
-                let reservation = MemoryConsumer::new("__graphlake_cypher_property output")
-                    .register(&guard.runtime.memory_pool);
-                reservation.try_grow(bytes)?;
-                Some(reservation)
-            } else {
-                None
-            }
-        } else {
-            None
+        if arrays.len() == 1 && arrays[0].data_type() == args.return_field.data_type() {
+            return Ok(ColumnarValue::Array(arrays.into_iter().next().unwrap()));
+        }
+        let _output_mem = match &self.guard {
+            Some(guard) => guard.reserve_arrays("__graphlake_cypher_property output", &arrays)?,
+            None => None,
         };
         Ok(ColumnarValue::Array(merge_values(
             arrays,
@@ -416,6 +443,16 @@ pub(super) fn merge_lanes(arrays: &[ArrayRef], ty: &DataType, rows: usize) -> Re
     }
     if arrays.len() == 1 {
         return Ok(arrays.into_iter().next().expect("single property lane"));
+    }
+    if arrays.len() == 2 {
+        if arrays[0].null_count() == 0 {
+            return Ok(Arc::clone(&arrays[0]));
+        }
+        if arrays[0].null_count() == rows {
+            return Ok(Arc::clone(&arrays[1]));
+        }
+        let mask = datafusion::arrow::compute::is_not_null(arrays[0].as_ref())?;
+        return Ok(zip(&mask, &arrays[0], &arrays[1])?);
     }
     let data = arrays
         .iter()
@@ -462,24 +499,9 @@ impl ScalarUDFImpl for CypherList {
             .iter()
             .map(|arg| arg.to_array(args.number_rows))
             .collect::<Result<Vec<_>>>()?;
-        let _output_mem = if let Some(guard) = &self.guard {
-            guard.check()?;
-            let mut bytes = 0usize;
-            for array in &arrays {
-                bytes = bytes.saturating_add(crate::engine::query::allocation::slice_bytes(
-                    array.as_ref(),
-                )?);
-            }
-            if bytes > 0 {
-                let reservation = MemoryConsumer::new("__graphlake_cypher_list output")
-                    .register(&guard.runtime.memory_pool);
-                reservation.try_grow(bytes)?;
-                Some(reservation)
-            } else {
-                None
-            }
-        } else {
-            None
+        let _output_mem = match &self.guard {
+            Some(guard) => guard.reserve_arrays("__graphlake_cypher_list output", &arrays)?,
+            None => None,
         };
         let types = arrays
             .iter()
@@ -512,27 +534,23 @@ fn interleave_list(
     arrays: &[ArrayRef],
     ty: &DataType,
     rows: usize,
-    guard: Option<&ScopeGuard>,
+    _guard: Option<&ScopeGuard>,
 ) -> Result<ArrayRef> {
     if arrays.is_empty() {
         return Ok(new_null_array(ty, 0));
     }
-    let data = arrays
-        .iter()
-        .map(|array| array.to_data())
-        .collect::<Vec<_>>();
-    let mut values = MutableArrayData::new(data.iter().collect(), true, rows * arrays.len());
+    if arrays.len() == 1 {
+        return Ok(Arc::clone(&arrays[0]));
+    }
+    let width = arrays.len();
+    let refs: Vec<&dyn Array> = arrays.iter().map(Arc::as_ref).collect();
+    let mut indices = Vec::with_capacity(rows * width);
     for row in 0..rows {
-        if row.is_multiple_of(256)
-            && let Some(guard) = guard
-        {
-            guard.check()?;
-        }
-        for lane in 0..arrays.len() {
-            values.try_extend(lane, row, row + 1)?;
+        for lane in 0..width {
+            indices.push((lane, row));
         }
     }
-    Ok(make_array(values.freeze()))
+    Ok(interleave(&refs, &indices)?)
 }
 
 pub(in crate::engine) fn is_variant(fields: &Fields) -> bool {
@@ -659,6 +677,12 @@ impl ScalarUDFImpl for Predicate {
     }
 
     fn simplify(&self, args: Vec<Expr>, info: &SimplifyContext) -> Result<ExprSimplifyResult> {
+        if self.name == "__graphlake_cypher_in" && args.len() == 2 {
+            if let Some(in_list) = simplify_cypher_in(&args[0], &args[1], info)? {
+                return Ok(ExprSimplifyResult::Simplified(in_list));
+            }
+            return Ok(ExprSimplifyResult::Original(args));
+        }
         let operator = match (self.name, args.as_slice()) {
             ("__graphlake_cypher_equals", [_, _]) => Some(Operator::Eq),
             (
@@ -675,7 +699,7 @@ impl ScalarUDFImpl for Predicate {
             let left = info.get_data_type(&args[0])?;
             let right = info.get_data_type(&args[1])?;
             if (plain_text_type(&left) && plain_text_type(&right))
-                || (left == DataType::Boolean && right == DataType::Boolean)
+                || (left == right && simple_comparable_type(&left))
             {
                 return Ok(ExprSimplifyResult::Simplified(Expr::BinaryExpr(
                     BinaryExpr::new(
@@ -684,6 +708,12 @@ impl ScalarUDFImpl for Predicate {
                         Box::new(args[1].clone()),
                     ),
                 )));
+            }
+            // Float column vs finite float (or exact int) literal with exact IEEE NaN & -0.0 semantics.
+            if let Some(simplified) =
+                simplify_float_comparison(&args[0], &left, operator, &args[1], &right)
+            {
+                return Ok(ExprSimplifyResult::Simplified(simplified));
             }
             // Prefer narrowing an exact literal for predicate pushdown.
             // Otherwise widen both integers to DataFusion's lossless common type.
@@ -725,6 +755,19 @@ impl ScalarUDFImpl for Predicate {
             self.name,
             self.guard.as_ref(),
         )?;
+        // Fast path: Cypher quantifiers (any/all/none) compile to `__graphlake_cypher_in(TRUE/FALSE, List<Boolean>)`.
+        if self.name == "__graphlake_cypher_in"
+            && let (
+                ColumnarValue::Scalar(ScalarValue::Boolean(needle)),
+                ColumnarValue::Array(list_arr),
+            ) = (&args.args[0], &args.args[1])
+            && let Some(list) = list_arr.as_any().downcast_ref::<ListArray>()
+            && let Some(values) = list.values().as_any().downcast_ref::<BooleanArray>()
+        {
+            return Ok(ColumnarValue::Array(fast_bool_in_list(
+                *needle, list, values,
+            )));
+        }
         let input = args.args[0].to_array(args.number_rows)?;
         if self.name == "__graphlake_cypher_in"
             && let ColumnarValue::Scalar(ref right_scalar) = args.args[1]
@@ -748,6 +791,16 @@ impl ScalarUDFImpl for Predicate {
         } else {
             None
         };
+        let eff_op = match self.name {
+            "__graphlake_cypher_equals" => Some("="),
+            "__graphlake_cypher_compare" => scalar_op.as_deref(),
+            _ => None,
+        };
+        if let Some(op_str) = eff_op {
+            if let Some(arr) = fast_columnar_compare(&input, &right, op_str)? {
+                return Ok(ColumnarValue::Array(arr));
+            }
+        }
         let op = if self.name == "__graphlake_cypher_compare" && scalar_op.is_none() {
             Some(args.args[2].to_array(args.number_rows)?)
         } else {
@@ -830,6 +883,94 @@ impl Predicate {
             }
             return Ok(ColumnarValue::Array(Arc::new(output.finish())));
         }
+        // Fast typed Int64 -> Int64 set membership (zero ScalarValue / BigDecimal!).
+        if *input.data_type() == DataType::Int64 && *items.data_type() == DataType::Int64 {
+            let reservation = self.guard.as_ref().map(|guard| {
+                MemoryConsumer::new("__graphlake_cypher_in set")
+                    .register(&guard.runtime.memory_pool)
+            });
+            let rhs = items.as_primitive::<Int64Type>();
+            let mut seen = FxHashSet::default();
+            let mut has_null = false;
+            let mut pending = 0usize;
+            for i in 0..rhs.len() {
+                if rhs.is_null(i) {
+                    has_null = true;
+                } else if seen.insert(rhs.value(i)) {
+                    pending += 16;
+                    if pending >= 4096
+                        && let Some(res) = &reservation
+                    {
+                        res.try_grow(pending)?;
+                        pending = 0;
+                    }
+                }
+            }
+            if pending > 0
+                && let Some(res) = &reservation
+            {
+                res.try_grow(pending)?;
+            }
+            let lhs = input.as_primitive::<Int64Type>();
+            let has_lhs_null = lhs.null_count() > 0;
+            let vals = lhs.values();
+            for row in 0..number_rows {
+                if has_lhs_null && lhs.is_null(row) {
+                    output.append_null();
+                } else if seen.contains(&vals[row]) {
+                    output.append_value(true);
+                } else if has_null {
+                    output.append_null();
+                } else {
+                    output.append_value(false);
+                }
+            }
+            return Ok(ColumnarValue::Array(Arc::new(output.finish())));
+        }
+        // Fast typed text -> text set membership.
+        if plain_text_type(input.data_type()) && plain_text_type(items.data_type()) {
+            let reservation = self.guard.as_ref().map(|guard| {
+                MemoryConsumer::new("__graphlake_cypher_in set")
+                    .register(&guard.runtime.memory_pool)
+            });
+            let mut seen: ahash::AHashSet<&str> = ahash::AHashSet::new();
+            let mut has_null = false;
+            let mut pending = 0usize;
+            for i in 0..items.len() {
+                if items.is_null(i) {
+                    has_null = true;
+                } else {
+                    let s = str_at(items.as_ref(), i);
+                    if seen.insert(s) {
+                        pending += s.len().saturating_add(32);
+                        if pending >= 4096
+                            && let Some(res) = &reservation
+                        {
+                            res.try_grow(pending)?;
+                            pending = 0;
+                        }
+                    }
+                }
+            }
+            if pending > 0
+                && let Some(res) = &reservation
+            {
+                res.try_grow(pending)?;
+            }
+            let has_lhs_null = input.null_count() > 0;
+            for row in 0..number_rows {
+                if has_lhs_null && input.is_null(row) {
+                    output.append_null();
+                } else if seen.contains(str_at(input.as_ref(), row)) {
+                    output.append_value(true);
+                } else if has_null {
+                    output.append_null();
+                } else {
+                    output.append_value(false);
+                }
+            }
+            return Ok(ColumnarValue::Array(Arc::new(output.finish())));
+        }
         let item_type = match items.data_type() {
             DataType::Dictionary(_, value) => value.as_ref(),
             other => other,
@@ -840,8 +981,9 @@ impl Predicate {
                 MemoryConsumer::new("__graphlake_cypher_in set")
                     .register(&guard.runtime.memory_pool)
             });
-            let mut seen = HashSet::new();
+            let mut seen = ahash::AHashSet::new();
             let mut has_null = false;
+            let mut pending = 0usize;
             for index in 0..items.len() {
                 if index.is_multiple_of(256)
                     && let Some(guard) = &self.guard
@@ -859,11 +1001,20 @@ impl Predicate {
                 let mut key = Vec::new();
                 encode_equivalence(item, &mut key)?;
                 if !seen.contains(&key) {
-                    if let Some(reservation) = &reservation {
-                        reservation.try_grow(key.capacity().saturating_add(32))?;
+                    pending = pending.saturating_add(key.capacity().saturating_add(32));
+                    if pending >= 4096
+                        && let Some(reservation) = &reservation
+                    {
+                        reservation.try_grow(pending)?;
+                        pending = 0;
                     }
                     seen.insert(key);
                 }
+            }
+            if pending > 0
+                && let Some(reservation) = &reservation
+            {
+                reservation.try_grow(pending)?;
             }
             let mut key = Vec::new();
             for row in 0..number_rows {
@@ -903,6 +1054,412 @@ impl Predicate {
         }
         Ok(ColumnarValue::Array(Arc::new(output.finish())))
     }
+}
+
+#[inline]
+fn str_at(array: &dyn Array, row: usize) -> &str {
+    match array.data_type() {
+        DataType::Utf8 => array.as_string::<i32>().value(row),
+        DataType::LargeUtf8 => array.as_string::<i64>().value(row),
+        DataType::Utf8View => array.as_string_view().value(row),
+        _ => unreachable!("plain text type"),
+    }
+}
+
+fn simple_comparable_type(ty: &DataType) -> bool {
+    matches!(
+        ty,
+        DataType::Boolean
+            | DataType::Date32
+            | DataType::Date64
+            | DataType::Timestamp(..)
+            | DataType::Time32(..)
+            | DataType::Time64(..)
+            | DataType::Binary
+            | DataType::LargeBinary
+            | DataType::BinaryView
+            | DataType::FixedSizeBinary(_)
+            | DataType::Decimal128(..)
+            | DataType::Decimal256(..)
+    )
+}
+
+fn finite_float_literal(expr: &Expr, target_ty: &DataType) -> Option<f64> {
+    let Expr::Literal(val, _) = expr else {
+        return None;
+    };
+    let f = match val {
+        ScalarValue::Float64(Some(v)) if *target_ty == DataType::Float64 => *v,
+        ScalarValue::Float32(Some(v)) if *target_ty == DataType::Float32 => f64::from(*v),
+        ScalarValue::Float32(Some(v)) if *target_ty == DataType::Float64 => f64::from(*v),
+        ScalarValue::Int64(Some(v))
+            if *target_ty == DataType::Float64 && v.unsigned_abs() <= (1u64 << 53) =>
+        {
+            *v as f64
+        }
+        ScalarValue::Int32(Some(v)) if *target_ty == DataType::Float64 => f64::from(*v),
+        ScalarValue::UInt64(Some(v)) if *target_ty == DataType::Float64 && *v <= (1u64 << 53) => {
+            *v as f64
+        }
+        ScalarValue::UInt32(Some(v)) if *target_ty == DataType::Float64 => f64::from(*v),
+        _ => return None,
+    };
+    f.is_finite().then_some(f)
+}
+
+fn float_lit(ty: &DataType, v: f64) -> Expr {
+    match ty {
+        DataType::Float32 => Expr::Literal(ScalarValue::Float32(Some(v as f32)), None),
+        _ => Expr::Literal(ScalarValue::Float64(Some(v)), None),
+    }
+}
+
+fn flip_op(op: Operator) -> Option<Operator> {
+    Some(match op {
+        Operator::Eq => Operator::Eq,
+        Operator::NotEq => Operator::NotEq,
+        Operator::Lt => Operator::Gt,
+        Operator::LtEq => Operator::GtEq,
+        Operator::Gt => Operator::Lt,
+        Operator::GtEq => Operator::LtEq,
+        _ => return None,
+    })
+}
+
+fn simplify_float_comparison(
+    left: &Expr,
+    left_ty: &DataType,
+    op: Operator,
+    right: &Expr,
+    right_ty: &DataType,
+) -> Option<Expr> {
+    let (col, ty, op, c) = if matches!(left_ty, DataType::Float64 | DataType::Float32)
+        && let Some(c) = finite_float_literal(right, left_ty)
+    {
+        (left.clone(), left_ty, op, c)
+    } else if matches!(right_ty, DataType::Float64 | DataType::Float32)
+        && let Some(c) = finite_float_literal(left, right_ty)
+    {
+        (right.clone(), right_ty, flip_op(op)?, c)
+    } else {
+        return None;
+    };
+    let bin = |lhs: Expr, o: Operator, rhs: Expr| {
+        Expr::BinaryExpr(BinaryExpr::new(Box::new(lhs), o, Box::new(rhs)))
+    };
+    let pos_inf = float_lit(ty, f64::INFINITY);
+    let neg_inf = float_lit(ty, f64::NEG_INFINITY);
+    let pos_zero = float_lit(ty, 0.0);
+    let neg_zero = float_lit(ty, -0.0);
+    let lit = float_lit(ty, c);
+    // Arrow total_cmp orders: -NaN < -Inf < neg < -0.0 < +0.0 < pos < +Inf < +NaN.
+    // Combining bounds with ±Inf (and ±0.0 for zero) is 100% identical to IEEE/Cypher
+    // semantics while enabling Parquet min/max row-group pruning and Arrow SIMD.
+    Some(match op {
+        Operator::Eq if c == 0.0 => bin(
+            bin(col.clone(), Operator::GtEq, neg_zero),
+            Operator::And,
+            bin(col, Operator::LtEq, pos_zero),
+        ),
+        Operator::Eq => bin(col, Operator::Eq, lit),
+        Operator::NotEq if c == 0.0 => bin(
+            bin(col.clone(), Operator::Lt, neg_zero),
+            Operator::Or,
+            bin(col, Operator::Gt, pos_zero),
+        ),
+        Operator::NotEq => bin(col, Operator::NotEq, lit),
+        Operator::Gt => bin(
+            bin(
+                col.clone(),
+                Operator::Gt,
+                if c == 0.0 { pos_zero } else { lit },
+            ),
+            Operator::And,
+            bin(col, Operator::LtEq, pos_inf),
+        ),
+        Operator::GtEq => bin(
+            bin(
+                col.clone(),
+                Operator::GtEq,
+                if c == 0.0 { neg_zero } else { lit },
+            ),
+            Operator::And,
+            bin(col, Operator::LtEq, pos_inf),
+        ),
+        Operator::Lt => bin(
+            bin(col.clone(), Operator::GtEq, neg_inf),
+            Operator::And,
+            bin(col, Operator::Lt, if c == 0.0 { neg_zero } else { lit }),
+        ),
+        Operator::LtEq => bin(
+            bin(col.clone(), Operator::GtEq, neg_inf),
+            Operator::And,
+            bin(col, Operator::LtEq, if c == 0.0 { pos_zero } else { lit }),
+        ),
+        _ => return None,
+    })
+}
+
+fn simplify_cypher_in(left: &Expr, right: &Expr, info: &SimplifyContext) -> Result<Option<Expr>> {
+    let left_ty = info.get_data_type(left)?;
+    let supported =
+        left_ty.is_integer() || plain_text_type(&left_ty) || simple_comparable_type(&left_ty);
+    if !supported {
+        return Ok(None);
+    }
+    let raw_items: Vec<Expr> = match right {
+        Expr::ScalarFunction(func)
+            if matches!(func.name(), "__graphlake_cypher_list" | "make_array") =>
+        {
+            if func.args.is_empty() || !func.args.iter().all(|e| matches!(e, Expr::Literal(..))) {
+                return Ok(None);
+            }
+            func.args.clone()
+        }
+        Expr::Literal(val, _) => {
+            let Some(arr) = list_items(val) else {
+                return Ok(None);
+            };
+            if arr.is_empty() {
+                return Ok(None);
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for i in 0..arr.len() {
+                out.push(Expr::Literal(ScalarValue::try_from_array(&arr, i)?, None));
+            }
+            out
+        }
+        _ => return Ok(None),
+    };
+    let mut coerced = Vec::with_capacity(raw_items.len());
+    for item in raw_items {
+        let Expr::Literal(val, meta) = item else {
+            return Ok(None);
+        };
+        if val.is_null() {
+            coerced.push(Expr::Literal(ScalarValue::try_from(&left_ty)?, meta));
+            continue;
+        }
+        let item_ty = val.data_type();
+        if item_ty == left_ty {
+            coerced.push(Expr::Literal(val, meta));
+        } else if plain_text_type(&left_ty) && plain_text_type(&item_ty) {
+            coerced.push(Expr::Literal(val.cast_to(&left_ty)?, meta));
+        } else if left_ty.is_integer() && item_ty.is_integer() {
+            if let Some(expr) = integer_literal_as(&Expr::Literal(val, meta), &left_ty)? {
+                coerced.push(expr);
+            } else {
+                return Ok(None);
+            }
+        } else {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Expr::InList(InList {
+        expr: Box::new(left.clone()),
+        list: coerced,
+        negated: false,
+    })))
+}
+
+fn fast_bool_in_list(needle: Option<bool>, list: &ListArray, values: &BooleanArray) -> ArrayRef {
+    let n = list.len();
+    let offsets = list.value_offsets();
+    let list_has_nulls = list.null_count() > 0;
+    let vals_has_nulls = values.null_count() > 0;
+    let mut out = BooleanBuilder::with_capacity(n);
+    for row in 0..n {
+        if list_has_nulls && list.is_null(row) {
+            out.append_null();
+            continue;
+        }
+        let start = offsets[row] as usize;
+        let end = offsets[row + 1] as usize;
+        if start == end {
+            out.append_value(false);
+            continue;
+        }
+        let Some(target) = needle else {
+            out.append_null();
+            continue;
+        };
+        let mut found = Some(false);
+        for idx in start..end {
+            if vals_has_nulls && values.is_null(idx) {
+                found = None;
+            } else if values.value(idx) == target {
+                found = Some(true);
+                break;
+            }
+        }
+        out.append_option(found);
+    }
+    Arc::new(out.finish())
+}
+
+#[inline(always)]
+fn cmp_f64_i64(f: f64, i: i64) -> Option<Ordering> {
+    if f.is_nan() {
+        return None;
+    }
+    if !f.is_finite() {
+        return Some(if f.is_sign_positive() {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        });
+    }
+    // 2^63 = 9223372036854775808.0 is exactly representable in f64.
+    const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+    if f >= TWO_POW_63 {
+        return Some(Ordering::Greater);
+    }
+    if f < -TWO_POW_63 {
+        return Some(Ordering::Less);
+    }
+    let trunc = f.trunc();
+    let fi = trunc as i64;
+    match fi.cmp(&i) {
+        Ordering::Equal => {
+            if f > trunc {
+                Some(Ordering::Greater)
+            } else if f < trunc {
+                Some(Ordering::Less)
+            } else {
+                Some(Ordering::Equal)
+            }
+        }
+        ord => Some(ord),
+    }
+}
+
+fn fast_columnar_compare(left: &ArrayRef, right: &ArrayRef, op: &str) -> Result<Option<ArrayRef>> {
+    let n = left.len();
+    // Fast Float64 vs Float64
+    if let (Some(l), Some(r)) = (
+        left.as_any().downcast_ref::<Float64Array>(),
+        right.as_any().downcast_ref::<Float64Array>(),
+    ) {
+        let mut out = BooleanBuilder::with_capacity(n);
+        let l_null = l.null_count() > 0;
+        let r_null = r.null_count() > 0;
+        let lv = l.values();
+        let rv = r.values();
+        for i in 0..n {
+            if (l_null && l.is_null(i)) || (r_null && r.is_null(i)) {
+                out.append_null();
+                continue;
+            }
+            let a = lv[i];
+            let b = rv[i];
+            let res = match op {
+                "=" => a == b,
+                "<>" => a != b,
+                "<" => a < b,
+                "<=" => a <= b,
+                ">" => a > b,
+                ">=" => a >= b,
+                other => return exec_err!("unsupported comparison operator {other}"),
+            };
+            out.append_value(res);
+        }
+        return Ok(Some(Arc::new(out.finish())));
+    }
+    // Fast Float64 vs Int64 (and reverse)
+    if let (Some(l), Some(r)) = (
+        left.as_any().downcast_ref::<Float64Array>(),
+        right.as_any().downcast_ref::<Int64Array>(),
+    ) {
+        let mut out = BooleanBuilder::with_capacity(n);
+        let l_null = l.null_count() > 0;
+        let r_null = r.null_count() > 0;
+        let lv = l.values();
+        let rv = r.values();
+        for i in 0..n {
+            if (l_null && l.is_null(i)) || (r_null && r.is_null(i)) {
+                out.append_null();
+                continue;
+            }
+            let res = match (op, cmp_f64_i64(lv[i], rv[i])) {
+                ("=", ord) => ord == Some(Ordering::Equal),
+                ("<>", ord) => ord != Some(Ordering::Equal),
+                ("<", Some(ord)) => ord.is_lt(),
+                ("<=", Some(ord)) => !ord.is_gt(),
+                (">", Some(ord)) => ord.is_gt(),
+                (">=", Some(ord)) => !ord.is_lt(),
+                ("<" | "<=" | ">" | ">=", None) => false,
+                (other, _) => return exec_err!("unsupported comparison operator {other}"),
+            };
+            out.append_value(res);
+        }
+        return Ok(Some(Arc::new(out.finish())));
+    }
+    if left.as_any().is::<Int64Array>() && right.as_any().is::<Float64Array>() {
+        let flipped = match op {
+            "=" => "=",
+            "<>" => "<>",
+            "<" => ">",
+            "<=" => ">=",
+            ">" => "<",
+            ">=" => "<=",
+            other => return exec_err!("unsupported comparison operator {other}"),
+        };
+        return fast_columnar_compare(right, left, flipped);
+    }
+    // Fast Entity vs Entity (`=` and `<>`) without cloning properties!
+    if matches!(op, "=" | "<>")
+        && let (Some(ls), Some(rs)) = (
+            left.as_any().downcast_ref::<StructArray>(),
+            right.as_any().downcast_ref::<StructArray>(),
+        )
+        && entity::is_entity(ls.fields())
+        && entity::is_entity(rs.fields())
+        && plain_text_type(ls.column(0).data_type())
+        && plain_text_type(rs.column(0).data_type())
+        && plain_text_type(ls.column(1).data_type())
+        && plain_text_type(rs.column(1).data_type())
+        && let (Some(lk), Some(rk)) = (
+            ls.column(2).as_any().downcast_ref::<ListArray>(),
+            rs.column(2).as_any().downcast_ref::<ListArray>(),
+        )
+        && plain_text_type(lk.values().data_type())
+        && plain_text_type(rk.values().data_type())
+    {
+        let invert = op == "<>";
+        let l_null = ls.null_count() > 0;
+        let r_null = rs.null_count() > 0;
+        let l_kind = ls.column(0).as_ref();
+        let r_kind = rs.column(0).as_ref();
+        let l_label = ls.column(1).as_ref();
+        let r_label = rs.column(1).as_ref();
+        let l_off = lk.value_offsets();
+        let r_off = rk.value_offsets();
+        let l_vals = lk.values().as_ref();
+        let r_vals = rk.values().as_ref();
+        let mut out = BooleanBuilder::with_capacity(n);
+        for i in 0..n {
+            if (l_null && ls.is_null(i)) || (r_null && rs.is_null(i)) {
+                out.append_null();
+                continue;
+            }
+            let same = if str_at(l_kind, i) != str_at(r_kind, i)
+                || str_at(l_label, i) != str_at(r_label, i)
+            {
+                false
+            } else {
+                let (ls0, le0) = (l_off[i] as usize, l_off[i + 1] as usize);
+                let (rs0, re0) = (r_off[i] as usize, r_off[i + 1] as usize);
+                if le0 - ls0 != re0 - rs0 {
+                    false
+                } else {
+                    (0..le0 - ls0).all(|j| str_at(l_vals, ls0 + j) == str_at(r_vals, rs0 + j))
+                }
+            };
+            out.append_value(if invert { !same } else { same });
+        }
+        return Ok(Some(Arc::new(out.finish())));
+    }
+    Ok(None)
 }
 
 fn unpack(value: ScalarValue) -> Result<ScalarValue> {
@@ -1207,26 +1764,192 @@ impl ScalarUDFImpl for ValueKey {
             let converter = RowConverter::new(vec![SortField::new(input.data_type().clone())])?;
             let rows = converter.convert_columns(&[input])?;
             if let Some(reservation) = &reservation {
-                reservation.try_grow(rows.size())?;
+                reservation.try_grow(rows.size().saturating_mul(2))?;
             }
-            let mut keys = BinaryBuilder::new();
+            let mut keys = BinaryBuilder::with_capacity(rows.num_rows(), rows.size());
             for (index, row) in rows.iter().enumerate() {
-                if index.is_multiple_of(256)
+                if index.is_multiple_of(1024)
                     && let Some(guard) = &self.guard
                 {
                     guard.check()?;
                 }
-                let bytes = row.as_ref();
-                if let Some(reservation) = &reservation {
-                    reservation.try_grow(bytes.len().saturating_add(4))?;
-                }
-                keys.append_value(bytes);
+                keys.append_value(row.as_ref());
             }
             return Ok(ColumnarValue::Array(Arc::new(keys.finish())));
         }
+        let order_mode = matches!(self.mode, KeyMode::Order | KeyMode::GremlinOrder);
+        let gremlin = self.mode == KeyMode::GremlinOrder;
+        let ty = input.data_type();
+        // Fast vectorized Float64 / Float32 path (no BigDecimal or ScalarValue).
+        if *ty == DataType::Float64 {
+            let arr = input.as_primitive::<Float64Type>();
+            let n = arr.len();
+            if let Some(reservation) = &reservation {
+                reservation.try_grow(n.saturating_mul(12))?;
+            }
+            let mut keys = BinaryBuilder::with_capacity(n, n.saturating_mul(8));
+            let has_nulls = arr.null_count() > 0;
+            let vals = arr.values();
+            if order_mode {
+                for i in 0..n {
+                    if has_nulls && arr.is_null(i) {
+                        keys.append_null();
+                    } else {
+                        keys.append_value(f64_order_bytes(vals[i]));
+                    }
+                }
+            } else {
+                for i in 0..n {
+                    if has_nulls && arr.is_null(i) {
+                        keys.append_value([0u8]);
+                    } else {
+                        keys.append_value(f64_equiv_bytes(vals[i]));
+                    }
+                }
+            }
+            return Ok(ColumnarValue::Array(Arc::new(keys.finish())));
+        }
+        if *ty == DataType::Float32 {
+            let arr = input.as_primitive::<Float32Type>();
+            let n = arr.len();
+            if let Some(reservation) = &reservation {
+                reservation.try_grow(n.saturating_mul(8))?;
+            }
+            let mut keys = BinaryBuilder::with_capacity(n, n.saturating_mul(4));
+            let has_nulls = arr.null_count() > 0;
+            let vals = arr.values();
+            if order_mode {
+                for i in 0..n {
+                    if has_nulls && arr.is_null(i) {
+                        keys.append_null();
+                    } else {
+                        keys.append_value(f32_order_bytes(vals[i]));
+                    }
+                }
+            } else {
+                for i in 0..n {
+                    if has_nulls && arr.is_null(i) {
+                        keys.append_value([0u8]);
+                    } else {
+                        keys.append_value(f32_equiv_bytes(vals[i]));
+                    }
+                }
+            }
+            return Ok(ColumnarValue::Array(Arc::new(keys.finish())));
+        }
+        // Fast columnar Entity StructArray path — never touches or clones column 3 (`properties`)!
+        if let Some(record) = input.as_any().downcast_ref::<StructArray>()
+            && entity::is_entity(record.fields())
+            && plain_text_type(record.column(0).data_type())
+            && plain_text_type(record.column(1).data_type())
+            && let Some(id_list) = record.column(2).as_any().downcast_ref::<ListArray>()
+            && plain_text_type(id_list.values().data_type())
+        {
+            let n = record.len();
+            let has_nulls = record.null_count() > 0;
+            let kind_col = record.column(0).as_ref();
+            let label_col = record.column(1).as_ref();
+            let offsets = id_list.value_offsets();
+            let id_vals = id_list.values().as_ref();
+            let id_vals_null = id_vals.null_count() > 0;
+            let mut keys = BinaryBuilder::with_capacity(n, n.saturating_mul(24));
+            let mut key = Vec::with_capacity(64);
+            let mut pending = 0usize;
+            for i in 0..n {
+                if i.is_multiple_of(1024)
+                    && let Some(guard) = &self.guard
+                {
+                    guard.check()?;
+                }
+                if has_nulls && record.is_null(i) {
+                    if order_mode {
+                        keys.append_null();
+                    } else {
+                        keys.append_value([0u8]);
+                    }
+                    continue;
+                }
+                key.clear();
+                let kind = str_at(kind_col, i);
+                let label = str_at(label_col, i);
+                let start = offsets[i] as usize;
+                let end = offsets[i + 1] as usize;
+                if order_mode {
+                    key.push(if kind == "node" { 2 } else { 3 });
+                    key.push(if gremlin { 5 } else { 6 });
+                    encode_order_bytes(label.as_bytes(), &mut key);
+                    key.push(if gremlin { 9 } else { 4 });
+                    for idx in start..end {
+                        if id_vals_null && id_vals.is_null(idx) {
+                            key.push(if gremlin { 1 } else { 255 });
+                        } else {
+                            key.push(if gremlin { 5 } else { 6 });
+                            encode_order_bytes(str_at(id_vals, idx).as_bytes(), &mut key);
+                        }
+                    }
+                    key.push(0);
+                } else {
+                    key.push(8);
+                    key.push(2);
+                    encode_bytes(kind.as_bytes(), &mut key);
+                    key.push(2);
+                    encode_bytes(label.as_bytes(), &mut key);
+                    key.push(3);
+                    key.extend_from_slice(&(end - start).to_le_bytes());
+                    for idx in start..end {
+                        if id_vals_null && id_vals.is_null(idx) {
+                            key.push(0);
+                        } else {
+                            key.push(2);
+                            encode_bytes(str_at(id_vals, idx).as_bytes(), &mut key);
+                        }
+                    }
+                }
+                pending = pending.saturating_add(key.len().saturating_add(4));
+                if pending >= 16384
+                    && let Some(res) = &reservation
+                {
+                    res.try_grow(pending)?;
+                    pending = 0;
+                }
+                keys.append_value(&key);
+            }
+            if pending > 0
+                && let Some(res) = &reservation
+            {
+                res.try_grow(pending)?;
+            }
+            return Ok(ColumnarValue::Array(Arc::new(keys.finish())));
+        }
+        // Fast Dictionary path: encode unique values once, then take by keys.
+        if let DataType::Dictionary(_, _) = ty
+            && input.null_count() == 0
+        {
+            let dict = input.as_any_dictionary();
+            let values = dict.values();
+            if values.len() < input.len() {
+                let encoded_vals = self
+                    .invoke_with_args(ScalarFunctionArgs {
+                        args: vec![ColumnarValue::Array(Arc::clone(values))],
+                        arg_fields: vec![Arc::new(Field::new(
+                            "v",
+                            values.data_type().clone(),
+                            true,
+                        ))],
+                        number_rows: values.len(),
+                        return_field: Arc::new(Field::new("k", DataType::Binary, true)),
+                        config_options: Arc::clone(&args.config_options),
+                    })?
+                    .into_array(values.len())?;
+                return Ok(ColumnarValue::Array(take(
+                    encoded_vals.as_ref(),
+                    dict.keys(),
+                    None,
+                )?));
+            }
+        }
         // Vectorized batch path for fallback scalar types (Date, Timestamp, Binary, etc.)
         // to avoid per-row RowConverter::new + ty.to_string() + to_array() allocations.
-        let ty = input.data_type();
         let is_fallback_scalar = !ty.is_null()
             && !ty.is_numeric()
             && !text_type(ty)
@@ -1242,8 +1965,6 @@ impl ScalarUDFImpl for ValueKey {
             }
             let mut keys = BinaryBuilder::with_capacity(input.len(), input.len() * 16);
             let mut key = Vec::new();
-            let order_mode = matches!(self.mode, KeyMode::Order | KeyMode::GremlinOrder);
-            let gremlin = self.mode == KeyMode::GremlinOrder;
             let order_tag = if gremlin {
                 match ty {
                     DataType::Date32 | DataType::Date64 | DataType::Timestamp(..) => 4,
@@ -1252,8 +1973,9 @@ impl ScalarUDFImpl for ValueKey {
             } else {
                 9
             };
+            let mut pending = 0usize;
             for index in 0..input.len() {
-                if index.is_multiple_of(256)
+                if index.is_multiple_of(1024)
                     && let Some(guard) = &self.guard
                 {
                     guard.check()?;
@@ -1276,15 +1998,25 @@ impl ScalarUDFImpl for ValueKey {
                     encode_bytes(ty_name.as_bytes(), &mut key);
                     encode_bytes(rows.row(index).as_ref(), &mut key);
                 }
-                if let Some(reservation) = &reservation {
-                    reservation.try_grow(key.len().saturating_add(4))?;
+                pending = pending.saturating_add(key.len().saturating_add(4));
+                if pending >= 16384
+                    && let Some(res) = &reservation
+                {
+                    res.try_grow(pending)?;
+                    pending = 0;
                 }
                 keys.append_value(&key);
+            }
+            if pending > 0
+                && let Some(res) = &reservation
+            {
+                res.try_grow(pending)?;
             }
             return Ok(ColumnarValue::Array(Arc::new(keys.finish())));
         }
         let mut keys = BinaryBuilder::new();
         let mut key = Vec::new();
+        let mut pending = 0usize;
         for index in 0..input.len() {
             if index.is_multiple_of(256)
                 && let Some(guard) = &self.guard
@@ -1293,23 +2025,92 @@ impl ScalarUDFImpl for ValueKey {
             }
             key.clear();
             let value = ScalarValue::try_from_array(&input, index)?;
-            if matches!(self.mode, KeyMode::Order | KeyMode::GremlinOrder) {
+            if order_mode {
                 let value = unpack(value)?;
                 if value.is_null() {
                     keys.append_null();
                     continue;
                 }
-                encode_order(value, &mut key, self.mode == KeyMode::GremlinOrder)?;
+                encode_order(value, &mut key, gremlin)?;
             } else {
                 encode_equivalence(value, &mut key)?;
             }
-            if let Some(reservation) = &reservation {
-                reservation.try_grow(key.len().saturating_add(4))?;
+            pending = pending.saturating_add(key.len().saturating_add(4));
+            if pending >= 16384
+                && let Some(res) = &reservation
+            {
+                res.try_grow(pending)?;
+                pending = 0;
             }
             keys.append_value(&key);
         }
+        if pending > 0
+            && let Some(res) = &reservation
+        {
+            res.try_grow(pending)?;
+        }
         Ok(ColumnarValue::Array(Arc::new(keys.finish())))
     }
+}
+
+#[inline(always)]
+fn f64_equiv_bytes(v: f64) -> [u8; 8] {
+    let c = if v == 0.0 {
+        0.0_f64
+    } else if v.is_nan() {
+        f64::from_bits(0x7FF8_0000_0000_0000)
+    } else {
+        v
+    };
+    c.to_le_bytes()
+}
+
+#[inline(always)]
+fn f64_order_bytes(v: f64) -> [u8; 8] {
+    let c = if v == 0.0 {
+        0.0_f64
+    } else if v.is_nan() {
+        f64::from_bits(0x7FF8_0000_0000_0000)
+    } else {
+        v
+    };
+    let bits = c.to_bits();
+    let ord = if (bits >> 63) != 0 {
+        !bits
+    } else {
+        bits ^ (1u64 << 63)
+    };
+    ord.to_be_bytes()
+}
+
+#[inline(always)]
+fn f32_equiv_bytes(v: f32) -> [u8; 4] {
+    let c = if v == 0.0 {
+        0.0_f32
+    } else if v.is_nan() {
+        f32::from_bits(0x7FC0_0000)
+    } else {
+        v
+    };
+    c.to_le_bytes()
+}
+
+#[inline(always)]
+fn f32_order_bytes(v: f32) -> [u8; 4] {
+    let c = if v == 0.0 {
+        0.0_f32
+    } else if v.is_nan() {
+        f32::from_bits(0x7FC0_0000)
+    } else {
+        v
+    };
+    let bits = c.to_bits();
+    let ord = if (bits >> 31) != 0 {
+        !bits
+    } else {
+        bits ^ (1u32 << 31)
+    };
+    ord.to_be_bytes()
 }
 
 fn distinct_list(input: ArrayRef, guard: Option<&ScopeGuard>) -> Result<ArrayRef> {
@@ -1327,15 +2128,98 @@ fn distinct_list(input: ArrayRef, guard: Option<&ScopeGuard>) -> Result<ArrayRef
         let estimated = crate::engine::query::allocation::slice_bytes(list.values().as_ref())?;
         reservation.try_grow(estimated)?;
     }
+    // Fast typed Int64 & Float64 paths — zero ScalarValue, zero BigDecimal!
+    if let Some(vals) = list.values().as_any().downcast_ref::<Int64Array>() {
+        let mut out_vals = Vec::with_capacity(vals.len());
+        let mut out_nulls = Vec::with_capacity(vals.len());
+        let mut any_null = false;
+        let mut lengths = Vec::with_capacity(list.len());
+        let mut seen = FxHashSet::default();
+        let has_nulls = vals.null_count() > 0;
+        let raw = vals.values();
+        for window in list.value_offsets().windows(2) {
+            seen.clear();
+            let mut saw_null = false;
+            let start_len = out_vals.len();
+            for index in window[0] as usize..window[1] as usize {
+                if has_nulls && vals.is_null(index) {
+                    if !saw_null {
+                        saw_null = true;
+                        any_null = true;
+                        out_vals.push(0);
+                        out_nulls.push(false);
+                    }
+                } else if seen.insert(raw[index]) {
+                    out_vals.push(raw[index]);
+                    out_nulls.push(true);
+                }
+            }
+            lengths.push(out_vals.len() - start_len);
+        }
+        let array = Int64Array::new(
+            out_vals.into(),
+            any_null.then(|| NullBuffer::from(out_nulls)),
+        );
+        return Ok(Arc::new(ListArray::try_new(
+            field.clone(),
+            OffsetBuffer::from_lengths(lengths),
+            Arc::new(array),
+            list.nulls().cloned(),
+        )?));
+    }
+    if let Some(vals) = list.values().as_any().downcast_ref::<Float64Array>() {
+        let mut out_vals = Vec::with_capacity(vals.len());
+        let mut out_nulls = Vec::with_capacity(vals.len());
+        let mut any_null = false;
+        let mut lengths = Vec::with_capacity(list.len());
+        let mut seen = FxHashSet::default();
+        let has_nulls = vals.null_count() > 0;
+        let raw = vals.values();
+        for window in list.value_offsets().windows(2) {
+            seen.clear();
+            let mut saw_null = false;
+            let start_len = out_vals.len();
+            for index in window[0] as usize..window[1] as usize {
+                if has_nulls && vals.is_null(index) {
+                    if !saw_null {
+                        saw_null = true;
+                        any_null = true;
+                        out_vals.push(0.0);
+                        out_nulls.push(false);
+                    }
+                } else {
+                    let v = raw[index];
+                    let k = u64::from_le_bytes(f64_equiv_bytes(v));
+                    if seen.insert(k) {
+                        out_vals.push(v);
+                        out_nulls.push(true);
+                    }
+                }
+            }
+            lengths.push(out_vals.len() - start_len);
+        }
+        let array = Float64Array::new(
+            out_vals.into(),
+            any_null.then(|| NullBuffer::from(out_nulls)),
+        );
+        return Ok(Arc::new(ListArray::try_new(
+            field.clone(),
+            OffsetBuffer::from_lengths(lengths),
+            Arc::new(array),
+            list.nulls().cloned(),
+        )?));
+    }
     let data = list.values().to_data();
     let mut values = MutableArrayData::new(vec![&data], true, list.values().len());
     let mut lengths = Vec::with_capacity(list.len());
     let mut visited = 0usize;
+    let mut scratch = Vec::new();
     for window in list.value_offsets().windows(2) {
         let set_memory = reservation
             .as_ref()
             .map(|reservation| reservation.new_empty());
-        let mut seen = HashSet::new();
+        let mut seen: ahash::AHashSet<Vec<u8>> = ahash::AHashSet::new();
+        let mut pending = 0usize;
         for index in window[0] as usize..window[1] as usize {
             visited += 1;
             if visited.is_multiple_of(256)
@@ -1343,15 +2227,28 @@ fn distinct_list(input: ArrayRef, guard: Option<&ScopeGuard>) -> Result<ArrayRef
             {
                 guard.check()?;
             }
-            let mut key = Vec::new();
-            encode_equivalence(ScalarValue::try_from_array(list.values(), index)?, &mut key)?;
-            if !seen.contains(&key) {
-                if let Some(memory) = &set_memory {
-                    memory.try_grow(key.capacity().saturating_add(32))?;
+            scratch.clear();
+            encode_equivalence(
+                ScalarValue::try_from_array(list.values(), index)?,
+                &mut scratch,
+            )?;
+            if !seen.contains(&scratch) {
+                let owned = scratch.clone();
+                pending = pending.saturating_add(owned.capacity().saturating_add(32));
+                if pending >= 4096
+                    && let Some(memory) = &set_memory
+                {
+                    memory.try_grow(pending)?;
+                    pending = 0;
                 }
-                seen.insert(key);
+                seen.insert(owned);
                 values.try_extend(0, index, index + 1)?;
             }
+        }
+        if pending > 0
+            && let Some(memory) = &set_memory
+        {
+            memory.try_grow(pending)?;
         }
         lengths.push(seen.len());
     }
@@ -1378,10 +2275,7 @@ fn encode_equivalence(value: ScalarValue, key: &mut Vec<u8>) -> Result<()> {
         }
     } else if value.data_type().is_numeric() {
         key.push(1);
-        let decimal = crate::scalar::finite_decimal(&value).map(|n| n.normalized().to_string());
-        let number =
-            decimal.unwrap_or_else(|| float(&value).expect("non-finite number").to_string());
-        encode_bytes(number.as_bytes(), key);
+        encode_canonical_number(&value, key);
     } else if let ScalarValue::Utf8(Some(text))
     | ScalarValue::Utf8View(Some(text))
     | ScalarValue::LargeUtf8(Some(text)) = &value
@@ -1474,38 +2368,7 @@ fn encode_order(value: ScalarValue, key: &mut Vec<u8>, gremlin: bool) -> Result<
         key.extend_from_slice(&[if gremlin { 2 } else { 7 }, u8::from(value)]);
     } else if value.data_type().is_numeric() {
         key.push(if gremlin { 3 } else { 8 });
-        if let Some(int_val) = integer_i128(&value) {
-            encode_order_i128(int_val, key);
-        } else if let Some(decimal) = crate::scalar::finite_decimal(&value) {
-            let (coefficient, scale) = decimal.normalized().as_bigint_and_exponent();
-            let digits = coefficient.to_string();
-            if digits == "0" {
-                key.push(2);
-            } else {
-                let (negative, digits) = match digits.strip_prefix('-') {
-                    Some(digits) => (true, digits),
-                    None => (false, digits.as_str()),
-                };
-                key.push(if negative { 1 } else { 3 });
-                // Sort magnitude by scientific exponent and then significand.
-                let exponent = (digits.len() as i64 - scale) as u64 ^ (1 << 63);
-                let bytes = exponent
-                    .to_be_bytes()
-                    .into_iter()
-                    .chain(digits.bytes())
-                    .chain(std::iter::once(0));
-                key.extend(bytes.map(|byte| if negative { !byte } else { byte }));
-            }
-        } else {
-            let number = float(&value).expect("non-finite number");
-            key.push(if number.is_nan() {
-                5
-            } else if number.is_sign_positive() {
-                4
-            } else {
-                0
-            });
-        }
+        encode_canonical_number(&value, key);
     } else {
         let ty = value.data_type();
         key.push(if gremlin {
@@ -1538,7 +2401,67 @@ fn integer_i128(value: &ScalarValue) -> Option<i128> {
     }
 }
 
-fn encode_order_i128(value: i128, key: &mut Vec<u8>) {
+fn encode_canonical_number(value: &ScalarValue, key: &mut Vec<u8>) {
+    if let Some(int_val) = integer_i128(value) {
+        encode_order_decimal_i128(int_val, 0, key);
+    } else if let Some((dec_val, scale)) = decimal_i128(value) {
+        encode_order_decimal_i128(dec_val, scale, key);
+    } else if let Some(f) = float(value) {
+        if !f.is_finite() {
+            key.push(if f.is_nan() {
+                5
+            } else if f.is_sign_positive() {
+                4
+            } else {
+                0
+            });
+        } else if f == 0.0 {
+            key.push(2);
+        } else if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {
+            encode_order_decimal_i128(f as i128, 0, key);
+        } else if let Some(decimal) = crate::scalar::finite_decimal(value) {
+            encode_order_bigdecimal(&decimal, key);
+        } else {
+            key.push(5);
+        }
+    } else if let Some(decimal) = crate::scalar::finite_decimal(value) {
+        encode_order_bigdecimal(&decimal, key);
+    } else {
+        key.push(5);
+    }
+}
+
+fn decimal_i128(value: &ScalarValue) -> Option<(i128, i64)> {
+    match value {
+        ScalarValue::Decimal32(Some(v), _, s) => Some((i128::from(*v), i64::from(*s))),
+        ScalarValue::Decimal64(Some(v), _, s) => Some((i128::from(*v), i64::from(*s))),
+        ScalarValue::Decimal128(Some(v), _, s) => Some((*v, i64::from(*s))),
+        _ => None,
+    }
+}
+
+fn encode_order_bigdecimal(decimal: &bigdecimal::BigDecimal, key: &mut Vec<u8>) {
+    let (coefficient, scale) = decimal.normalized().as_bigint_and_exponent();
+    let digits = coefficient.to_string();
+    if digits == "0" {
+        key.push(2);
+    } else {
+        let (negative, digits) = match digits.strip_prefix('-') {
+            Some(digits) => (true, digits),
+            None => (false, digits.as_str()),
+        };
+        key.push(if negative { 1 } else { 3 });
+        let exponent = (digits.len() as i64 - scale) as u64 ^ (1 << 63);
+        let bytes = exponent
+            .to_be_bytes()
+            .into_iter()
+            .chain(digits.bytes())
+            .chain(std::iter::once(0));
+        key.extend(bytes.map(|byte| if negative { !byte } else { byte }));
+    }
+}
+
+fn encode_order_decimal_i128(value: i128, scale: i64, key: &mut Vec<u8>) {
     if value == 0 {
         key.push(2);
         return;
@@ -1559,7 +2482,7 @@ fn encode_order_i128(value: i128, key: &mut Vec<u8>) {
     }
     let digits = &buf[pos..end];
     key.push(if negative { 1 } else { 3 });
-    let exponent = (total_digits as u64) ^ (1 << 63);
+    let exponent = (total_digits - scale) as u64 ^ (1 << 63);
     let bytes = exponent
         .to_be_bytes()
         .into_iter()

@@ -307,12 +307,68 @@ pub(crate) fn slice_bytes(array: &dyn Array) -> Result<usize> {
             }
             bytes
         }
-        DataType::List(_) => nested(&|i| array.as_list::<i32>().value(i))?,
-        DataType::LargeList(_) => nested(&|i| array.as_list::<i64>().value(i))?,
-        DataType::FixedSizeList(_, _) => nested(&|i| array.as_fixed_size_list().value(i))?,
+        DataType::List(_) => {
+            let list = array.as_list::<i32>();
+            if array.is_empty() {
+                0
+            } else if array.null_count() == 0 {
+                let offsets = list.value_offsets();
+                let start = offsets[0] as usize;
+                let end = offsets[list.len()] as usize;
+                array.len().saturating_mul(16).saturating_add(slice_bytes(
+                    list.values().slice(start, end - start).as_ref(),
+                )?)
+            } else {
+                nested(&|i| list.value(i))?
+            }
+        }
+        DataType::LargeList(_) => {
+            let list = array.as_list::<i64>();
+            if array.is_empty() {
+                0
+            } else if array.null_count() == 0 {
+                let offsets = list.value_offsets();
+                let start = offsets[0] as usize;
+                let end = offsets[list.len()] as usize;
+                array.len().saturating_mul(16).saturating_add(slice_bytes(
+                    list.values().slice(start, end - start).as_ref(),
+                )?)
+            } else {
+                nested(&|i| list.value(i))?
+            }
+        }
+        DataType::FixedSizeList(_, size) => {
+            let list = array.as_fixed_size_list();
+            if array.is_empty() {
+                0
+            } else if array.null_count() == 0 {
+                let total_len = array.len().saturating_mul(*size as usize);
+                array
+                    .len()
+                    .saturating_mul(16)
+                    .saturating_add(slice_bytes(list.values().slice(0, total_len).as_ref())?)
+            } else {
+                nested(&|i| list.value(i))?
+            }
+        }
         DataType::ListView(_) => nested(&|i| array.as_list_view::<i32>().value(i))?,
         DataType::LargeListView(_) => nested(&|i| array.as_list_view::<i64>().value(i))?,
-        DataType::Map(_, _) => nested(&|i| Arc::new(array.as_map().value(i)))?,
+        DataType::Map(_, _) => {
+            let map = array.as_map();
+            if array.is_empty() {
+                0
+            } else if array.null_count() == 0 {
+                let offsets = map.value_offsets();
+                let start = offsets[0] as usize;
+                let end = offsets[map.len()] as usize;
+                array
+                    .len()
+                    .saturating_mul(16)
+                    .saturating_add(slice_bytes(&map.entries().slice(start, end - start))?)
+            } else {
+                nested(&|i| Arc::new(map.value(i)))?
+            }
+        }
         DataType::Struct(_) => {
             let mut bytes = array.len();
             for column in array.as_struct().columns() {
@@ -320,20 +376,40 @@ pub(crate) fn slice_bytes(array: &dyn Array) -> Result<usize> {
             }
             bytes
         }
-        DataType::Utf8View => array
-            .as_string_view()
-            .iter()
-            .flatten()
-            .fold(16usize.saturating_mul(array.len()), |n, s| {
-                n.saturating_add(s.len())
-            }),
-        DataType::BinaryView => array
-            .as_binary_view()
-            .iter()
-            .flatten()
-            .fold(16usize.saturating_mul(array.len()), |n, s| {
-                n.saturating_add(s.len())
-            }),
+        DataType::Utf8View => {
+            let view = array.as_string_view();
+            let base = 16usize.saturating_mul(array.len());
+            if view.null_count() == 0 {
+                view.views()
+                    .iter()
+                    .fold(base, |n, &v| n.saturating_add((v as u32) as usize))
+            } else {
+                view.views().iter().enumerate().fold(base, |n, (i, &v)| {
+                    if view.is_valid(i) {
+                        n.saturating_add((v as u32) as usize)
+                    } else {
+                        n
+                    }
+                })
+            }
+        }
+        DataType::BinaryView => {
+            let view = array.as_binary_view();
+            let base = 16usize.saturating_mul(array.len());
+            if view.null_count() == 0 {
+                view.views()
+                    .iter()
+                    .fold(base, |n, &v| n.saturating_add((v as u32) as usize))
+            } else {
+                view.views().iter().enumerate().fold(base, |n, (i, &v)| {
+                    if view.is_valid(i) {
+                        n.saturating_add((v as u32) as usize)
+                    } else {
+                        n
+                    }
+                })
+            }
+        }
         _ => array.to_data().get_slice_memory_size()?,
     };
     Ok(total)

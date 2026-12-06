@@ -23,12 +23,14 @@ use crate::{
     Engine, Language, QueryResult, ScalarValue,
     arrow::{
         array::{
-            Array, ArrayRef, BinaryArray, BinaryViewArray, FixedSizeBinaryArray, LargeBinaryArray,
-            LargeStringArray, RecordBatch, StringArray, StringViewArray, StructArray,
+            Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, FixedSizeBinaryArray,
+            Float16Array, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+            Int64Array, LargeBinaryArray, LargeStringArray, RecordBatch, StringArray,
+            StringViewArray, StructArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
         },
         datatypes::{Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType},
     },
-    engine::ReadTransaction,
+    engine::{ReadTransaction, query_graph::GraphColumn},
 };
 
 const ROW_BYTES: usize = 1024 * 1024;
@@ -115,6 +117,7 @@ struct Rows {
     encoded: bytes::BytesMut,
     finished: bool,
     columns: Vec<String>,
+    column_shapes: Vec<Option<GraphColumn>>,
     revision: String,
     started: Instant,
     deadline: Instant,
@@ -298,12 +301,16 @@ async fn execute_inner(
     let result = Box::pin(engine.driver_query(language, statement, options, pinned))
         .await
         .map_err(query::query_error)?;
-    let columns = result
+    let columns: Vec<String> = result
         .batches
         .schema()
         .fields()
         .iter()
         .map(|f| f.name().clone())
+        .collect();
+    let column_shapes = columns
+        .iter()
+        .map(|name| result.graph_output.columns.get(name).cloned())
         .collect();
     Ok(Rows {
         app: app.clone(),
@@ -319,6 +326,7 @@ async fn execute_inner(
         encoded: bytes::BytesMut::new(),
         finished: false,
         columns,
+        column_shapes,
         revision,
         started,
         deadline,
@@ -428,22 +436,26 @@ impl Rows {
             ]
         } else {
             let mut values = Vec::with_capacity(batch.num_columns());
-            for (name, column) in self.columns.iter().zip(batch.columns()) {
-                let shape = self.result.graph_output.columns.get(name).cloned();
-                let variant = self.result.graph_output.gremlin_variant;
-                values.push(
-                    entities::value(
-                        &self.engine.catalog,
-                        &mut self.result,
-                        column,
-                        self.offset,
-                        shape.as_ref(),
-                        variant,
-                        &mut budget,
-                        &self.prefetched_paths,
-                    )
-                    .await?,
-                );
+            let variant = self.result.graph_output.gremlin_variant;
+            for (index, column) in batch.columns().iter().enumerate() {
+                if self.column_shapes[index].is_none() {
+                    values.push(value_at(column, self.offset, 0, variant, &mut budget)?);
+                } else {
+                    let shape = self.column_shapes[index].clone();
+                    values.push(
+                        entities::value(
+                            &self.engine.catalog,
+                            &mut self.result,
+                            column,
+                            self.offset,
+                            shape.as_ref(),
+                            variant,
+                            &mut budget,
+                            &self.prefetched_paths,
+                        )
+                        .await?,
+                    );
+                }
             }
             values
         };
@@ -491,6 +503,45 @@ fn value_at(
         return Ok(BoltValue::Null);
     }
     let array = column.as_any();
+    if let Some(a) = array.downcast_ref::<Int64Array>() {
+        return Ok(BoltValue::Integer(a.value(row)));
+    }
+    if let Some(a) = array.downcast_ref::<Float64Array>() {
+        return Ok(BoltValue::Float(a.value(row)));
+    }
+    if let Some(a) = array.downcast_ref::<BooleanArray>() {
+        return Ok(BoltValue::Boolean(a.value(row)));
+    }
+    if let Some(a) = array.downcast_ref::<Int32Array>() {
+        return Ok(BoltValue::Integer(a.value(row).into()));
+    }
+    if let Some(a) = array.downcast_ref::<Int16Array>() {
+        return Ok(BoltValue::Integer(a.value(row).into()));
+    }
+    if let Some(a) = array.downcast_ref::<Int8Array>() {
+        return Ok(BoltValue::Integer(a.value(row).into()));
+    }
+    if let Some(a) = array.downcast_ref::<UInt32Array>() {
+        return Ok(BoltValue::Integer(a.value(row).into()));
+    }
+    if let Some(a) = array.downcast_ref::<UInt16Array>() {
+        return Ok(BoltValue::Integer(a.value(row).into()));
+    }
+    if let Some(a) = array.downcast_ref::<UInt8Array>() {
+        return Ok(BoltValue::Integer(a.value(row).into()));
+    }
+    if let Some(a) = array.downcast_ref::<UInt64Array>() {
+        let v = a.value(row);
+        return Ok(
+            i64::try_from(v).map_or_else(|_| BoltValue::String(v.to_string()), BoltValue::Integer)
+        );
+    }
+    if let Some(a) = array.downcast_ref::<Float32Array>() {
+        return Ok(BoltValue::Float(a.value(row).into()));
+    }
+    if let Some(a) = array.downcast_ref::<Float16Array>() {
+        return Ok(BoltValue::Float(a.value(row).to_f64()));
+    }
     macro_rules! variable_width {
         ($($type:ty),+ => $variant:ident) => {
             $(if let Some(array) = array.downcast_ref::<$type>() {

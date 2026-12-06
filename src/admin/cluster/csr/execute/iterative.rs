@@ -1,4 +1,5 @@
 use super::*;
+use ahash::AHashMap;
 use datafusion::execution::spill_file::{SpillFile, SpillWriter};
 use std::io::Write;
 
@@ -45,7 +46,39 @@ struct Value {
     number: u64,
     aux: u64,
 }
-type State = BTreeMap<Vertex, Value>;
+
+#[derive(Default)]
+struct State(Vec<(Vertex, Value)>);
+
+impl State {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn get_mut(&mut self, id: Vertex) -> Option<&mut Value> {
+        let idx = self.0.binary_search_by_key(&id, |&(v, _)| v).ok()?;
+        Some(&mut self.0[idx].1)
+    }
+
+    fn push_checked(&mut self, id: Vertex, value: Value, sorted: &mut bool) {
+        if let Some(&(prev, _)) = self.0.last()
+            && id <= prev
+        {
+            *sorted = false;
+        }
+        self.0.push((id, value));
+    }
+
+    fn finalize(&mut self, sorted: bool) -> Result<()> {
+        if !sorted {
+            self.0.sort_unstable_by_key(|&(v, _)| v);
+            for pair in self.0.windows(2) {
+                ensure!(pair[0].0 != pair[1].0, "duplicate CSR vertex state");
+            }
+        }
+        Ok(())
+    }
+}
 
 fn object(graph: &Graph<'_>, id: Uuid, attempt: Uuid, output: Uuid, name: &str) -> Key {
     graph.objects.stage(id, attempt, output, name)
@@ -154,15 +187,14 @@ impl Spool {
 
 async fn load(graph: &Graph<'_>, key: &Key, budget: &MemoryReservation) -> Result<State> {
     let mut state = State::new();
+    let mut sorted = true;
     visit_records(graph, key, |id, value| {
-        budget.try_grow(64)?;
-        ensure!(
-            state.insert(id, value).is_none(),
-            "duplicate CSR vertex state"
-        );
+        budget.try_grow(std::mem::size_of::<(Vertex, Value)>())?;
+        state.push_checked(id, value, &mut sorted);
         Ok(())
     })
     .await?;
+    state.finalize(sorted)?;
     Ok(state)
 }
 
@@ -183,9 +215,10 @@ pub(super) async fn partition_step(
     match step {
         Step::Initialize { algorithm } => {
             let mut state = State::new();
+            let mut sorted = true;
             graph
                 .vertices(shard, None, |id, bytes| {
-                    budget.try_grow(64)?;
+                    budget.try_grow(std::mem::size_of::<(Vertex, Value)>())?;
                     let value = match algorithm {
                         Algorithm::Rank => Value {
                             number: (1.0 / graph.manifest.vertices as f64).to_bits(),
@@ -203,17 +236,30 @@ pub(super) async fn partition_step(
                             }
                         }
                     };
-                    state.insert(id, value);
+                    state.push_checked(id, value, &mut sorted);
                     Ok(())
                 })
                 .await?;
+            state.finalize(sorted)?;
             if matches!(algorithm, Algorithm::Rank) {
+                let mut cursor = 0usize;
                 graph
                     .arcs(shard, None, |arc| {
-                        state
-                            .get_mut(&arc.from)
-                            .context("missing CSR source vertex")?
-                            .aux += 1;
+                        let slot = if cursor < state.0.len() && state.0[cursor].0 == arc.from {
+                            &mut state.0[cursor].1
+                        } else if cursor + 1 < state.0.len() && state.0[cursor + 1].0 == arc.from {
+                            cursor += 1;
+                            &mut state.0[cursor].1
+                        } else {
+                            let idx = state
+                                .0
+                                .binary_search_by_key(&arc.from, |&(v, _)| v)
+                                .ok()
+                                .context("missing CSR source vertex")?;
+                            cursor = idx;
+                            &mut state.0[idx].1
+                        };
+                        slot.aux += 1;
                         Ok(())
                     })
                     .await?;
@@ -224,18 +270,34 @@ pub(super) async fn partition_step(
             let state = load(graph, &key(*state, "state"), &budget).await?;
             if matches!(algorithm, Algorithm::Rank) {
                 report.dangling = state
-                    .values()
-                    .filter(|value| value.aux == 0)
-                    .map(|value| f64::from_bits(value.number))
+                    .0
+                    .iter()
+                    .filter(|(_, value)| value.aux == 0)
+                    .map(|(_, value)| f64::from_bits(value.number))
                     .sum();
             }
             let count = graph.manifest.partitions.len();
-            let mut messages = State::new();
+            let flush_limit = (graph.scope.options.memory_bytes / 512).clamp(4096, 65536);
+            let mut messages = AHashMap::<Vertex, Value>::new();
             let mut files = (0..count).map(|_| None::<Spool>).collect::<Vec<_>>();
             let memory = graph.budget.new_empty();
+            let mut cursor = 0usize;
             graph
                 .arcs(shard, None, |arc| {
-                    let from = state.get(&arc.from).context("missing CSR source state")?;
+                    let from = if cursor < state.0.len() && state.0[cursor].0 == arc.from {
+                        &state.0[cursor].1
+                    } else if cursor + 1 < state.0.len() && state.0[cursor + 1].0 == arc.from {
+                        cursor += 1;
+                        &state.0[cursor].1
+                    } else {
+                        let idx = state
+                            .0
+                            .binary_search_by_key(&arc.from, |&(v, _)| v)
+                            .ok()
+                            .context("missing CSR source state")?;
+                        cursor = idx;
+                        &state.0[idx].1
+                    };
                     let value = match algorithm {
                         Algorithm::Rank => Value {
                             number: (f64::from_bits(from.number) / from.aux as f64).to_bits(),
@@ -244,15 +306,15 @@ pub(super) async fn partition_step(
                         Algorithm::Components => *from,
                     };
                     match messages.entry(arc.to) {
-                        std::collections::btree_map::Entry::Vacant(entry) => {
-                            memory.try_grow(64)?;
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            memory.try_grow(40)?;
                             entry.insert(value);
                         }
-                        std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        std::collections::hash_map::Entry::Occupied(mut entry) => {
                             merge(entry.get_mut(), value, *algorithm)
                         }
                     }
-                    if messages.len() >= 4096 {
+                    if messages.len() >= flush_limit {
                         flush(graph, &mut files, std::mem::take(&mut messages))?;
                         memory.free();
                     }
@@ -260,12 +322,27 @@ pub(super) async fn partition_step(
                 })
                 .await?;
             flush(graph, &mut files, messages)?;
-            for (shard, spool) in files.into_iter().enumerate() {
-                if let Some(spool) = spool {
-                    report.bytes += spool
-                        .upload(graph, &key(output, &format!("to-{shard}")))
-                        .await?;
-                    report.files.push(shard);
+            memory.free();
+            let mut uploads = files
+                .into_iter()
+                .enumerate()
+                .filter_map(|(target, spool)| {
+                    spool.map(|s| (target, s, key(output, &format!("to-{target}"))))
+                })
+                .collect::<Vec<_>>();
+            while !uploads.is_empty() {
+                let end = uploads.len().min(8);
+                let chunk: Vec<_> = uploads.drain(..end).collect();
+                let results = futures::future::try_join_all(chunk.into_iter().map(
+                    |(target, spool, dest)| async move {
+                        let bytes = spool.upload(graph, &dest).await?;
+                        Ok::<_, anyhow::Error>((target, bytes))
+                    },
+                ))
+                .await?;
+                for (target, bytes) in results {
+                    report.bytes += bytes;
+                    report.files.push(target);
                 }
             }
         }
@@ -277,20 +354,28 @@ pub(super) async fn partition_step(
             damping,
         } => {
             let old = load(graph, &key(*state, "state"), &budget).await?;
-            let mut next = State::new();
-            budget.try_grow(old.len().saturating_mul(64))?;
-            for (&id, &value) in &old {
-                next.insert(
-                    id,
-                    match algorithm {
-                        Algorithm::Rank => Value {
-                            number: base.to_bits(),
-                            aux: value.aux,
-                        },
-                        Algorithm::Components => value,
-                    },
-                );
-            }
+            budget.try_grow(
+                old.0
+                    .len()
+                    .saturating_mul(std::mem::size_of::<(Vertex, Value)>()),
+            )?;
+            let mut next = State(
+                old.0
+                    .iter()
+                    .map(|&(id, value)| {
+                        (
+                            id,
+                            match algorithm {
+                                Algorithm::Rank => Value {
+                                    number: base.to_bits(),
+                                    aux: value.aux,
+                                },
+                                Algorithm::Components => value,
+                            },
+                        )
+                    })
+                    .collect(),
+            );
             for message in messages {
                 visit_records(
                     graph,
@@ -300,7 +385,7 @@ pub(super) async fn partition_step(
                             score.number = (f64::from_bits(score.number) * damping).to_bits();
                         }
                         merge(
-                            next.get_mut(&id).context("missing CSR destination state")?,
+                            next.get_mut(id).context("missing CSR destination state")?,
                             score,
                             *algorithm,
                         );
@@ -309,7 +394,7 @@ pub(super) async fn partition_step(
                 )
                 .await?;
             }
-            for (index, ((_, previous), (_, current))) in old.iter().zip(&next).enumerate() {
+            for (index, ((_, previous), (_, current))) in old.0.iter().zip(&next.0).enumerate() {
                 if index.is_multiple_of(2048) {
                     graph.scope.check()?;
                     tokio::task::consume_budget().await;
@@ -332,11 +417,11 @@ pub(super) async fn partition_step(
                     &mut spool.writer,
                     &schema,
                 )?;
-                let mut rows = Vec::new();
+                let mut rows = Vec::with_capacity(2048);
                 let identities = graph.budget.new_empty();
-                let mut roots = BTreeMap::new();
+                let mut roots = AHashMap::<Vertex, Arc<str>>::new();
                 let root_memory = graph.budget.new_empty();
-                let mut scores = state.into_iter();
+                let mut scores = state.0.into_iter();
                 let prefix = graph.prefix.clone().join(format!("v-{shard}"));
                 for (index, block) in graph.manifest.partitions[shard].vertices.iter().enumerate() {
                     let memory = graph.budget.new_empty();
@@ -369,7 +454,7 @@ pub(super) async fn partition_step(
                                     .await?;
                                 let root: Arc<str> =
                                     Arc::from(std::str::from_utf8(vertex_record(&record)?.0)?);
-                                if roots.len() >= 256 {
+                                if roots.len() >= 65_536 {
                                     roots.clear();
                                     root_memory.free();
                                 }
@@ -385,7 +470,7 @@ pub(super) async fn partition_step(
                             identity.len() + component.as_ref().map_or(0, |s| s.len()) + 96,
                         )?;
                         rows.push((identity.to_owned(), score, component));
-                        if rows.len() == 128 {
+                        if rows.len() == 2048 {
                             graph.scope.check()?;
                             writer.write(&batch(schema.clone(), *algorithm, &rows)?)?;
                             rows.clear();
@@ -405,7 +490,11 @@ pub(super) async fn partition_step(
     Ok(report)
 }
 
-fn flush(graph: &Graph<'_>, files: &mut [Option<Spool>], messages: State) -> Result<()> {
+fn flush(
+    graph: &Graph<'_>,
+    files: &mut [Option<Spool>],
+    messages: AHashMap<Vertex, Value>,
+) -> Result<()> {
     for (id, value) in messages {
         let target = partition(id, files.len());
         if files[target].is_none() {
@@ -433,7 +522,7 @@ fn merge(value: &mut Value, candidate: Value, algorithm: Algorithm) {
 
 async fn save(graph: &Graph<'_>, key: &Key, state: State) -> Result<u64> {
     let mut spool = Spool::new(graph)?;
-    for (index, (id, value)) in state.into_iter().enumerate() {
+    for (index, (id, value)) in state.0.into_iter().enumerate() {
         if index.is_multiple_of(2048) {
             graph.scope.check()?;
             tokio::task::consume_budget().await;

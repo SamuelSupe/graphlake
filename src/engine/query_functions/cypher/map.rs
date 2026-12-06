@@ -237,8 +237,44 @@ fn merge_map(base: &ArrayRef, overrides: &ArrayRef) -> Result<ArrayRef> {
 }
 
 fn get_map_value(map: &MapArray, key: &str, guard: Option<&ScopeGuard>) -> Result<ArrayRef> {
+    use datafusion::arrow::array::{AsArray, UInt32Builder};
+    let n = map.len();
+    let map_keys = map.keys();
+    let mut indices = UInt32Builder::with_capacity(n);
+    match map_keys.data_type() {
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
+            let offsets = map.value_offsets();
+            for row in 0..n {
+                if row.is_multiple_of(256)
+                    && let Some(guard) = guard
+                {
+                    guard.check()?;
+                }
+                let mut found = None;
+                if map.is_valid(row) {
+                    let start = offsets[row] as usize;
+                    let end = offsets[row + 1] as usize;
+                    for index in start..end {
+                        let k = match map_keys.data_type() {
+                            DataType::Utf8 => map_keys.as_string::<i32>().value(index),
+                            DataType::LargeUtf8 => map_keys.as_string::<i64>().value(index),
+                            _ => map_keys.as_string_view().value(index),
+                        };
+                        if k == key {
+                            found = Some(index as u32);
+                            break;
+                        }
+                    }
+                }
+                indices.append_option(found);
+            }
+            let idx = indices.finish();
+            return Ok(datafusion::arrow::compute::take(map.values(), &idx, None)?);
+        }
+        _ => {}
+    }
     let data = map.values().to_data();
-    let mut values = MutableArrayData::new(vec![&data], true, map.len());
+    let mut values = MutableArrayData::new(vec![&data], true, n);
     for (row, offset) in map.value_offsets().windows(2).enumerate() {
         if row.is_multiple_of(256)
             && let Some(guard) = guard
@@ -248,7 +284,7 @@ fn get_map_value(map: &MapArray, key: &str, guard: Option<&ScopeGuard>) -> Resul
         let mut found = None;
         if map.is_valid(row) {
             for index in offset[0] as usize..offset[1] as usize {
-                let name = ScalarValue::try_from_array(map.keys(), index)?;
+                let name = ScalarValue::try_from_array(map_keys, index)?;
                 if property_name(&name)? == key {
                     found = Some(index);
                     break;
@@ -273,14 +309,120 @@ fn keys(
     let DataType::List(field) = ty else {
         return internal_err!("expected keys list");
     };
+    let n = input.len();
     let reservation = guard.map(|guard| {
         MemoryConsumer::new("__graphlake_cypher_keys output").register(&guard.runtime.memory_pool)
     });
+    // Fast columnar path for plain (non-variant) StructArray — zero ScalarValue boxing!
+    if let Some(record) = input.as_any().downcast_ref::<StructArray>()
+        && !super::is_variant(record.fields())
+    {
+        let names: Vec<&str> = record.fields().iter().map(|f| f.name().as_str()).collect();
+        let cols = record.columns();
+        let all_non_null = !omit_null || cols.iter().all(|c| c.null_count() == 0);
+        let mut out_keys = StringViewBuilder::with_capacity(n.saturating_mul(names.len()));
+        let mut lengths = Vec::with_capacity(n);
+        let mut total_items = 0usize;
+        let mut pending_bytes = 0usize;
+        let names_bytes: usize = names.iter().map(|s| s.len().saturating_add(16)).sum();
+
+        if all_non_null {
+            let valid_rows = n - record.null_count();
+            total_items = valid_rows
+                .checked_mul(names.len())
+                .filter(|&k| k <= i32::MAX as usize)
+                .ok_or_else(|| {
+                    datafusion::common::exec_datafusion_err!(
+                        "Cypher keys() exceeds Arrow list offset range"
+                    )
+                })?;
+            let _ = total_items;
+            if let Some(res) = &reservation {
+                res.try_grow(valid_rows.saturating_mul(names_bytes))?;
+            }
+            if record.null_count() == 0 {
+                for row in 0..n {
+                    if row.is_multiple_of(1024)
+                        && let Some(guard) = guard
+                    {
+                        guard.check()?;
+                    }
+                    for &name in &names {
+                        out_keys.append_value(name);
+                    }
+                    lengths.push(names.len());
+                }
+            } else {
+                for row in 0..n {
+                    if row.is_multiple_of(1024)
+                        && let Some(guard) = guard
+                    {
+                        guard.check()?;
+                    }
+                    if record.is_valid(row) {
+                        for &name in &names {
+                            out_keys.append_value(name);
+                        }
+                        lengths.push(names.len());
+                    } else {
+                        lengths.push(0);
+                    }
+                }
+            }
+        } else {
+            for row in 0..n {
+                if row.is_multiple_of(1024)
+                    && let Some(guard) = guard
+                {
+                    guard.check()?;
+                }
+                if !record.is_valid(row) {
+                    lengths.push(0);
+                    continue;
+                }
+                let start = out_keys.len();
+                for (name, col) in names.iter().zip(cols) {
+                    if col.is_valid(row) {
+                        total_items = total_items
+                            .checked_add(1)
+                            .filter(|&k| k <= i32::MAX as usize)
+                            .ok_or_else(|| {
+                                datafusion::common::exec_datafusion_err!(
+                                    "Cypher keys() exceeds Arrow list offset range"
+                                )
+                            })?;
+                        pending_bytes = pending_bytes.saturating_add(name.len().saturating_add(16));
+                        out_keys.append_value(name);
+                    }
+                }
+                if pending_bytes >= 16384
+                    && let Some(res) = &reservation
+                {
+                    res.try_grow(pending_bytes)?;
+                    pending_bytes = 0;
+                }
+                lengths.push(out_keys.len() - start);
+            }
+            if pending_bytes > 0
+                && let Some(res) = &reservation
+            {
+                res.try_grow(pending_bytes)?;
+            }
+        }
+        return Ok(Arc::new(ListArray::try_new(
+            field.clone(),
+            OffsetBuffer::from_lengths(lengths),
+            Arc::new(out_keys.finish()),
+            record.nulls().cloned(),
+        )?));
+    }
+
     let mut keys = StringViewBuilder::new();
-    let mut lengths = Vec::with_capacity(input.len());
-    let mut valid = Vec::with_capacity(input.len());
+    let mut lengths = Vec::with_capacity(n);
+    let mut valid = Vec::with_capacity(n);
     let mut total_items = 0usize;
-    for row in 0..input.len() {
+    let mut pending_bytes = 0usize;
+    for row in 0..n {
         if row.is_multiple_of(256)
             && let Some(guard) = guard
         {
@@ -293,18 +435,17 @@ fn keys(
             && !value.is_null()
         {
             for (field, column) in record.fields().iter().zip(record.columns()) {
-                if !omit_null || !ScalarValue::try_from_array(column, 0)?.is_null() {
+                if !omit_null || column.is_valid(0) {
                     total_items = total_items
                         .checked_add(1)
-                        .filter(|&n| n <= i32::MAX as usize)
+                        .filter(|&k| k <= i32::MAX as usize)
                         .ok_or_else(|| {
                             datafusion::common::exec_datafusion_err!(
                                 "Cypher keys() exceeds Arrow list offset range"
                             )
                         })?;
-                    if let Some(reservation) = &reservation {
-                        reservation.try_grow(field.name().len().saturating_add(16))?;
-                    }
+                    pending_bytes =
+                        pending_bytes.saturating_add(field.name().len().saturating_add(16));
                     keys.append_value(field.name());
                 }
             }
@@ -320,19 +461,28 @@ fn keys(
                 let key = property_name(&key_scalar)?;
                 total_items = total_items
                     .checked_add(1)
-                    .filter(|&n| n <= i32::MAX as usize)
+                    .filter(|&k| k <= i32::MAX as usize)
                     .ok_or_else(|| {
                         datafusion::common::exec_datafusion_err!(
                             "Cypher keys() exceeds Arrow list offset range"
                         )
                     })?;
-                if let Some(reservation) = &reservation {
-                    reservation.try_grow(key.len().saturating_add(16))?;
-                }
+                pending_bytes = pending_bytes.saturating_add(key.len().saturating_add(16));
                 keys.append_value(key);
             }
         }
+        if pending_bytes >= 16384
+            && let Some(res) = &reservation
+        {
+            res.try_grow(pending_bytes)?;
+            pending_bytes = 0;
+        }
         lengths.push(keys.len() - start);
+    }
+    if pending_bytes > 0
+        && let Some(res) = &reservation
+    {
+        res.try_grow(pending_bytes)?;
     }
     Ok(Arc::new(ListArray::try_new(
         field.clone(),

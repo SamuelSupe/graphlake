@@ -16,6 +16,7 @@ pub(in crate::cypher) fn exists(
     aliases: &Aliases,
     body: &ExistsExpr,
     span: Span,
+    in_where: bool,
 ) -> Result<String> {
     if let ExistsExpr::Subquery(query) = body
         && (!query.unions.is_empty()
@@ -129,6 +130,27 @@ pub(in crate::cypher) fn exists(
             before.node == after.node,
             "incompatible EXISTS variable {name}"
         );
+        let static_same = !before.label.is_empty()
+            && before.label == after.label
+            && !aliases.contains_key(name)
+            && !outer.bindings[name].dynamic
+            && !scope.bindings[name].dynamic
+            && !outer.bindings[name].keys.is_empty()
+            && outer.bindings[name].keys == scope.bindings[name].keys;
+        if static_same {
+            let key_names = outer.bindings[name].keys.clone();
+            for key_col in &key_names {
+                let left = outer.bindings[name].field(key_col);
+                let right = scope.bindings[name].field(key_col);
+                let mut field = format!("__graphlake_exists_key_{}_{}", span.start, keys.len());
+                while columns.columns.contains_key(&field) || prior.columns.contains_key(&field) {
+                    field.push('_');
+                }
+                outer_keys.push(left);
+                keys.push((field, right));
+            }
+            continue;
+        }
         let previous = if let Some((value, _)) = aliases.get(name) {
             value.clone()
         } else {
@@ -429,6 +451,11 @@ pub(in crate::cypher) fn exists(
                 calls: Default::default(),
             });
             format!("{} IS NOT NULL", qualified(&result, field))
+        } else if in_where {
+            // Top-level WHERE conjunction: native SQL EXISTS lets DataFusion
+            // decorrelate directly into a LEFT SEMI / LEFT ANTI JOIN without
+            // scanning/aggregating the full inner relation via count(*).
+            format!("EXISTS (SELECT 1{candidate_from}{filter})")
         } else {
             format!("(coalesce((SELECT count(*){candidate_from}{filter}), 0) > 0)")
         }

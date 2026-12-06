@@ -10,8 +10,10 @@ use datafusion::arrow::{
     },
 };
 
+static FLOAT_FACTORY: LazyLock<Arc<dyn EncoderFactory>> = LazyLock::new(|| Arc::new(FloatFactory));
+
 pub fn json_writer() -> WriterBuilder {
-    WriterBuilder::new().with_encoder_factory(Arc::new(FloatFactory))
+    WriterBuilder::new().with_encoder_factory(Arc::clone(&FLOAT_FACTORY))
 }
 
 #[derive(Debug)]
@@ -24,7 +26,25 @@ impl EncoderFactory for FloatFactory {
         array: &'a dyn Array,
         _: &'a EncoderOptions,
     ) -> Result<Option<NullableEncoder<'a>>, ArrowError> {
-        if !array.data_type().is_floating() {
+        let has_non_finite = match array.data_type() {
+            DataType::Float16 => array
+                .as_primitive::<Float16Type>()
+                .values()
+                .iter()
+                .any(|v| !v.is_finite()),
+            DataType::Float32 => array
+                .as_primitive::<Float32Type>()
+                .values()
+                .iter()
+                .any(|v| !v.is_finite()),
+            DataType::Float64 => array
+                .as_primitive::<Float64Type>()
+                .values()
+                .iter()
+                .any(|v| !v.is_finite()),
+            _ => return Ok(None),
+        };
+        if !has_non_finite {
             return Ok(None);
         }
         static DEFAULT: LazyLock<EncoderOptions> = LazyLock::new(EncoderOptions::default);

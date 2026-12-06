@@ -1,4 +1,6 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
+
+use ahash::AHashMap;
 
 use datafusion::{
     arrow::{
@@ -31,7 +33,8 @@ impl Entry {
 pub(super) struct Distinct {
     value_type: DataType,
     order: Option<Arc<RowConverter>>,
-    entries: HashMap<Vec<u8>, Entry>,
+    entries: AHashMap<Vec<u8>, Entry>,
+    scratch: Vec<u8>,
     sequence: usize,
     heap_bytes: usize,
 }
@@ -41,16 +44,17 @@ impl Distinct {
         Self {
             value_type,
             order,
-            entries: HashMap::new(),
+            entries: AHashMap::new(),
+            scratch: Vec::new(),
             sequence: 0,
             heap_bytes: 0,
         }
     }
 
     fn insert(&mut self, value: ScalarValue, order: &[u8]) -> Result<()> {
-        let mut key = Vec::new();
-        encode_equivalence(value.clone(), &mut key)?;
-        if let Some(previous) = self.entries.get_mut(&key) {
+        self.scratch.clear();
+        encode_equivalence(value.clone(), &mut self.scratch)?;
+        if let Some(previous) = self.entries.get_mut(&self.scratch) {
             if order < previous.order.as_slice() {
                 self.heap_bytes -= previous.bytes();
                 previous.value = value.compacted();
@@ -58,6 +62,7 @@ impl Distinct {
                 self.heap_bytes += previous.bytes();
             }
         } else {
+            let key = self.scratch.clone();
             let entry = Entry {
                 value: value.compacted(),
                 order: order.to_vec(),
@@ -93,6 +98,9 @@ impl Accumulator for Distinct {
             .map(|converter| converter.convert_columns(sort))
             .transpose()?;
         for index in 0..values.len() {
+            if values.is_null(index) {
+                continue;
+            }
             let value = ScalarValue::try_from_array(values, index)?;
             if !value.is_null() {
                 let row = order.as_ref().map(|rows| rows.row(index));

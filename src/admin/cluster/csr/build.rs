@@ -39,6 +39,8 @@ type ArcRun = Arc<dyn datafusion::execution::spill_file::SpillFile>;
 
 struct ArcRuns {
     rows: Vec<ArcEntry>,
+    run_rows: usize,
+    reserved_rows: usize,
     runs: Vec<(usize, ArcRun)>,
     budget: datafusion::execution::memory_pool::MemoryReservation,
 }
@@ -46,17 +48,25 @@ struct ArcRuns {
 impl ArcRuns {
     fn new(scope: &QueryScope) -> Self {
         use datafusion::execution::memory_pool::MemoryConsumer;
+        let run_rows = (scope.options.memory_bytes / 1024).clamp(8192, 262_144);
         Self {
             rows: Vec::new(),
+            run_rows,
+            reserved_rows: 0,
             runs: Vec::new(),
             budget: MemoryConsumer::new("CSR adjacency run").register(&scope.runtime.memory_pool),
         }
     }
 
     fn push(&mut self, arc: ArcEntry, scope: &QueryScope) -> Result<()> {
-        self.budget.try_grow(std::mem::size_of::<ArcEntry>() * 2)?;
+        if self.rows.len() == self.reserved_rows {
+            let chunk = (self.run_rows - self.reserved_rows).min(1024);
+            self.budget
+                .try_grow(chunk * std::mem::size_of::<ArcEntry>() * 2)?;
+            self.reserved_rows += chunk;
+        }
         self.rows.push(arc);
-        if self.rows.len() == RUN_ROWS {
+        if self.rows.len() == self.run_rows {
             crate::blocking(|| self.spill(scope))?;
         }
         Ok(())
@@ -72,7 +82,7 @@ impl ArcRuns {
             .runtime
             .disk_manager
             .create_tmp_file("CSR adjacency run")?;
-        let mut writer = BufWriter::new(file.open_writer()?);
+        let mut writer = BufWriter::with_capacity(64 * 1024, file.open_writer()?);
         write_arcs(&mut writer, &self.rows)?;
         writer
             .into_inner()
@@ -80,6 +90,7 @@ impl ArcRuns {
             .finish()?;
         scope.reads.snapshot_spill(file.size().unwrap_or_default());
         self.rows = Vec::new();
+        self.reserved_rows = 0;
         self.budget.free();
         self.runs.push((0, file));
         // Compact while ingesting, since each spill handle owns an open file.

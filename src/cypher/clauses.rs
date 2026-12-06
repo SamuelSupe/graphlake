@@ -1226,7 +1226,7 @@ fn project_with(
         output.indexed_csr = plan.indexed_csr;
         output.partitioned_csr = input.partitioned_csr;
         next.scope.bind("projected", &mut output);
-        let predicate = output.expr(predicate)?;
+        let predicate = output.where_expr(predicate)?;
         let from = output.join_expressions(&format!(" FROM ({}) AS projected", next.sql));
         for name in hidden {
             next.scope.columns.remove(&name);
@@ -1666,7 +1666,7 @@ fn join_match(
             } else {
                 right_columns.bind("r", &mut predicate_scope);
             }
-            let expression = predicate_scope.expr(where_clause)?;
+            let expression = predicate_scope.where_expr(where_clause)?;
             let uses_joins = !predicate_scope.expression_joins.borrow().is_empty();
             if pattern.optional && uses_joins {
                 optional_filter = Some(where_clause);

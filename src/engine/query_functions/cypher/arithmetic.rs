@@ -1,7 +1,4 @@
-use std::{
-    hash::{Hash, Hasher},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use datafusion::{
     arrow::{
@@ -14,17 +11,19 @@ use datafusion::{
         datatypes::DataType,
     },
     common::Result,
-    execution::memory_pool::MemoryConsumer,
     functions_nested::concat::array_concat_inner,
     logical_expr::{
-        ColumnarValue, Operator, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
-        Volatility, type_coercion::binary::BinaryTypeCoercer,
+        BinaryExpr, ColumnarValue, Expr, Operator, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+        Signature, Volatility, expr_fn,
+        simplify::{ExprSimplifyResult, SimplifyContext},
+        type_coercion::binary::BinaryTypeCoercer,
     },
     prelude::SessionContext,
 };
 
 use super::{
-    ScopeGuard, common_value_type, flatten_value, is_variant, merge_values, text_type, value_types,
+    ScopeGuard, common_value_type, flatten_value, is_variant, merge_values,
+    reserve_scalar_broadcast, text_type, value_types,
 };
 use crate::engine::query::allocation::slice_bytes;
 
@@ -58,32 +57,12 @@ pub(super) fn register(context: &SessionContext, guard: Option<ScopeGuard>) {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 struct Arithmetic {
     name: &'static str,
     op: Operator,
     signature: Signature,
     guard: Option<ScopeGuard>,
-}
-
-impl PartialEq for Arithmetic {
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-            && self.op == other.op
-            && self.signature == other.signature
-            && self.guard == other.guard
-    }
-}
-
-impl Eq for Arithmetic {}
-
-impl Hash for Arithmetic {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
-        self.op.hash(state);
-        self.signature.hash(state);
-        self.guard.hash(state);
-    }
 }
 
 fn concat_type(a: &DataType, b: &DataType) -> Option<DataType> {
@@ -145,12 +124,11 @@ fn concatenate(
     guard: Option<&ScopeGuard>,
 ) -> Result<ArrayRef> {
     let _reservation = if let Some(guard) = guard {
-        guard.check()?;
         let estimated = slice_bytes(a.as_ref())?.saturating_add(slice_bytes(b.as_ref())?);
-        let reservation = MemoryConsumer::new("__graphlake_cypher_add allocation")
-            .register(&guard.runtime.memory_pool);
-        reservation.try_grow(estimated.saturating_mul(3))?;
-        Some(reservation)
+        guard.reserve(
+            "__graphlake_cypher_add allocation",
+            estimated.saturating_mul(3),
+        )?
     } else {
         None
     };
@@ -207,28 +185,60 @@ impl ScalarUDFImpl for Arithmetic {
         Ok(common_value_type(types.iter()))
     }
 
-    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        // Reserve scalar-broadcast expansion before `to_array(number_rows)` allocates
-        // an entire batch of repeated strings or lists outside the query MemoryPool.
-        let _broadcast = if self.op == Operator::Plus
-            && let Some(guard) = &self.guard
-        {
-            guard.check()?;
-            let mut bytes = 0usize;
-            for arg in &args.args {
-                if let ColumnarValue::Scalar(scalar) = arg {
-                    let one = slice_bytes(scalar.to_array_of_size(1)?.as_ref())?;
-                    bytes = bytes.saturating_add(one.saturating_mul(args.number_rows));
-                }
-            }
-            if bytes > 0 {
-                let reservation = MemoryConsumer::new("__graphlake_cypher_add broadcast")
-                    .register(&guard.runtime.memory_pool);
-                reservation.try_grow(bytes)?;
-                Some(reservation)
+    fn simplify(&self, args: Vec<Expr>, info: &SimplifyContext) -> Result<ExprSimplifyResult> {
+        let left_ty = info.get_data_type(&args[0])?;
+        let right_ty = info.get_data_type(&args[1])?;
+        // Only simplify floating-point arithmetic to native BinaryExpr; integer
+        // arithmetic in Cypher must check overflow rather than wrapping.
+        if !left_ty.is_floating() || !right_ty.is_floating() {
+            return Ok(ExprSimplifyResult::Original(args));
+        }
+        let Ok((l_target, r_target)) =
+            BinaryTypeCoercer::new(&left_ty, &self.op, &right_ty).get_input_types()
+        else {
+            return Ok(ExprSimplifyResult::Original(args));
+        };
+        let cast_if = |expr: &Expr, actual: &DataType, target: &DataType| {
+            if actual == target {
+                expr.clone()
             } else {
-                None
+                expr_fn::cast(expr.clone(), target.clone())
             }
+        };
+        Ok(ExprSimplifyResult::Simplified(Expr::BinaryExpr(
+            BinaryExpr::new(
+                Box::new(cast_if(&args[0], &left_ty, &l_target)),
+                self.op,
+                Box::new(cast_if(&args[1], &right_ty, &r_target)),
+            ),
+        )))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        // Fast path for non-variant homogeneous Int64/Float64 arithmetic (avoids
+        // flatten_value/merge_values/ArrayData rebuilds, while preserving checked overflow).
+        let a_ty = args.args[0].data_type();
+        let b_ty = args.args[1].data_type();
+        if a_ty == b_ty && matches!(a_ty, DataType::Int64 | DataType::Float64) {
+            let a = args.args[0].to_array(args.number_rows)?;
+            let b = args.args[1].to_array(args.number_rows)?;
+            let value = match self.op {
+                Operator::Plus => numeric::add(&a, &b)?,
+                Operator::Minus => numeric::sub(&a, &b)?,
+                Operator::Multiply => numeric::mul(&a, &b)?,
+                Operator::Divide => numeric::div(&a, &b)?,
+                Operator::Modulo => numeric::rem(&a, &b)?,
+                _ => unreachable!("registered arithmetic operator"),
+            };
+            return Ok(ColumnarValue::Array(value));
+        }
+        let _broadcast = if self.op == Operator::Plus {
+            reserve_scalar_broadcast(
+                &args.args,
+                args.number_rows,
+                "__graphlake_cypher_add broadcast",
+                self.guard.as_ref(),
+            )?
         } else {
             None
         };

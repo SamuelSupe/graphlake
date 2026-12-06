@@ -503,16 +503,15 @@ async fn bind_label(
         && mapping.inputs.is_empty()
         && mapping.scd2.is_none()
     {
-        // Only complete scans may establish a proof for the pinned file set.
+        // Only complete scans may establish a proof for the pinned file set,
+        // but any subset scan may reuse an already-proven file set.
         let full_scan = scope.options.graph.logical_partition.is_empty();
         #[cfg(feature = "admin")]
         let full_scan = full_scan && read.exploration.is_none() && read.distributed.is_none();
-        let versions = tables.raw[mapping.source]
-            .file_versions
-            .as_ref()
-            .filter(|_| full_scan);
-        let cached = versions
+        let all_versions = tables.raw[mapping.source].file_versions.as_ref();
+        let cached = all_versions
             .is_some_and(|objects| tables.file_keys.lock().unwrap().get(name) == Some(objects));
+        let versions = all_versions.filter(|_| full_scan);
         let unique = if cached || tables.proven_key_label == Some(name) {
             true
         } else {
@@ -692,7 +691,16 @@ async fn materialize_partitioned_mapping(
         Some(&scope.runtime.disk_manager),
     );
     let mut prior_key = Vec::new();
-    let mut prior_values = Vec::<ScalarValue>::new();
+    let mut prior_batch: Option<RecordBatch> = None;
+    let mut prior_row = 0usize;
+    let mut prior_values: Option<Vec<ScalarValue>> = None;
+    let decode_row = |batch: &RecordBatch, row: usize| {
+        batch
+            .columns()
+            .iter()
+            .map(|column| ScalarValue::try_from_array(column, row))
+            .collect::<Result<Vec<_>, _>>()
+    };
     while let Some(batch) = rows.try_next().await? {
         scope.check()?;
         let encoded = converter.convert_columns(
@@ -701,25 +709,39 @@ async fn materialize_partitioned_mapping(
                 .map(|&i| batch.column(i).clone())
                 .collect::<Vec<_>>(),
         )?;
-        let mut retained = Vec::new();
+        let mut retained = Vec::with_capacity(batch.num_rows());
+        let mut prior_in_current = false;
         for (i, key) in encoded.iter().enumerate() {
-            let values = || {
-                batch
-                    .columns()
-                    .iter()
-                    .map(|column| ScalarValue::try_from_array(column, i))
-                    .collect::<Result<Vec<_>, _>>()
-            };
             if prior_key.as_slice() == key.data() {
-                ensure!(prior_values == values()?, "conflicting records for {name}");
+                if prior_values.is_none() {
+                    let src = if prior_in_current {
+                        &batch
+                    } else {
+                        prior_batch.as_ref().expect("prior batch for collision")
+                    };
+                    prior_values = Some(decode_row(src, prior_row)?);
+                }
+                ensure!(
+                    prior_values.as_deref() == Some(decode_row(&batch, i)?.as_slice()),
+                    "conflicting records for {name}"
+                );
             } else {
                 prior_key.clear();
                 prior_key.extend_from_slice(key.data());
-                prior_values = values()?;
+                prior_row = i;
+                prior_in_current = true;
+                prior_values = None;
                 retained.push(i as u32);
             }
         }
-        if !retained.is_empty() {
+        if prior_in_current {
+            prior_batch = Some(batch.clone());
+        }
+        if retained.len() == batch.num_rows() {
+            if batch.num_rows() > 0 {
+                buffer.push(batch)?;
+            }
+        } else if !retained.is_empty() {
             let rows = datafusion::arrow::array::UInt32Array::from(retained);
             let columns = batch
                 .columns()

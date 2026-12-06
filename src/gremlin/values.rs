@@ -439,6 +439,61 @@ impl Traversers<'_> {
             names.iter().collect::<BTreeSet<_>>().len() == names.len(),
             "duplicate output field"
         );
+        // Fast path: `project(...).by(...)` over a concrete entity where every
+        // modulator is an inline element/property/label/id expression. Avoids
+        // a global row_number() window sort + N per-field window sorts + N joins.
+        if !select && let Some(entity) = self.entity.clone() {
+            let mut inline_items = Vec::with_capacity(names.len() * 2);
+            let mut inline_fields = Vec::with_capacity(names.len());
+            let mut all_inline = true;
+            for (index, name) in names.iter().enumerate() {
+                let modulator = by.iter().copied().cycle().nth(index).flatten();
+                let resolved = match modulator {
+                    None => Some((entity.identity("v"), Kind::Element(entity.clone()))),
+                    Some(arg) => match by_traversal(arg).as_deref() {
+                        None => {
+                            let field = text(arg)?;
+                            if entity.fields.contains(&field) {
+                                Some((
+                                    qualified("v", &field),
+                                    Kind::Property(entity.clone(), field),
+                                ))
+                            } else {
+                                Some(("NULL".into(), Kind::Null))
+                            }
+                        }
+                        Some("__.label" | "__.label()") => {
+                            Some((string(&entity.label), Kind::Label))
+                        }
+                        Some("__.id" | "__.id()") => Some((
+                            crate::cypher::element_id(
+                                &string(&entity.label),
+                                &crate::traversal::text_key("v", &entity.key),
+                            ),
+                            Kind::Label,
+                        )),
+                        _ => None,
+                    },
+                };
+                if let Some((expr, kind)) = resolved {
+                    inline_items.extend([string(name), expr]);
+                    inline_fields.push((name.clone(), kind));
+                } else {
+                    all_inline = false;
+                    break;
+                }
+            }
+            if all_inline {
+                self.sql = format!(
+                    "SELECT named_struct({}) AS value{} FROM ({}) AS v",
+                    inline_items.join(", "),
+                    self.carry("v", None),
+                    self.sql,
+                );
+                self.restore_payload(Kind::Record(inline_fields));
+                return Ok(());
+            }
+        }
         let (table, row, cte) = self.seed_rows();
         let mut joins = Vec::new();
         let mut items = Vec::new();

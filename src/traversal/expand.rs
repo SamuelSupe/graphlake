@@ -123,6 +123,119 @@ impl Expansion {
             self.table
         );
         let direction = self.direction;
+        let name = self.table.clone();
+        #[cfg(feature = "admin")]
+        if let Some(csr) = csr
+            && (csr.indexed()
+                || (self.filters.is_empty()
+                    && self
+                        .mixed
+                        .as_ref()
+                        .is_none_or(|mixed| mixed.edges.values().all(Vec::is_empty))))
+        {
+            // Avoid building unused live edge/node scan plans when published CSR
+            // executes the expansion directly.
+            let (starts, output_schema) = if let Some(mixed) = &self.mixed {
+                let starts_sql = mixed
+                    .starts
+                    .iter()
+                    .map(|(label, filters)| {
+                        let key = text_key("src", &catalog.nodes[label].key);
+                        format!(
+                            "SELECT {} AS label, {key} AS key FROM {} AS src{}",
+                            string(label),
+                            ident(label),
+                            super::where_clause(filters)
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let starts = graph_frame(context, &union_all(&starts_sql))
+                    .await?
+                    .create_physical_plan()
+                    .await?;
+                let s = starts.schema();
+                let identity = Schema::new(vec![
+                    Field::new("label", s.field(0).data_type().clone(), false),
+                    Field::new("key", s.field(1).data_type().clone(), false),
+                ]);
+                let output = TraversalExec::expand_schema(&s, &identity, self.track_vertices);
+                (starts, output)
+            } else {
+                let edge = &catalog.edges[&self.edge];
+                let starts = if edge.from.node == edge.to.node {
+                    node_plan(
+                        context,
+                        &self.start_node,
+                        &catalog.nodes[&self.start_node].key,
+                        &self.starts,
+                    )
+                    .await?
+                } else {
+                    super::heterogeneous::starts(
+                        context,
+                        catalog,
+                        edge,
+                        &self.start_node,
+                        &self.starts,
+                    )
+                    .await?
+                };
+                let edge_schema = context
+                    .table(TableReference::bare(self.edge.as_str()))
+                    .await?
+                    .schema()
+                    .clone();
+                let identity_fields = edge
+                    .identity()
+                    .into_iter()
+                    .map(|col| {
+                        let field = edge_schema.field_with_unqualified_name(&col)?;
+                        Ok::<_, anyhow::Error>(Arc::new(Field::new(
+                            col,
+                            field.data_type().clone(),
+                            false,
+                        )))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let identity = Schema::new(identity_fields);
+                let output =
+                    TraversalExec::expand_schema(&starts.schema(), &identity, self.track_vertices);
+                (starts, output)
+            };
+            let mut finishes = BTreeMap::new();
+            for (label, filters) in self
+                .finishes
+                .iter()
+                .filter(|(_, filters)| !filters.is_empty())
+            {
+                finishes.insert(
+                    label.clone(),
+                    node_plan(context, label, &catalog.nodes[label].key, filters).await?,
+                );
+            }
+            let mut typed_starts = BTreeMap::new();
+            if let Some(mixed) = &self.mixed {
+                for (label, filters) in &mixed.starts {
+                    typed_starts.insert(
+                        label.clone(),
+                        node_plan(context, label, &catalog.nodes[label].key, filters).await?,
+                    );
+                }
+            }
+            context.register_table(
+                TableReference::bare(name),
+                csr.expansion(
+                    scope,
+                    catalog,
+                    self,
+                    output_schema,
+                    starts,
+                    typed_starts,
+                    finishes,
+                )?,
+            )?;
+            return Ok(());
+        }
         let mut inputs = if let Some(mixed) = &self.mixed {
             self.mixed_inputs(context, catalog, mixed).await?
         } else {
@@ -145,67 +258,6 @@ impl Expansion {
                 super::heterogeneous::starts(context, catalog, edge, &self.start_node, &self.starts)
                     .await?
             });
-        }
-        let name = self.table.clone();
-        #[cfg(feature = "admin")]
-        if let Some(csr) = csr {
-            if csr.indexed()
-                || (self.filters.is_empty()
-                    && self
-                        .mixed
-                        .as_ref()
-                        .is_none_or(|mixed| mixed.edges.values().all(Vec::is_empty)))
-            {
-                let starts = if let Some(starts) = &inputs.starts {
-                    starts.clone()
-                } else {
-                    node_plan(
-                        context,
-                        &self.start_node,
-                        &catalog.nodes[&self.start_node].key,
-                        &self.starts,
-                    )
-                    .await?
-                };
-                let plan = TraversalExec::new(
-                    Input::Live(inputs),
-                    Mode::Expand(self.clone()),
-                    Arc::clone(&scope.visits_by_depth),
-                );
-                let mut finishes = BTreeMap::new();
-                for (label, filters) in self
-                    .finishes
-                    .iter()
-                    .filter(|(_, filters)| !filters.is_empty())
-                {
-                    finishes.insert(
-                        label.clone(),
-                        node_plan(context, label, &catalog.nodes[label].key, filters).await?,
-                    );
-                }
-                let mut typed_starts = BTreeMap::new();
-                if let Some(mixed) = &self.mixed {
-                    for (label, filters) in &mixed.starts {
-                        typed_starts.insert(
-                            label.clone(),
-                            node_plan(context, label, &catalog.nodes[label].key, filters).await?,
-                        );
-                    }
-                }
-                context.register_table(
-                    TableReference::bare(name),
-                    csr.expansion(
-                        scope,
-                        catalog,
-                        self,
-                        plan.schema(),
-                        starts,
-                        typed_starts,
-                        finishes,
-                    )?,
-                )?;
-                return Ok(());
-            }
         }
         let remote = if self.mixed.is_none()
             && self.anchored
@@ -280,15 +332,59 @@ impl Expansion {
             };
             let from_key = &catalog.nodes[&from.node].key;
             let to_key = &catalog.nodes[&to.node].key;
-            reads.push(format!(
-                "SELECT {} AS from_label, {} AS from_key, {} AS to_label, {} AS to_key, {} AS label, {} AS key FROM {} AS src JOIN {} AS a ON {} JOIN {} AS b ON {}{}",
-                string(&from.node), text_key("a", from_key),
-                string(&to.node), text_key("b", to_key),
-                string(name), text_key("src", &edge.identity()), ident(name),
-                ident(&from.node), equal_keys("a", from_key, "src", &from.columns),
-                ident(&to.node), equal_keys("b", to_key, "src", &to.columns),
-                super::where_clause(filters)
-            ));
+            // Avoid 2 full SQL hash joins when endpoint column types match node key types:
+            // Topology::load already drops edges referencing missing vertices in memory.
+            let edge_schema = context
+                .table(TableReference::bare(name.as_str()))
+                .await?
+                .schema()
+                .clone();
+            let from_schema = context
+                .table(TableReference::bare(from.node.as_str()))
+                .await?
+                .schema()
+                .clone();
+            let to_schema = context
+                .table(TableReference::bare(to.node.as_str()))
+                .await?
+                .schema()
+                .clone();
+            let types_match =
+                |ecols: &[String], ncols: &[String], nschema: &datafusion::common::DFSchema| {
+                    ecols.len() == ncols.len()
+                        && ecols.iter().zip(ncols).all(|(ec, nc)| {
+                            edge_schema
+                                .field_with_unqualified_name(ec)
+                                .ok()
+                                .zip(nschema.field_with_unqualified_name(nc).ok())
+                                .is_some_and(|(ef, nf)| ef.data_type() == nf.data_type())
+                        })
+                };
+            if types_match(&from.columns, from_key, &from_schema)
+                && types_match(&to.columns, to_key, &to_schema)
+            {
+                reads.push(format!(
+                    "SELECT {} AS from_label, {} AS from_key, {} AS to_label, {} AS to_key, {} AS label, {} AS key FROM {} AS src{}",
+                    string(&from.node),
+                    text_key("src", &from.columns),
+                    string(&to.node),
+                    text_key("src", &to.columns),
+                    string(name),
+                    text_key("src", &edge.identity()),
+                    ident(name),
+                    super::where_clause(filters)
+                ));
+            } else {
+                reads.push(format!(
+                    "SELECT {} AS from_label, {} AS from_key, {} AS to_label, {} AS to_key, {} AS label, {} AS key FROM {} AS src JOIN {} AS a ON {} JOIN {} AS b ON {}{}",
+                    string(&from.node), text_key("a", from_key),
+                    string(&to.node), text_key("b", to_key),
+                    string(name), text_key("src", &edge.identity()), ident(name),
+                    ident(&from.node), equal_keys("a", from_key, "src", &from.columns),
+                    ident(&to.node), equal_keys("b", to_key, "src", &to.columns),
+                    super::where_clause(filters)
+                ));
+            }
         }
         let sql = if reads.is_empty() {
             "SELECT label AS from_label, key AS from_key, label AS to_label, key AS to_key, label, key FROM (SELECT '' AS label, make_array('') AS key) AS empty WHERE FALSE".into()

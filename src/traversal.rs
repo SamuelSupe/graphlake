@@ -348,6 +348,44 @@ struct TraversalExec {
 }
 
 impl TraversalExec {
+    #[cfg(feature = "admin")]
+    pub(super) fn expand_schema(
+        node_schema: &Schema,
+        identity: &Schema,
+        track_vertices: bool,
+    ) -> SchemaRef {
+        let mut fields: Vec<_> = ["from_", "to_"]
+            .into_iter()
+            .flat_map(|prefix| {
+                node_schema
+                    .fields()
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, field)| {
+                        Arc::new(Field::new(
+                            format!("{prefix}{i}"),
+                            field.data_type().clone(),
+                            field.is_nullable(),
+                        ))
+                    })
+            })
+            .collect();
+        fields.push(Arc::new(Field::new(HOPS, DataType::UInt32, false)));
+        fields.push(Arc::new(Field::new(
+            PATH,
+            DataType::List(path_item(identity)),
+            false,
+        )));
+        if track_vertices {
+            fields.push(Arc::new(Field::new(
+                PATH_NODES,
+                DataType::List(path_item(node_schema)),
+                false,
+            )));
+        }
+        Arc::new(Schema::new(fields))
+    }
+
     fn new(input: Input, mode: Mode, visits: Arc<Mutex<Vec<u64>>>) -> Self {
         let (node_schema, identity) = match &input {
             Input::Live(inputs) => (inputs.nodes.schema(), Arc::clone(&inputs.identity)),
@@ -598,7 +636,7 @@ impl ExecutionPlan for TraversalExec {
                 Mode::Expand(expansion) => expansion.shortest.map(|kind| (kind, expansion.min)),
                 _ => None,
             };
-            let (starts, target, kind, max_hops): (Box<dyn Iterator<Item = usize> + Send>, _, _, _) = match mode {
+            let (starts, target, kind, max_hops) = match mode {
                 Mode::Single(request) => {
                     let start = topology.node_id(&request.start).map_err(external)?
                         .ok_or_else(|| DataFusionError::Execution("start vertex does not exist".into()))?;
@@ -606,7 +644,7 @@ impl ExecutionPlan for TraversalExec {
                         TraversalKind::Shortest { target } => Target::Vertex(topology.node_id(target).map_err(external)?),
                         _ => Target::All,
                     };
-                    (Box::new(std::iter::once(start)), target, request.kind, request.max_hops)
+                    (Starts::Single(Some(start)), target, request.kind, request.max_hops)
                 }
                 Mode::Algorithm { algorithm, metrics, .. } => {
                     let (scores, summary) = algorithm.run(&topology, &reservation).await.map_err(external)?;
@@ -614,21 +652,19 @@ impl ExecutionPlan for TraversalExec {
                     for offset in (0..topology.keys.num_rows()).step_by(batch_size) {
                         let len = batch_size.min(topology.keys.num_rows() - offset);
                         yield scores.batch(&topology, Arc::clone(&output_schema), offset, len)?;
-                        tokio::task::yield_now().await;
                     }
                     return;
                 }
                 Mode::Expand(expansion) => {
                     let starts = if let Some(seed) = expansion.imported_keys(&context, expansion.mixed.is_some()).map_err(external)? {
                         let tag = expansion.start_seed.as_ref().and_then(|start| start.tag);
-                        Box::new(imported_starts(&topology, &seed, tag, &reservation)
-                            .map_err(external)?.into_iter()) as Box<dyn Iterator<Item = usize> + Send>
+                        Starts::Vec(imported_starts(&topology, &seed, tag, &reservation)
+                            .map_err(external)?.into_iter())
                     } else { match (bound_start, starts) {
-                        (Some(key), _) => Box::new(topology.node_id(&key).map_err(external)?.into_iter())
-                            as Box<dyn Iterator<Item = usize> + Send>,
-                        (None, Some(plan)) => Box::new(select_starts(&topology, execute_stream(plan, context)?, &reservation)
-                            .await.map_err(external)?.into_iter()) as Box<dyn Iterator<Item = usize> + Send>,
-                        (None, None) => Box::new(0..topology.keys.num_rows()),
+                        (Some(key), _) => Starts::Single(topology.node_id(&key).map_err(external)?),
+                        (None, Some(plan)) => Starts::Vec(select_starts(&topology, execute_stream(plan, context)?, &reservation)
+                            .await.map_err(external)?.into_iter()),
+                        (None, None) => Starts::Range(0..topology.keys.num_rows()),
                     }};
                     (starts, Target::All, TraversalKind::Paths { min_hops: expansion.min }, expansion.max)
                 }
@@ -668,16 +704,30 @@ fn imported_starts(
         seed.columns().to_vec()
     };
     reservation.try_grow(seed.num_rows().saturating_mul(2 * size_of::<usize>()))?;
-    let converter = row_converter(&schema)?;
-    let keys = converter.convert_columns(&keys)?;
-    let mut starts = keys
-        .iter()
-        .filter_map(|key| topology.index.get(key.data()).copied())
-        .collect::<Vec<_>>();
+    let mut starts = topology.lookup_batch_ids(&keys)?;
     // Preserve traversal order and visit each imported vertex once.
     starts.sort_unstable();
     starts.dedup();
     Ok(starts)
+}
+
+enum Starts {
+    Single(Option<usize>),
+    Range(std::ops::Range<usize>),
+    Vec(std::vec::IntoIter<usize>),
+}
+
+impl Iterator for Starts {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Single(v) => v.take(),
+            Self::Range(r) => r.next(),
+            Self::Vec(v) => v.next(),
+        }
+    }
 }
 
 async fn single_start(mut stream: SendableRecordBatchStream) -> Result<Option<Vec<ScalarValue>>> {
@@ -705,16 +755,10 @@ async fn select_starts(
     mut batches: SendableRecordBatchStream,
     reservation: &MemoryReservation,
 ) -> Result<Vec<usize>> {
-    let converter = row_converter(&topology.keys.schema())?;
     let mut ids = Vec::new();
     while let Some(batch) = batches.try_next().await? {
         reservation.try_grow(batch.num_rows().saturating_mul(2 * size_of::<usize>()))?;
-        for row in converter.convert_columns(batch.columns())?.iter() {
-            if let Some(&id) = topology.index.get(row.data()) {
-                ids.push(id);
-            }
-        }
-        tokio::task::yield_now().await;
+        ids.extend(topology.lookup_batch_ids(batch.columns())?);
     }
     Ok(ids)
 }
@@ -731,7 +775,7 @@ struct WalkOutput {
 
 fn walk_batches<'a>(
     topology: &'a Topology,
-    starts: Box<dyn Iterator<Item = usize> + Send>,
+    starts: Starts,
     target: Target,
     kind: TraversalKind,
     max_hops: usize,

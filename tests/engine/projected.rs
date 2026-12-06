@@ -406,6 +406,42 @@ async fn route_strategies_keep_exact_costs_and_detect_invalid_graphs() -> Result
         rows(&mut result).await?,
         [json!({"costExact":"0.35","hops":2})]
     );
+    let vertices = RecordBatch::try_from_iter([(
+        "id",
+        Arc::new(Int64Array::from_iter_values(1..=32)) as ArrayRef,
+    )])?;
+    let negative_loop = RecordBatch::try_from_iter([
+        ("id", Arc::new(Int64Array::from(vec![0])) as ArrayRef),
+        ("src", Arc::new(Int64Array::from(vec![1]))),
+        ("dst", Arc::new(Int64Array::from(vec![1]))),
+        (
+            "weight",
+            Arc::new(
+                Decimal128Array::from(vec![-10_i128.pow(37)]).with_precision_and_scale(38, 0)?,
+            ),
+        ),
+    ])?;
+    std::fs::write(dir.path().join("accounts.parquet"), parquet(&vertices)?)?;
+    std::fs::write(
+        dir.path().join("transfers.parquet"),
+        parquet(&negative_loop)?,
+    )?;
+    for strategy in [RouteStrategy::BellmanFord, RouteStrategy::Johnson] {
+        let error = engine
+            .route_with_strategy(
+                projection(&["Transfer"]),
+                request.clone(),
+                strategy,
+                Default::default(),
+            )
+            .await
+            .err()
+            .expect("negative cycle must be rejected");
+        assert!(
+            error.to_string().contains("negative-weight cycle"),
+            "{error:#}"
+        );
+    }
     Ok(())
 }
 

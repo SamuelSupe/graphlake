@@ -5,7 +5,7 @@
 - Reuse eligible Cypher and Gremlin query plans, push down typed predicates, and skip unused node properties in multi-clause queries.
 - Reduce batch conversion and allocation overhead for PostgreSQL, SQLite, Parquet, CSV exports, and Arrow results.
 - Stream validation for managed local-table loads and reuse key indexes during incremental refresh.
-- Improve in-memory and distributed CSR traversal and graph analytics. Preserve exact route costs when mixed integer and Decimal weights require arbitrary-precision arithmetic.
+- Improve in-memory and distributed CSR traversal and graph analytics. Preserve exact mixed-scale route costs and report negative cycles before fixed-point arithmetic can overflow.
 
 ## v1.1.9
 

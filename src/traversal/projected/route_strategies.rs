@@ -3,7 +3,7 @@ use std::{
     mem::size_of,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use bigdecimal::{BigDecimal, Zero};
 use datafusion::execution::memory_pool::MemoryReservation;
 
@@ -127,7 +127,7 @@ fn spfa_i128(
     let n = distance.len();
     let mut queue = VecDeque::with_capacity(seeds.len());
     let mut in_queue = vec![false; n];
-    let mut pops = vec![0usize; n];
+    let mut hops = vec![0usize; n];
     for &s in seeds {
         queue.push_back(s);
         in_queue[s] = true;
@@ -135,18 +135,23 @@ fn spfa_i128(
     let mut work = 0usize;
     while let Some(from) = queue.pop_front() {
         in_queue[from] = false;
-        pops[from] += 1;
-        if pops[from] > n {
-            bail!("negative-weight cycle in the route graph");
-        }
         let cost = distance[from].unwrap();
+        let next_hops = hops[from] + 1;
         for nb in graph.neighbors(from) {
             work += 1;
             if work.is_multiple_of(8192) {
                 scope.check()?;
             }
-            let next = cost + weights[nb.edge];
+            // Simple path costs fit the fixed-point budget. Only repeated
+            // relaxation through a negative cycle can underflow here.
+            let next = cost
+                .checked_add(weights[nb.edge])
+                .context("negative-weight cycle in the route graph")?;
             if distance[nb.vertex].is_none_or(|old| next < old) {
+                if next_hops >= n {
+                    bail!("negative-weight cycle in the route graph");
+                }
+                hops[nb.vertex] = next_hops;
                 distance[nb.vertex] = Some(next);
                 parent[nb.vertex] = Some((from, nb.edge));
                 if !in_queue[nb.vertex] {
@@ -381,7 +386,7 @@ fn spfa_decimal(
     let n = distance.len();
     let mut queue = VecDeque::with_capacity(seeds.len());
     let mut in_queue = vec![false; n];
-    let mut pops = vec![0usize; n];
+    let mut hops = vec![0usize; n];
     for &s in seeds {
         queue.push_back(s);
         in_queue[s] = true;
@@ -389,11 +394,8 @@ fn spfa_decimal(
     let mut work = 0usize;
     while let Some(from) = queue.pop_front() {
         in_queue[from] = false;
-        pops[from] += 1;
-        if pops[from] > n {
-            bail!("negative-weight cycle in the route graph");
-        }
         let cost = distance[from].clone().unwrap();
+        let next_hops = hops[from] + 1;
         for nb in graph.neighbors(from) {
             work += 1;
             if work.is_multiple_of(4096) {
@@ -401,6 +403,10 @@ fn spfa_decimal(
             }
             let next = &cost + &weights[nb.edge];
             if distance[nb.vertex].as_ref().is_none_or(|old| &next < old) {
+                if next_hops >= n {
+                    bail!("negative-weight cycle in the route graph");
+                }
+                hops[nb.vertex] = next_hops;
                 distance[nb.vertex] = Some(next);
                 parent[nb.vertex] = Some((from, nb.edge));
                 if !in_queue[nb.vertex] {

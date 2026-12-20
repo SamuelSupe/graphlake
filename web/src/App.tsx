@@ -1,5 +1,8 @@
 import { t } from './locale.ts';
 import './theme';
+import './styles.css';
+import './panels.css';
+import './directory.css';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Bot, LayoutDashboard, LogOut, Network, Settings2, ShieldCheck, Terminal, UserRound } from 'lucide-react';
@@ -19,9 +22,6 @@ import { ConsoleNavigation } from './ConsoleNavigation';
 import { ModelWorkspaceHeader } from './ModelWorkspaceHeader';
 import { Models, type DirectoryState } from './Models';
 import type { SettingsTab } from './Settings';
-import './styles.css';
-import './panels.css';
-import './directory.css';
 
 const Settings = lazy(() => import('./Settings'));
 const AI = lazy(() => import('./AI'));
@@ -216,7 +216,9 @@ function App({ logout, locked, identity }: { logout?: () => Promise<void>; locke
       <ThemeToggle compact />
     </div>
     <div className="rail-identity">
-      <UserRound size={20} aria-hidden="true" />
+      <span className="rail-avatar" title={identity.username ?? t('未启用认证')} aria-hidden="true">
+        {identity.username ? Array.from(identity.username)[0]?.toUpperCase() : <UserRound size={16} />}
+      </span>
       <div className="rail-identity-text">
         {identity.enabled ? <>
           <bdi className="rail-username" title={identity.username ?? undefined}>{identity.username}</bdi>
@@ -224,7 +226,7 @@ function App({ logout, locked, identity }: { logout?: () => Promise<void>; locke
         </> : <span>{t('未启用认证')}</span>}
       </div>
     </div>
-    {logout && <button className="rail-link" onClick={() => dirty.current.size ? setConfirmLogout(true) : void signOut()} disabled={loggingOut}>
+    {logout && <button className="rail-link" title={t('退出登录')} aria-label={t('退出登录')} onClick={() => dirty.current.size ? setConfirmLogout(true) : void signOut()} disabled={loggingOut}>
       <LogOut size={20} aria-hidden="true" /><span>{t('退出登录')}</span>
     </button>}
   </div>;

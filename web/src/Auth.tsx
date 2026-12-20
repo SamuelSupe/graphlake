@@ -6,6 +6,7 @@ import { clearPendingMutations } from './Mutations';
 import { BrandLogo, WorkspaceLocked } from './ui';
 import { LanguageSelect } from './LanguageSelect';
 import { ThemeToggle } from './ThemeToggle';
+import './auth.css';
 
 export type Session = { authenticated: boolean; enabled: boolean; username: string | null; administrator: boolean; subject?: string | null; authorization?: string | null; proxy_sign_in?: boolean };
 

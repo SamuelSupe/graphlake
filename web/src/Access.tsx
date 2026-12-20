@@ -1,6 +1,6 @@
 import { t } from './locale.ts';
 import { useEffect, useState, type FormEvent } from 'react';
-import { Plus, Shield } from 'lucide-react';
+import { Plus, Shield, UsersRound } from 'lucide-react';
 import { api, errorText, type ModelSummary } from './api';
 import { Modal } from './ui';
 import { modelIdPattern } from './model';
@@ -71,7 +71,7 @@ export function Access({ models, locked }: { models: ModelSummary[]; locked: boo
           event.preventDefault();
           setTab(next);
           document.getElementById('access-tab-' + next)?.focus();
-        }}>{label}</button>)}
+        }}>{key === 'roles' ? <Shield size={16} aria-hidden="true" /> : <UsersRound size={16} aria-hidden="true" />}{label}</button>)}
     </div>
     <div className="listing access-page">
       <p role="status" className={notice ? 'notice' : 'sr-only'}>{notice}</p>
@@ -90,7 +90,11 @@ export function Access({ models, locked }: { models: ModelSummary[]; locked: boo
             <td role="cell" className="access-data"><small className="directory-field-label">{t('成员')}</small>{group.members.length ? group.members.join(t('、')) : t('暂无成员')}</td>
             <td role="cell" className="directory-actions"><button className="button compact" aria-label={t('编辑角色 {0}', name)} onClick={() => setGroupEdit(name)}>{t('编辑')}</button></td>
           </tr>)}
-          {groups && !Object.keys(groups).length && <tr role="row"><td role="cell" colSpan={4} className="access-empty">{t('暂无自定义角色')}</td></tr>}
+          {groups && !Object.keys(groups).length && <tr role="row"><td role="cell" colSpan={4} className="access-empty">
+            <Shield size={28} aria-hidden="true" />
+            <strong>{t('暂无自定义角色')}</strong>
+            <p>{t('新建角色，为每个图模型选择权限，再将角色分配给成员。')}</p>
+          </td></tr>}
           </tbody>
         </table>
       </div>

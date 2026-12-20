@@ -29,7 +29,23 @@
 .graph-vertex { position: absolute; z-index: 1; }
 .graph-vertex:focus-within, .graph-vertex:hover, .graph-vertex[data-moving] { z-index: 3; }
 .graph-vertex > .graph-node { inset: 0 auto auto 0; }
-.graph-vertex .node-dot { display: grid; place-items: center; color: #ffffff; }
+.graph-vertex .node-dot {
+  display: grid;
+  place-items: center;
+  color: #fff;
+  box-shadow: 0 0 0 1px var(--line-strong), 0 3px 7px #0c235317;
+}
+.graph-vertex .node-label {
+  border-radius: var(--radius-xs);
+  font: 560 .8rem/1.5 var(--sans);
+  letter-spacing: -.015em;
+}
+.graph-stage .graph-edge {
+  border-radius: var(--radius-xs);
+  font: 460 .72rem/1.5 var(--mono);
+  padding: 2px 7px;
+}
+.graph-stage .graph-edge[data-connected] { background: var(--tint); color: var(--accent); border-color: var(--accent-line); }
 .graph-node[data-movable] {
   cursor: grab;
   touch-action: none;
@@ -56,8 +72,8 @@
   transition: transform 130ms var(--ease), border-color 130ms var(--ease), background-color 130ms var(--ease), color 130ms var(--ease), box-shadow 130ms var(--ease);
 }
 .graph-port:hover, .graph-port:focus-visible {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--action);
+  background: var(--action);
   color: #ffffff;
   transform: translateY(-50%) scale(1.1);
   box-shadow: 0 3px 10px -2px rgba(37, 99, 235, 0.45);
@@ -74,11 +90,28 @@
   border-color: var(--accent-line);
 }
 
-/* Sleek Docked Bottom Control Bar — Zero Node Overlap */
 .canvas-panel > .canvas-controls {
-  padding: 5px 12px;
-  background: var(--surface-hover);
+  gap: 5px;
+  padding: 6px 14px;
+  background: var(--surface);
   border-block-start: 1px solid var(--line);
+}
+.canvas-controls .canvas-totals {
+  color: var(--muted);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  margin-inline-end: auto;
+}
+.canvas-controls .canvas-zoom { margin-inline-start: 4px; }
+.canvas-controls .zoom-reset { border: 0; background-color: transparent; }
+.canvas-panel { container: canvas / inline-size; }
+@container canvas (inline-size < 30rem) {
+  .canvas-controls .canvas-totals { display: none; }
+  .canvas-controls .canvas-zoom { margin-inline-start: auto; }
+}
+@container canvas (inline-size < 22rem) {
+  .canvas-panel > .canvas-controls { padding-inline: 6px; }
+  .canvas-controls .canvas-zoom { margin-inline-start: 0; border-inline-start: 0; padding-inline-start: 0; }
 }
 
 @media (pointer: coarse) {

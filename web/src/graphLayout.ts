@@ -64,6 +64,15 @@ export function scene(elements: GraphElement[], steps: [string, string][]): Scen
 }
 
 export function positions({ vertices, edges }: Scene, layout: Layout): Map<string, Point> {
+  // On a pair or triangle, a central vertex leaves too little room for the
+  // labels of incident and parallel edges. Put all vertices on the outer ring.
+  if (layout === 'radial' && vertices.length >= 2 && vertices.length <= 3) {
+    const radiusX = vertices.length === 2 ? 140 : 180;
+    return new Map(vertices.map(({ id }, index) => {
+      const angle = (2 * index - 1) * Math.PI / vertices.length;
+      return [id, { x: radiusX * Math.sin(angle), y: -120 * Math.cos(angle) }];
+    }));
+  }
   const links = new Map(vertices.map(vertex => [vertex.id, [] as string[]]));
   const incoming = new Map(vertices.map(vertex => [vertex.id, 0]));
   for (const edge of edges) {

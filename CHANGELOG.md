@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.11
+
+- Navigate the console from a shared top bar. Switch between table and card views, filter by publication status, and search the model directory by name or ID.
+- Explore a built-in order example before connecting a data source. Compare the buyer and payer and inspect the source records, including an order without a matching payment.
+- Search node labels and edge types in the model outline, inspect their mappings on the canvas, and open the same draft in YAML. Give relationship labels more room on narrow screens.
+- Run a sample query from the split workbench. Distinguish unnamed accounts and transfers by business key and inspect parallel relationships on small result graphs.
+- Refresh sign-in, overview, agent setup, access control, and runtime settings in light and dark themes. This release keeps the existing model, query, and API formats.
+
 ## v1.1.10
 
 - Reuse eligible Cypher and Gremlin query plans, push down typed predicates, and skip unused node properties in multi-clause queries.

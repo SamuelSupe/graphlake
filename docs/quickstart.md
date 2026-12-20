@@ -42,7 +42,7 @@ cargo run --locked --features admin --bin graphlake-admin -- \
 
 Open [the workbench](http://127.0.0.1:7337/) and sign in as `admin`. The service listens on IPv4 loopback. For access from another host, use the SSH tunnel or the HTTPS configuration in the [deployment guide](deployment.md#standalone-service).
 
-1. In **Graph Models**, open the model with ID `graph`. The demo's valid YAML is adopted as its initial published revision.
+1. In **Graph Models**, open the model with ID `graph`. Press `/` to search by name or ID. The directory has list and card views, with filters for publication status and models that need attention. The demo's valid YAML is adopted as its initial published revision.
 2. Open **Query**, select Cypher and run the two-hop query to reproduce the CLI result.
 3. Run the path query below and open the **Graph** result tab. Select a node or relationship to see its properties. From a node, expand one-hop neighbors and page through the results.
 
@@ -59,7 +59,7 @@ The console defaults to English. Choose **English** or **简体中文** on the s
 
 1. In an empty catalog, start with **Connect a data source**, **Import YAML**, or **Create a blank model**. **Explore the example** shows how order, buyer and payer records become graph relationships in a browser-only demo.
 2. In an existing model, open **Data Sources → Add data source**. Choose the connector, enter its connection or file mapping, then select **Add to draft**. Use **Browse tables and columns** to confirm the required fields. In connection forms, enter server-side environment variable names for credentials.
-3. In **Graph Models**, map at least one node label with its complete business key. Add relationship types as needed and map each endpoint to the referenced node key in the same order. Edit the same draft in **Canvas** or **YAML**.
+3. In **Graph Models**, map at least one node label with its complete business key. Add relationship types as needed and map each endpoint to the referenced node key in the same order. In **Canvas**, search the model outline and select a node or edge to inspect its mapping. **YAML** edits the same draft.
 4. Save the draft and validate it. Publish with a publishing role. When a business task suite is required, inspect the impact preview and confirm publication. Query uses the published revision while you edit the draft.
 5. Open **Query** and run a known-result check. Use **Version history** to compare published revisions or roll back the active mapping. A model rollback leaves the source data and current working draft in place.
 

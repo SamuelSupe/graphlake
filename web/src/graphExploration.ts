@@ -10,6 +10,12 @@ export function graphLabel(element: GraphElement, field?: string | null) {
   return value?.trim() || element.label;
 }
 
+export function graphCaption(element: GraphElement, field?: string | null) {
+  const name = graphLabel(element, field);
+  if (field !== undefined || name !== element.label || element.transient || !element.key.length) return name;
+  return name + ' [' + element.key.join(',') + ']';
+}
+
 export function visibleGraphElements(elements: GraphElement[], hiddenTypes: ReadonlySet<string>) {
   if (!hiddenTypes.size) return elements;
   const hiddenNodes = new Set(elements.filter(element => element.kind === 'node' && hiddenTypes.has(graphType(element)))

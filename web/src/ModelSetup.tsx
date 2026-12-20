@@ -16,7 +16,7 @@ export function ModelSetup({ model, issue, dirty, busy, canPublish, configure, p
   return <section className="model-setup" aria-label={t('建模指引')}>
     <div className="setup-next">
       <details className="setup-progress">
-        <summary><span className="sr-only">{t('建模步骤')} </span><span className="setup-fraction">{step + 1} / 4</span>{labels[step]}<ChevronDown size={14} aria-hidden="true" /></summary>
+        <summary><span className="sr-only">{t('建模步骤')} </span><span className="setup-fraction">{step + 1} / 4</span><span className="setup-step-name">{labels[step]}</span><ChevronDown size={14} aria-hidden="true" /></summary>
         <ol className="setup-steps" aria-label={t('建模步骤')}>
           {labels.map((label, index) => <li key={label} aria-current={index === step ? 'step' : undefined}>
             <span className="setup-number">{index < step ? <Check size={13} aria-hidden="true" /> : index + 1}</span>{label}

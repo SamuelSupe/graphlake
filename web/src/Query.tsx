@@ -1,11 +1,12 @@
 import { locale, t } from './locale.ts';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { Braces, Check, Code2, Copy, Download, Filter, GitFork, Network, Play, SlidersHorizontal, Square, Table2 } from 'lucide-react';
+import { Bookmark, Braces, Check, Code2, Copy, Download, Filter, GitFork, History, Network, Play, Plus, SlidersHorizontal, Square, Table2 } from 'lucide-react';
 import type { GraphSelection } from './GraphCanvas';
 import { typeSampleQuery } from './queryCompletions';
 import { queryLimitErrors, queryParameterError } from './queryParameters';
 import { GraphExplorer, type GraphExplorerHandle } from './GraphExplorer';
 import { api, ApiError, downloadFile, errorText, request, type FreshnessPolicy, type GraphSchema, type QueryResult } from './api';
+import './queryWorkspace.css';
 
 const QueryEditor = lazy(() => import('./QueryEditor'));
 const QueryScope = lazy(() => import('./QueryScope'));
@@ -451,13 +452,14 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
     }
     void run('query', 'replace', sample);
   }
-  const starterChips = starters.length > 0 && <div className="query-starters" role="group" aria-label={t('快速试一试')}>
+  const samples = starters.length > 0 && <div className="query-starters" role="group" aria-label={t('快速试一试')}>
     <span className="query-starters-label">{t('快速试一试')}</span>
     <div className="query-starter-list">
-      {starters.map(starter => <button key={starter.query} type="button" className="button compact query-starter"
+      {starters.map(starter => <button key={starter.query} type="button" className="query-starter"
         disabled={!!running || !!pending || !timeoutValid || !agesValid}
+        aria-label={starter.label} title={starter.query}
         onClick={() => runStarter(starter.query)}>
-        <Play size={13} aria-hidden="true" />{starter.label}
+        <span><strong>{starter.label}</strong><code>{starter.query}</code></span><Play size={14} aria-hidden="true" />
       </button>)}
     </div>
   </div>;
@@ -466,15 +468,13 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
     <div className="query-input-column">
       <div className="query-composer" ref={composer}>
         <div className="query-toolbar">
-          {running ? <button className="button" disabled={stopping} onClick={() => void stop()}><Square size={16} />{stopping ? t('正在取消…') : t('取消查询')}</button>
-            : <button className="button primary" disabled={!canRun || !!pending} onClick={() => void run()}><Play size={16} />{t('运行查询')}<kbd className="kbd-on-primary" aria-hidden="true">{isMac ? '⌘↵' : 'Ctrl↵'}</kbd></button>}
-          {canvas && <button className="button compact" disabled={!!running || !!pending || !canRun || canvas.page.model_revision !== revision}
-            onClick={() => void run('query', 'append')}>{t('运行并追加到画布')}</button>}
-          <label><span className="sr-only">{t('查询语言')}</span><select value={language} disabled={!!running} onChange={event => { setLanguage(event.target.value as Dialect); setSnapshot(undefined); }}>
+          <label><Code2 size={17} aria-hidden="true" /><span className="sr-only">{t('查询语言')}</span><select value={language} disabled={!!running} onChange={event => { setLanguage(event.target.value as Dialect); setSnapshot(undefined); }}>
             <option value="cypher">Cypher</option><option value="sql">SQL</option><option value="gremlin">Gremlin</option>
           </select></label>
-          {draftPending && <span className="query-revision muted">{t('草稿待发布 · 查询使用生效版本')}</span>}
+          {running ? <button className="button compact" disabled={stopping} onClick={() => void stop()}><Square size={15} />{stopping ? t('正在取消…') : t('取消查询')}</button>
+            : <button className="button compact primary" disabled={!canRun || !!pending} onClick={() => void run()}><Play size={14} />{t('运行查询')}<kbd className="kbd-on-primary" aria-hidden="true">{isMac ? '⌘↵' : 'Ctrl↵'}</kbd></button>}
         </div>
+        {draftPending && <p className="query-revision muted">{t('草稿待发布 · 查询使用生效版本')}</p>}
         {!timeoutValid && <p className="inline-error query-notice" id={id + '-query-timeout-error'} role="alert">{t('请输入 1 至 60000 毫秒的整数。')}</p>}
         <Suspense fallback={<label className="query-input">{t('查询语句')}<textarea value={query} onChange={event => setQueries(old => ({ ...old, [language]: event.target.value }))} className="mono" rows={4} /></label>}>
           <QueryEditor key={language} value={query} language={language} schema={schema?.revision === revision ? schema.data : undefined}
@@ -497,6 +497,8 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
               {advancedCount > 0 && <span className="tab-count">{advancedCount}</span>}
             </button>
           </div>
+          {canvas && <button className="text-button append-query" disabled={!!running || !!pending || !canRun || canvas.page.model_revision !== revision}
+            onClick={() => void run('query', 'append')}><Plus size={15} aria-hidden="true" />{t('运行并追加到画布')}</button>}
           {language === 'cypher' && (parametersOpen || parameterRequired || showParameterError) && <div className="query-param-drawer form-fields">
             <label>{t('Cypher 参数（JSON）')}<textarea ref={parameterInput} value={parameters} onChange={event => setParameters(event.target.value)}
               onBlur={() => setParametersTouched(true)} placeholder="{}" spellCheck={false} rows={3} className="mono"
@@ -523,6 +525,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
         <button className="text-button" onClick={() => remember()}>{t('忽略')}</button></div>}
       {exported && <p className="notice query-notice" role="status">{t('完整 Arrow 文件已交给浏览器下载。')}</p>}
       {running && <p className="query-running" role="status">{running === 'export' ? t('正在生成完整结果…') : t('正在运行查询…')}</p>}
+      {view === 'schema' && !page && samples}
     </div>
     <section className="query-output" aria-label={t('查询结果')}>
       {page && <div className="result-heading" ref={resultHeading} tabIndex={-1} aria-label={t('查询完成')}>
@@ -592,7 +595,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
             rerun={canvas.statement ? () => void run('query', 'replay') : undefined} />
         </div>}
         {view === 'graph' && !canvas && (page ? <p className="empty">{page.graph.truncated ? t('图元素超过预览上限，请缩小查询范围。') : t('当前结果没有可绘制的图元素。')}</p>
-          : <div className="empty empty-with-starters"><p>{t('运行查询后可在这里查看图元素。')}</p>{starterChips}</div>)}
+          : <div className="empty empty-with-starters"><p>{t('运行查询后可在这里查看图元素。')}</p>{samples}</div>)}
         {view === 'table' && (page ? <>
           <div className="table-scroll" role="region" aria-label={t('查询结果表格')} tabIndex={0}><table>
             <thead><tr>{page.columns.map((column, index) => <th scope="col" key={index}>{column.name}<small>{column.data_type}</small></th>)}</tr></thead>
@@ -600,7 +603,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
               <code className={cell === null ? 'null-cell' : ''}>{cell ?? 'null'}</code></td>)}</tr>)}</tbody>
           </table></div>
           {!page.rows.length && <p className="empty">{t('查询未返回行')}</p>}
-        </> : <div className="empty empty-with-starters"><p>{t('运行查询后可在这里查看结果。')}</p>{starterChips}</div>)}
+        </> : <div className="empty empty-with-starters"><p>{t('运行查询后可在这里查看结果。')}</p>{samples}</div>)}
         {view === 'raw' && (page ? <RawResponse page={page} />
           : <p className="empty">{t('运行查询后可在这里查看原始响应。')}</p>)}
       </div>
@@ -620,7 +623,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
       </details>}
     </section>
     <div className="query-library">
-    <details className="query-details query-history-section"><summary>{t('查询模板 ')}<span className="tool-count">{templates.length}</span></summary>
+    <details className="query-details query-history-section"><summary><Bookmark size={15} aria-hidden="true" />{t('查询模板 ')}<span className="tool-count">{templates.length}</span></summary>
       <form className="query-toolbar template-form" onSubmit={event => {
         event.preventDefault();
         if (!templateName.trim() || !query.trim()) return;
@@ -649,7 +652,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
       </li>)}</ul>
     </details>
     <details className="query-details query-history-section">
-      <summary>{t('查询历史 ')}<span className="tool-count">{history.length}</span></summary>
+      <summary><History size={15} aria-hidden="true" />{t('查询历史 ')}<span className="tool-count">{history.length}</span></summary>
       {!history.length ? <p className="empty">{t('运行过的查询会显示在这里。')}</p> : <ol className="version-list query-history">
         {history.map((item, i) => <li key={i}><div><code title={item.query}>{item.query}</code>
           <small>{item.language} · {item.status}{t(' · 版本 {0} · {1}', item.model_revision.slice(0, 10), new Date(item.at).toLocaleString(locale))}</small></div>

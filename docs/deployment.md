@@ -87,7 +87,7 @@ docker compose -f tests/production-compose.yml down -v
 On Debian 12, install Rust 1.95 or later, a native C/C++ toolchain, binutils, LLD, Git, and Node.js 24. From a clean checkout, run:
 
 ```sh
-RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.10 dist
+RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.11 dist
 ```
 
 Build natively on each target architecture. For cross-compilation, install the corresponding Rust target, Debian 12 target system libraries and cross linker, then set `GRAPHLAKE_BUILD_TARGET` to `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. The script checks the architecture, embedded source version, and glibc baseline and writes an accompanying source archive and checksums.

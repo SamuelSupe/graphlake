@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefO
 import { Box, Minus, Move, Plus, RotateCcw, Waypoints, X } from 'lucide-react';
 import { CanvasVertex } from './CanvasVertex';
 import { endpoint, type Model, type Selection } from './model';
-import { canvasColumns, connectedNodeOrder, edgeCurve, pinOf, placeNodes, pointOf, pointOn, type CanvasLayout, type Curve, type Point } from './modelCanvasGeometry';
+import { canvasColumns, canvasRowPitch, connectedNodeOrder, edgeCurve, modelEdges, pinOf, placeNodes, pointOf, pointOn, type CanvasLayout, type Curve, type Point } from './modelCanvasGeometry';
 import { useTheme } from './theme';
 import './modelCanvas.css';
 
@@ -20,7 +20,7 @@ type Editing = {
   pick: (node: string) => void;
   cancel: () => void;
 };
-const tones = ['#2563eb', '#0d9488', '#6366f1', '#d97706', '#059669', '#db2777'];
+const tones = ['#1659e8', '#008576', '#6562ca', '#b75f12', '#15718e', '#c44475'];
 
 function drawCurve(context: CanvasRenderingContext2D, points: Curve, color: string, weight: number, preview = false) {
   const [from, c1, c2, to] = points;
@@ -100,9 +100,9 @@ export default function GraphCanvas({ model, selected, select, editing, viewStat
     name, from: endpoint(edge.from).node, to: endpoint(edge.to).node,
   })), [model.edges]);
   const order = useMemo(() => layout === 'spread' ? connectedNodeOrder(names, links) : names, [names, links, layout]);
-  const width = Math.max(264, size.width);
+  const width = Math.max(names.length > 2 && links.length ? 348 : 264, size.width);
   const columns = canvasColumns(width);
-  const height = Math.max(280, Math.ceil(names.length / columns) * 124 + 95, size.height);
+  const height = Math.max(280, Math.ceil(names.length / columns) * canvasRowPitch(columns) + 95, size.height);
   const positions = editing?.positions;
   const movePreview = enabled && !connection ? moving : undefined;
   const points = useMemo(() => {
@@ -114,57 +114,7 @@ export default function GraphCanvas({ model, selected, select, editing, viewStat
     return result;
   }, [order, width, height, columns, layout, positions, movePreview]);
 
-  const { lanes, curves } = useMemo(() => {
-    const pairTotals = new Map<string, number>();
-    for (const { from, to } of links) {
-      if (!points.has(from) || !points.has(to) || from === to) continue;
-      const pair = JSON.stringify([from, to].sort());
-      pairTotals.set(pair, (pairTotals.get(pair) ?? 0) + 1);
-    }
-    const lanes = new Map<string, number>();
-    const curves: { name: string; points: Curve; labelBelow: boolean; style: { left: number; top: number } }[] = [];
-    for (const { name, from, to } of links) {
-      const a = points.get(from);
-      const b = points.get(to);
-      if (!a || !b) continue;
-      const pair = JSON.stringify([from, to].sort());
-      const lane = lanes.get(pair) ?? 0;
-      lanes.set(pair, lane + 1);
-      const loop = from === to;
-      const total = loop ? 1 : pairTotals.get(pair) ?? 1;
-      let bendOverride: number | undefined;
-      let outward = 1;
-      if (!loop && total > 1) {
-        const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
-        const midX = (a[0] + b[0]) / 2, midY = (a[1] + b[1]) / 2;
-        outward = (-dy / len) * (midX - width / 2) + (dx / len) * (midY - height / 2) >= 0 ? 1 : -1;
-        bendOverride = total === 2
-          ? (lane === 0 ? 0 : outward * 90)
-          : (lane === 0 ? 0 : Math.min(108, Math.ceil(lane / 2) * 68) * (lane % 2 === 1 ? outward : -outward));
-      }
-      const curve = edgeCurve(a, b, height, lane, loop, from > to, undefined, bendOverride);
-      const chordMidY = (a[1] + b[1]) / 2;
-      const curveMidY = pointOn(curve, .5)[1];
-      let labelBelow = loop && a[1] <= height / 2;
-      let pos = .47;
-      if (!loop && total === 2) {
-        pos = lane === 0 ? .33 : .54;
-        if (Math.abs(b[0] - a[0]) > Math.abs(b[1] - a[1])) {
-          const outer = edgeCurve(a, b, height, 1, false, from > to, undefined, outward * 90);
-          const outerDown = pointOn(outer, .5)[1] > chordMidY;
-          labelBelow = lane === 0 ? !outerDown : outerDown;
-        } else {
-          labelBelow = lane === 1;
-        }
-      } else if (!loop && total > 2) {
-        pos = .32 + (lane / (total - 1)) * .28;
-        labelBelow = curveMidY > chordMidY + 8;
-      }
-      const [x, y] = pointOn(curve, pos);
-      curves.push({ name, points: curve, labelBelow, style: { left: x, top: labelBelow ? y + 6 : y - 6 } });
-    }
-    return { lanes, curves };
-  }, [links, points, width, height]);
+  const { lanes, curves } = useMemo(() => modelEdges(links, points, width, height), [links, points, width, height]);
   const from = connection?.from;
   const origin = from === undefined ? undefined : points.get(from);
   const target = previewTarget === undefined ? undefined : points.get(previewTarget);
@@ -174,6 +124,7 @@ export default function GraphCanvas({ model, selected, select, editing, viewStat
     from === previewTarget, !!previewTarget && from! > previewTarget, target ? undefined : 0) : undefined,
   [origin, destination, height, lanes, from, previewTarget, target]);
   const selectedEdge = selected?.section === 'edges' ? selected.name : undefined;
+  const selectedNode = selected?.section === 'nodes' && points.has(selected.name) ? selected.name : undefined;
 
   useLayoutEffect(() => {
     const surface = canvas.current;
@@ -190,11 +141,11 @@ export default function GraphCanvas({ model, selected, select, editing, viewStat
     const accent = style.getPropertyValue('--accent').trim();
     const line = style.getPropertyValue('--graph-line').trim();
     for (const curve of curves) {
-      const current = selectedEdge === curve.name;
+      const current = selectedEdge === curve.name || selectedNode === curve.from || selectedNode === curve.to;
       drawCurve(context, curve.points, current ? accent : line, current ? 2.3 : 1.6);
     }
     if (preview) drawCurve(context, preview, accent, 2, true);
-  }, [width, height, curves, selectedEdge, preview, theme]);
+  }, [width, height, curves, selectedEdge, selectedNode, preview, theme]);
 
   function stagePoint(x: number, y: number): Point {
     const rect = stage.current?.getBoundingClientRect();
@@ -213,7 +164,6 @@ export default function GraphCanvas({ model, selected, select, editing, viewStat
     viewport.current?.scrollTo(0, 0);
   }
 
-  const selectedNode = selected?.section === 'nodes' && points.has(selected.name) ? selected.name : undefined;
   const instructions = placing ? t('点击画布空白处放置 {0}', placing)
     : connection ? from ? t('起点：{0}。请选择终点，支持自环。', from) : t('请选择连线起点。')
     : t('拖动节点调整布局，点节点旁的「＋」开始连线。');
@@ -258,6 +208,8 @@ export default function GraphCanvas({ model, selected, select, editing, viewStat
         }}>
         <canvas ref={canvas} aria-hidden="true" style={{ width, height }} />
         {curves.map(curve => select ? <button type="button" key={curve.name} className="graph-edge" style={curve.style}
+            title={curve.from + ' → ' + curve.name + ' → ' + curve.to}
+            data-connected={selectedNode === curve.from || selectedNode === curve.to || undefined}
             data-label-below={curve.labelBelow || undefined}
             disabled={!!connection || !!placing}
             aria-pressed={selectedEdge === curve.name}
@@ -281,6 +233,7 @@ export default function GraphCanvas({ model, selected, select, editing, viewStat
       </div> : <div className="canvas-empty"><Box size={25} aria-hidden="true" /><span>{t('暂无节点')}</span></div>}
     </div></div>
     {names.length > 0 && <div className="canvas-controls">
+      <span className="canvas-totals">{t('节点 {0} · 边 {1}', names.length, links.length)}</span>
       <label>{t('布局')}<select aria-label={t('画布布局')} value={layout} onChange={event => arrange(event.target.value as CanvasLayout)}>
         <option value="spread">{t('自动布局')}</option><option value="grid">{t('网格')}</option>
       </select></label>

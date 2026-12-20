@@ -1,6 +1,6 @@
 import { locale, t } from './locale.ts';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { Plus, RefreshCw, X } from 'lucide-react';
+import { Activity, DatabaseBackup, Plug, ScrollText, Plus, RefreshCw, X } from 'lucide-react';
 import { api, errorText, type ModelSummary } from './api';
 import { ModelHealth } from './ModelHealth';
 import BackupStatus from './BackupStatus';
@@ -14,6 +14,7 @@ const tabs = [
   ['backup', t('备份与恢复'), t('备份')],
   ['mcp', t('MCP 服务'), 'MCP'],
 ] as const;
+const tabIcons = { telemetry: ScrollText, health: Activity, backup: DatabaseBackup, mcp: Plug };
 export type SettingsTab = typeof tabs[number][0];
 
 type Signal = 'metrics' | 'logs' | 'traces';
@@ -127,18 +128,21 @@ export default function Settings({ models, locked, onDirty, openModel, initialTa
       {(dirty || mcpDirty) && <span className="dirty"><i />{t('未保存')}</span>}
     </header>
     <div className="workspace-tabs settings-tabs" role="tablist" aria-label={t('运行配置分类')}>
-      {tabs.map(([key, label, compactLabel], index) => <button key={key} id={tabButton(key)} type="button" role="tab"
+      {tabs.map(([key, label, compactLabel], index) => {
+        const Icon = tabIcons[key];
+        return <button key={key} id={tabButton(key)} type="button" role="tab"
         autoFocus={key === 'mcp' && initialTab === 'mcp'}
         aria-label={label} aria-controls={tabPanel(key)} aria-selected={key === tab} tabIndex={key === tab ? 0 : -1} onClick={() => setTab(key)} onKeyDown={event => {
-          const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length
-            : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
+          const next = (event.key === 'ArrowRight' || event.key === 'ArrowDown') ? (index + 1) % tabs.length
+            : (event.key === 'ArrowLeft' || event.key === 'ArrowUp') ? (index + tabs.length - 1) % tabs.length
             : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null;
           if (next === null) return;
           event.preventDefault();
           const key = tabs[next][0];
           setTab(key);
           document.getElementById(tabButton(key))?.focus();
-        }}><span className="label-full">{label}</span><span className="label-compact">{compactLabel}</span></button>)}
+        }}><Icon size={16} aria-hidden="true" /><span className="label-full">{label}</span><span className="label-compact">{compactLabel}</span></button>;
+      })}
     </div>
     {(!config || !snapshot) && <section {...panel('telemetry')} aria-busy={loading}>
       <div className="settings-workspace">

@@ -1,14 +1,14 @@
 import { t } from './locale.ts';
 import { memo, useDeferredValue, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
-import { CircleHelp, Crosshair, Maximize, Minus, Plus, RotateCcw, X } from 'lucide-react';
+import { Box, CircleHelp, Crosshair, Maximize, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import { api, ApiError, errorText, type ExplorationMatch, type ExplorationSearch, type GraphElement, type GraphExploration, type GraphSchema, type NeighborFilter, type QueryGraphPage, type QueryResult } from './api';
 import { GraphSearchMatches } from './GraphSearchMatches';
 import { GraphLegend } from './GraphLegend';
 import { NeighborControls } from './NeighborControls';
-import { appendGraph, combineVersions, focusNeighborhood, graphLabel, graphType, maxElements, mergePage, removeElement, searchCanvas, visibleGraphElements } from './graphExploration';
+import { appendGraph, combineVersions, focusNeighborhood, graphCaption, graphLabel, graphType, maxElements, mergePage, removeElement, searchCanvas, visibleGraphElements } from './graphExploration';
 import { edgeCurve, edgeLanes, forceVertexLimit, packPaths, positions, scene, type Layout, type Point } from './graphLayout';
 
-const tones = ['#2563eb', '#0d9488', '#6366f1', '#d97706', '#059669', '#db2777'];
+const tones = ['#15718e', '#008576', '#6562ca', '#1659e8', '#b75f12', '#c44475'];
 const layoutNames = { radial: t('径向布局'), layered: t('分层布局'), force: t('力导向布局') } as const;
 const minZoom = .005;
 const clampZoom = (value: number) => Math.max(minZoom, Math.min(4, value));
@@ -118,6 +118,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
   const isStale = page.model_revision !== activeRevision && !page.csr_generation;
   const color = (label: string) => tones[Array.from(label).reduce((hash, char) => (hash * 31 + char.codePointAt(0)!) % tones.length, 0)];
   const labelFor = (element: GraphElement) => graphLabel(element, displayLabels.get(graphType(element)));
+  const captionFor = (element: GraphElement) => graphCaption(element, displayLabels.get(graphType(element)));
   const accessibleLabel = (element: GraphElement) => {
     const name = labelFor(element);
     return (element.kind === 'node' ? t('节点 ') : t('边 ')) + element.label + ' [' + element.key.join(', ') + ']'
@@ -590,7 +591,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
     detailsInvoker.current?.focus();
   }}>
     <div className="explorer-toolbar">
-      <span className="explorer-count" aria-live="polite">{nodes}{t(' 个节点 · {0} 条边', edges)}
+      <span className="explorer-count" aria-live="polite">{t('节点 {0} · 边 {1}', nodes, edges)}
         {visibleElements.length < elements.length && t(' · 已隐藏 {0} 个元素', (elements.length - visibleElements.length))}</span>
       <button className="icon-button" aria-label={t('图探索帮助')} aria-expanded={help} onClick={() => setHelp(!help)}><CircleHelp size={18} /></button>
       <label className="explorer-layout"><span className="sr-only">{t('结果图布局')}</span><select value={layout} onChange={event => {
@@ -713,11 +714,13 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
           {vertices.map(element => {
             const position = point(element.id);
             return <button className={'explorer-node ' + element.kind + (matched.has(element.id) ? ' matched' : '')} aria-label={accessibleLabel(element)}
+              data-label-above={layout === 'radial' && graph.vertices.length === 3 && position.y < 0 || undefined}
               key={element.id} aria-pressed={selected === element.id} style={{ left: position.x, top: position.y, '--element-color': color(element.label) } as React.CSSProperties}
               onClick={() => choose(element)} onPointerDown={event => { event.stopPropagation(); begin(event, element.id); }}
               onContextMenu={event => { event.preventDefault(); choose(element); }}>
-              <span className="explorer-node-dot" />{(!dense || selected === element.id || matches.length <= 12 && matched.has(element.id)) &&
-                <span className="explorer-node-label" title={accessibleLabel(element)}>{labelFor(element)}</span>}
+              <span className="explorer-node-dot">{!dense && element.kind === 'node' && <Box size={16} aria-hidden="true" />}</span>
+              {(!dense || selected === element.id || matches.length <= 12 && matched.has(element.id)) &&
+                <span className="explorer-node-label" title={accessibleLabel(element)}>{captionFor(element)}</span>}
             </button>;
           })}
           {edgeLabels.map(({ element, label }) => element && (selected === element.id ||
@@ -725,7 +728,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
              Math.abs(camera.y + label.y * camera.zoom) <= viewportHeight / 2 + 32)) &&
             <button className={'explorer-edge' + (matched.has(element.id) ? ' matched' : '')} key={element.id} style={{ left: label.x, top: label.y }}
             aria-label={accessibleLabel(element)} title={accessibleLabel(element)} aria-pressed={selected === element.id}
-            onClick={() => choose(element)}>{labelFor(element)}</button>)}
+            onClick={() => choose(element)}>{captionFor(element)}</button>)}
         </div>
         {!visibleElements.length && <p className="empty">{elements.length ? t('当前类型筛选隐藏了所有图元素。') : t('当前结果没有图元素。')}</p>}
       </div>

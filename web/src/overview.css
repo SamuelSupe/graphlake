@@ -1,8 +1,8 @@
-.overview { max-inline-size: 94rem; }
+.overview { max-inline-size: 88rem; }
 .overview-body {
   display: grid;
-  gap: 18px;
-  padding: 20px var(--gutter) 36px;
+  gap: 26px;
+  padding: 22px var(--gutter) 36px;
 }
 .overview-updated, .overview-service-details, .overview-service-title, .overview-section-heading h2, .overview-panel > h2 {
   display: flex;
@@ -17,7 +17,7 @@
 }
 .overview button[aria-disabled="true"] { cursor: default; opacity: .55; }
 
-.overview-service, .overview-stat, .overview-panel {
+.overview-stats, .overview-panel {
   min-inline-size: 0;
   padding: 18px 20px;
   border: 1px solid var(--line);
@@ -33,37 +33,15 @@
   gap: 8px 14px;
 }
 
-/* Service Status Hero Card */
 .overview-service {
-  padding: clamp(18px, 1.8vw, 24px);
-  min-block-size: 5.5rem;
-  color: var(--ink);
-  border-inline-start: 3.5px solid var(--line-strong);
+  padding-block-end: 18px; border-bottom: 1px solid var(--line);
 }
-.overview-service[data-tone="ok"] { border-inline-start-color: var(--success); }
-.overview-service[data-tone="warning"] { border-inline-start-color: var(--warning); border-color: var(--warning-line); }
-.overview-service[data-tone="error"] { border-inline-start-color: var(--danger); border-color: var(--danger-line); }
-.overview-service .overview-service-icon {
-  background: var(--tint); color: var(--accent);
-  border: 1px solid var(--accent-line); border-radius: var(--radius-md);
-}
-.overview-service[data-tone="ok"] .overview-service-icon {
-  background: var(--lake-tint); color: var(--lake); border-color: var(--lake-line);
-}
-.overview-service .overview-service-title h2 { font: 700 1.15rem/1.3 var(--display); letter-spacing: -.02em; }
-.overview-service .overview-unavailable { color: var(--warning); }
-.overview-service-title { flex-wrap: wrap; gap: 10px 14px; }
-.overview-service-title p { margin-block-start: 2px; font-size: .8125rem; }
-.overview-service-icon {
-  display: grid; place-items: center; flex: none;
-  inline-size: 44px; block-size: 44px; border-radius: var(--radius-md);
-}
-.overview-service-details { gap: 8px; }
-.overview-service-details > span {
-  padding: 4px 10px; border-radius: var(--radius-pill);
-  background: var(--panel); border: 1px solid var(--line);
-  color: var(--ink-2); font-size: .78rem; font-weight: 500;
-}
+.overview-service-title { flex-wrap: wrap; gap: 10px; }
+.overview-service-icon { display: grid; place-items: center; color: var(--muted); }
+.overview-service .overview-service-title h2 { font-size: .875rem; font-weight: 550; color: var(--ink-2); }
+.overview-service-details { gap: 0; }
+.overview-service-details > span { color: var(--muted); font-size: .8rem; }
+.overview-service-details > span + span::before { content: "·"; margin-inline: 10px; }
 .overview-service > p { flex-basis: 100%; }
 
 /* Attention Strip */
@@ -77,7 +55,7 @@
 .overview-attention a { min-block-size: 30px; color: inherit; font-weight: 600; text-underline-offset: 3px; }
 
 .overview :is(#overview-models, #overview-metrics, #overview-telemetry, #overview-backups) { scroll-margin-block-start: 72px; }
-.overview h2 { font-size: 1rem; font-weight: 700; letter-spacing: -.015em; }
+.overview h2 { font-size: 1.01rem; font-weight: 610; letter-spacing: -.018em; }
 .overview-section-heading h2 svg, .overview-panel > h2 svg { color: var(--accent); }
 
 .overview-status {
@@ -92,19 +70,17 @@
 
 .overview-load, .overview-side, .overview-panel, .overview-rows { display: grid; align-content: start; gap: 14px; }
 
-/* 4-Column Runtime Stat Cards */
-.overview-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; }
-.overview-stat {
-  padding: 16px 18px;
-  transition: border-color 140ms var(--ease);
+.overview-stats {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 0; padding: 0;
 }
-.overview-stat:hover { border-color: var(--line-strong); }
-.overview-stat dt { color: var(--muted); font-size: .78rem; font-weight: 600; }
+.overview-stat { position: relative; padding: 20px 24px; }
+.overview-stat + .overview-stat { border-inline-start: 1px solid var(--line); }
+.overview-stat dt { color: var(--ink-2); font-size: .825rem; font-weight: 520; }
 .overview-stat dd:not(.overview-stat-detail) {
   margin-block: 6px 4px;
   font-size: clamp(1.6rem, 2.5vw, 2rem);
-  font-weight: 700;
-  line-height: 1.1;
+  font-weight: 570;
+  line-height: 1.16;
   letter-spacing: -.03em;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
@@ -155,7 +131,9 @@
 }
 @media (max-width: 650px) {
   .overview-body { padding-block-start: 16px; gap: 14px; }
-  .overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-stat:nth-child(odd) { border-inline-start: none; }
+  .overview-stat:nth-child(n+3) { border-block-start: 1px solid var(--line); }
   .overview-stat { padding: 14px; }
   .overview-side, .trend-grid { grid-template-columns: minmax(0, 1fr); }
 }

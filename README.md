@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/SamuelSupe/graphlake/releases/latest"><strong>Download for Linux</strong></a> ·
+  <a href="https://graphlake-docs.pages.dev/docs/">Documentation</a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="docs/deployment.md">Deployment</a> ·
   <a href="docs/reference.zh-CN.md">中文技术参考</a>
@@ -17,7 +18,7 @@ Build a graph over existing tables, query it with **Cypher**, **SQL**, or **Grem
 
 [![English GraphLake Query workbench showing three accounts and four transfers](docs/images/query-workbench-en.jpg)](docs/images/query-workbench-en.jpg)
 
-*The Cypher workbench displays the accounts and transfers from the built-in Parquet demo.*
+*The Parquet demo returns three accounts and four transfers. The screenshot shows an earlier console layout.*
 
 ## Try the Parquet demo
 
@@ -42,7 +43,13 @@ The result is account `30`, with two paths and a sum of `600` across their final
 | **Sync locally** | Load selected source columns into managed Parquet tables and refresh them incrementally by key and watermark. |
 | **Operate** | Manage users, service accounts, and model-level roles. Collect audit events, Prometheus metrics, and OTLP signals. Restore from an off-site checkpoint. |
 
-The browser console defaults to English and supports Simplified Chinese. Choose an interface language on the sign-in page or in the main navigation. The browser remembers your choice. Use the theme switch in the main navigation to choose a light or dark appearance. Open a model to access its Graph Models, Data Sources, and Query workspaces.
+## Explore the console
+
+In an empty catalog, try the built-in order example to see who placed an order and who paid for it. Select an order and expand its source records. The example runs in the browser and needs no connection credentials.
+
+In **Graph Models**, press `/` to find a model, or switch between the list and card views. Open a model to search its structure, inspect mappings in **Data Sources**, or run a sample in **Query**. The [quickstart](docs/quickstart.md#open-the-workbench) walks through a transfer query and its graph and table results.
+
+The browser remembers your language and theme. Choose English or Simplified Chinese on the sign-in page or in the top navigation. On narrow screens, open the menu beside GraphLake.
 
 ## Local tables and data sync
 

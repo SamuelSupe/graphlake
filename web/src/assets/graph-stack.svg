@@ -1,0 +1,61 @@
+<svg viewBox="0 0 760 760" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#1646aa" stop-opacity=".86"/>
+      <stop offset=".55" stop-color="#122e6e" stop-opacity=".93"/>
+      <stop offset="1" stop-color="#10425e" stop-opacity=".85"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2=".3">
+      <stop stop-color="#436bff"/><stop offset=".48" stop-color="#94dfff"/><stop offset="1" stop-color="#21ebd4"/>
+    </linearGradient>
+    <radialGradient id="glow"><stop stop-color="#30c9ff" stop-opacity=".85"/><stop offset="1" stop-color="#37a0ff" stop-opacity="0"/></radialGradient>
+    <pattern id="grid" width="60" height="34" patternUnits="userSpaceOnUse">
+      <path d="M0 17 30 0 60 17 30 34Z" stroke="#7cb6ff" stroke-width=".65" opacity=".4"/>
+      <circle cx="30" cy="0" r="1" fill="#b1f2ff"/>
+    </pattern>
+    <pattern id="dots" width="30" height="17" patternUnits="userSpaceOnUse">
+      <path d="M0 8.5h.1M15 0h.1" stroke="#9efcff" stroke-width="2.5" stroke-linecap="round" opacity=".76"/>
+    </pattern>
+    <path id="sheet" d="m-276-8 261-148q15-8 30 0L276-8q14 8 0 16L15 156q-15 8-30 0L-276 8q-14-8 0-16Z"/>
+    <g id="layer">
+      <use href="#sheet" y="9" fill="#0d214b" stroke="#3977f4" stroke-opacity=".78" />
+      <use href="#sheet" fill="url(#glass)" stroke="url(#edge)" stroke-width="1.6"/>
+    </g>
+    <g id="vertex">
+      <circle r="44" fill="url(#glow)" opacity=".8"/>
+      <ellipse rx="25" ry="14" stroke="#adfaff" opacity=".7"/>
+      <ellipse rx="15" ry="8.5" fill="#1ce2ed"/>
+      <ellipse rx="15" ry="8.5" cy="-4" fill="#b9fffd"/>
+      <ellipse rx="10" ry="5.6" cy="-4" fill="#4cf2e1"/>
+    </g>
+    <g id="table">
+      <rect x="-56" y="-39" width="112" height="80" fill="#103680" stroke="#5297ff" rx="4"/>
+      <path d="M-56-19H56M-56 1H56M-56 21H56M-15-18V40M25-18V40" stroke="#6caaed"/>
+      <rect x="-56" y="-39" width="112" height="20" rx="2" fill="#4a8eff"/>
+    </g>
+  </defs>
+  <g transform="translate(380 380)">
+    <g stroke="#3476e0" opacity=".4" stroke-dasharray="3 6">
+      <path d="M0-370v740M-285-204v410M285-204v410M-374-208l748 424M374-208l-748 424"/>
+      <ellipse rx="356" ry="202"/><ellipse cy="151" rx="329" ry="187"/>
+    </g>
+    <g transform="translate(0 148)">
+      <use href="#layer"/><use href="#sheet" fill="url(#grid)"/>
+      <g transform="matrix(.94 .532 -.94 .532 0 0)">
+        <use href="#table" x="-66" y="-55"/><use href="#table" x="66" y="-55"/>
+        <use href="#table" x="-66" y="55"/><use href="#table" x="66" y="55"/>
+      </g>
+    </g>
+    <use href="#layer"/><use href="#sheet" fill="url(#dots)"/>
+    <g stroke="#4edfe9" stroke-width="1.5" stroke-dasharray="4 6">
+      <path d="M-170 0V-154M-36 76V-78M150 20V-134M40-58V-212"/>
+    </g>
+    <g transform="translate(0 -154)">
+      <use href="#layer"/><use href="#sheet" fill="url(#grid)"/>
+      <path d="M-170 0-32-8 40-58 150 20-36 76-32-8 150 20M-36 76-170 0 40-58" stroke="url(#edge)" stroke-width="3.5" stroke-linejoin="round"/>
+      <use href="#vertex" x="-170"/><use href="#vertex" x="40" y="-58"/>
+      <use href="#vertex" x="-36" y="76"/><use href="#vertex" x="150" y="20"/>
+      <use href="#vertex" transform="translate(-32 -8) scale(1.35)"/>
+    </g>
+  </g>
+</svg>

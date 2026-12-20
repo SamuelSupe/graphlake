@@ -1,7 +1,7 @@
 import { diagnosticText, t } from './locale.ts';
 import type { useMutations } from './Mutations';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Braces, Box, Database, GitCommitHorizontal, History, List, Pencil, Plus, RefreshCw, Save, ShieldCheck, Upload, Waypoints, X } from 'lucide-react';
+import { Braces, Box, Database, GitCommitHorizontal, History, PanelLeft, Pencil, Plus, RefreshCw, Save, ShieldCheck, Upload, Waypoints, X } from 'lucide-react';
 import { api, ApiError, errorText, type BusinessStatus, type Column, type ImpactReport, type ModelSummary, type SavedModel, type Validation, type ValidationSite } from './api';
 import { BusinessImpact, impactLabels, type ImpactTarget } from './BusinessImpact';
 import { BusinessTasks } from './BusinessTasks';
@@ -23,6 +23,7 @@ import { useModelDraft } from './useModelDraft';
 import { setupIssue } from './modelWorkflow';
 import { Modal, NameDialog, StatusLabel } from './ui';
 import { ModelWorkspaceHeader } from './ModelWorkspaceHeader';
+import { ModelOutline } from './ModelOutline';
 import { WorkspaceTools } from './WorkspaceTools';
 
 export type Workspace = 'graph' | 'catalogs' | 'query';
@@ -50,6 +51,7 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
   const [saved, setSaved] = useState(initial);
   const { yaml, current, preview, setYaml, editText, inspectCurrent } = useModelDraft(initial?.yaml ?? '');
   const [yamlMode, setYamlMode] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(true);
   const [selection, setSelection] = useState<Selection>();
   const [positions, setPositions] = useState(() => canvasLayouts.get(id) ?? new Map<string, Point>());
   const [connection, setConnection] = useState<CanvasConnection>();
@@ -524,11 +526,10 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
     </fieldset>
   </aside>;
 
-  const canvasBrowseActions = workspace === 'graph' && model && saved && <>
-    <button className="tool-button" onClick={() => setModal('nodes-list')}><List size={16} aria-hidden="true" />{t('节点 ')}<span className="tool-count">{nodeNames.length}</span></button>
-    <button className="tool-button" onClick={() => setModal('edges-list')}><List size={16} aria-hidden="true" />{t('边 ')}<span className="tool-count">{Object.keys(model.edges).length}</span></button>
-    {allow.configure && <button className="tool-button" disabled={!saved.revision} onClick={() => setLocalTables(true)}><Database size={16} aria-hidden="true" />{t('本地表')}</button>}
-  </>;
+  function selectMapping(next?: Selection) {
+    if (next) inspectorInvoker.current = document.activeElement as HTMLElement;
+    setSelection(next);
+  }
 
   const modelSwitcher = !!saved?.revision && otherModels.length > 0 && <label className="model-switch">
     <span className="sr-only">{t('切换图模型')}</span>
@@ -558,19 +559,17 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
       rename={workspace === 'graph' && preview.model && allow.edit && <button className="icon-button" type="button"
         aria-label={t('编辑模型名称')} title={t('编辑模型名称')} disabled={busy || !!yamlError}
         onClick={() => { if (inspectCurrent().model) setModal('title'); }}><Pencil size={15} aria-hidden="true" /></button>}
-      status={dirtyLabel || (workspace !== 'query' && draftPending && <span className="dirty"><i />{t('草稿待发布')}</span>)}
-      action={workspace === 'catalogs' && model && allow.configure && allow.edit && <button className="button primary catalog-add" type="button"
-        disabled={!!busy} aria-haspopup="dialog" onClick={openSource}><Plus size={16} aria-hidden="true" />{t('添加数据源')}</button>} />
+      status={dirtyLabel || (workspace !== 'query' && draftPending && <span className="dirty"><i />{t('草稿待发布')}</span>)} />
     {saved?.archive_error && <p className="notice error" role="alert">{diagnosticText(saved.archive_error)}{' '}
       <button className="button compact" onClick={() => setModal('versions')}>{t('查看版本历史')}</button>
     </p>}
     {workspace !== 'graph' && !(workspace === 'catalogs' && inspectorSelection) && notices}
     {workspace === 'catalogs' && model && saved && <div className="catalog-workspace">
       <div className="catalog-controls">
-        {allow.configure && <button className="button compact" disabled={!saved.revision} onClick={() => setLocalTables(true)}>{t('本地表与同步')}</button>}
-        <button className="button compact" disabled={!dirty || busy || !!incomplete} title={incomplete?.message} onClick={() => void save()}>{saving ? t('保存中…') : t('保存草稿')}</button>
-        {publishAction}
+        {allow.configure && <button className="tool-button catalog-sync" disabled={!saved.revision} onClick={() => setLocalTables(true)}><Database size={15} aria-hidden="true" />{t('本地表与同步')}</button>}
         {status !== 'unchecked' && (!validation?.error || status === 'passed') && <span role="status"><StatusLabel status={status} text={statusText} /></span>}
+        <button className="tool-button" disabled={!dirty || busy || !!incomplete} title={incomplete?.message} onClick={() => void save()}><Save size={15} aria-hidden="true" />{saving ? t('保存中…') : t('保存草稿')}</button>
+        {publishAction}
         <WorkspaceTools>
           {reviewAction}
           <button type="button" className="tool-button" disabled={busy} onClick={() => void validate()}><ShieldCheck size={16} aria-hidden="true" />{checking ? t('正在校验…') : t('校验结构')}</button>
@@ -582,7 +581,8 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
         </WorkspaceTools>
       </div>
       {businessStatus}
-      <Catalogs model={model} search={catalogSearch} setSearch={setCatalogSearch} selected={catalogSelection} configure={name => {
+      <Catalogs model={model} search={catalogSearch} setSearch={setCatalogSearch} selected={catalogSelection}
+        add={allow.configure && allow.edit ? openSource : undefined} busy={!!busy} configure={name => {
         inspectorInvoker.current = document.activeElement as HTMLElement;
         setCatalogSelection(name);
       }} browse={setBrowsing} openMapping={selection => locate({ selection, control: 'mapping', caption: t('数据映射') })} />
@@ -597,6 +597,8 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
     {loading ? <p className="empty" role="status">{t('正在读取配置…')}</p>
       : saved && workspace === 'graph' ? <div className="graph-workspace">
         <div className="graph-command-bar" role="group" aria-label={t('建模工具栏')}>
+          {!showingYaml && <button className="icon-button outline-toggle" type="button" title={t('切换结构面板')} aria-label={t('切换结构面板')}
+            aria-expanded={outlineOpen} onClick={() => setOutlineOpen(value => !value)}><PanelLeft size={17} aria-hidden="true" /></button>}
           <div className="model-view-switch" role="group" aria-label={t('模型编辑视图')}>
             <button type="button" className="tool-button" aria-pressed={!showingYaml} disabled={!!yamlError}
               onClick={() => { if (inspectCurrent().model) setYamlMode(false); }}>
@@ -606,15 +608,27 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
               <Braces size={16} aria-hidden="true" />YAML
             </button>
           </div>
+          {!showingYaml && model && <div className="graph-toolbar" role="group" aria-label={t('画布工具')}>
+            {allow.edit && <>
+              <button ref={addNodeButton} className="tool-button add-node-button" disabled={busy} onClick={() => setModal('nodes')}><Plus size={16} aria-hidden="true" />{t('添加节点')}</button>
+              <button type="button" className="tool-button" disabled={!canConnect} aria-pressed={!!connecting}
+                onClick={() => setConnection(connecting ? undefined : {})}><Waypoints size={16} aria-hidden="true" />{t('连线建边')}</button>
+            </>}
+            <WorkspaceTools label={t('浏览模型')}>
+              <button className="tool-button" onClick={() => setModal('nodes-list')}><Box size={16} aria-hidden="true" />{t('节点 ')}<span className="tool-count">{nodeNames.length}</span></button>
+              <button className="tool-button" onClick={() => setModal('edges-list')}><GitCommitHorizontal size={16} aria-hidden="true" />{t('边 ')}<span className="tool-count">{Object.keys(model.edges).length}</span></button>
+              {allow.configure && <button className="tool-button" disabled={!saved.revision} onClick={() => setLocalTables(true)}><Database size={16} aria-hidden="true" />{t('本地表')}</button>}
+            </WorkspaceTools>
+          </div>}
           <div className="graph-draft-actions">
+            {status !== 'unchecked' && (!validation?.error || status === 'passed') && <span className="draft-status graph-status" role="status"><StatusLabel status={status} text={statusText} /></span>}
+            <button type="button" className="tool-button" disabled={!saved.revision || activating} onClick={() => setModal('versions')}><History size={16} aria-hidden="true" />{t('版本历史')}</button>
             {allow.edit && (showingYaml || saved.active_revision) &&
               <button className="tool-button" disabled={!!yamlError || !dirty || busy || !!incomplete} title={incomplete?.message || yamlError}
                 onClick={() => void save()}><Save size={16} aria-hidden="true" />{saving ? t('保存中…') : t('保存草稿')}</button>}
             {showingYaml && allow.edit && <button className="tool-button" disabled={busy || !!yamlError}
               onClick={() => void validate()}><ShieldCheck size={16} aria-hidden="true" />{checking ? t('正在校验…') : t('校验结构')}</button>}
             {(showingYaml || saved.active_revision || !allow.edit) && publishAction}
-            <button type="button" className="tool-button" disabled={!saved.revision || activating} onClick={() => setModal('versions')}><History size={16} aria-hidden="true" />{t('版本历史')}</button>
-            {status !== 'unchecked' && (!validation?.error || status === 'passed') && <span className="draft-status graph-status" role="status"><StatusLabel status={status} text={statusText} /></span>}
             <WorkspaceTools key={showingYaml ? 'yaml' : 'canvas'}>
               {!showingYaml && allow.configure && initial && <button type="button" className="tool-button" onClick={openSource}>
                 <Database size={16} aria-hidden="true" />{t('添加数据源')}
@@ -641,22 +655,12 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
         {showingYaml ? <ModelYamlEditor id={id} yaml={yaml} error={yamlError} errorLine={current?.line} editable={allow.edit} busy={busy}
           change={changeText} />
         : model && <div className="graph-body">
-          <div className="graph-toolbar" role="group" aria-label={t('画布工具')}>
-            {allow.edit && <>
-              <button ref={addNodeButton} className="tool-button add-node-button" disabled={busy} onClick={() => setModal('nodes')}><Plus size={16} aria-hidden="true" />{t('添加节点')}</button>
-              <button type="button" className="tool-button" disabled={!canConnect} aria-pressed={!!connecting}
-                onClick={() => setConnection(connecting ? undefined : {})}><Waypoints size={16} aria-hidden="true" />{t('连线建边')}</button>
-            </>}
-            <div className="graph-label-actions">
-              <div className="canvas-browse-buttons">{canvasBrowseActions}</div>
-              <WorkspaceTools label={t('浏览模型')}>{canvasBrowseActions}</WorkspaceTools>
-            </div>
-          </div>
+          {outlineOpen && <ModelOutline model={model} selected={selected} connecting={!!connecting}
+            select={next => connecting ? pickEndpoint(next.name) : selectMapping(next)}
+            add={allow.edit && !busy && !connecting ? section => { setEdgeEnds(undefined); setModal(section); } : undefined}
+            localTables={allow.configure && saved.revision ? () => setLocalTables(true) : undefined} />}
           <Suspense fallback={<div className="canvas-panel"><p className="empty" role="status">{t('正在打开画布…')}</p></div>}>
-          <GraphCanvas model={model} selected={selected} viewState={canvasView} select={next => {
-            if (next) inspectorInvoker.current = document.activeElement as HTMLElement;
-            setSelection(next);
-          }} editing={allow.edit ? {
+          <GraphCanvas model={model} selected={selected} viewState={canvasView} select={selectMapping} editing={allow.edit ? {
             enabled: canConnect,
             positions,
             move: moveNode,

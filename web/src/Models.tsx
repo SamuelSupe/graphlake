@@ -4,12 +4,12 @@ import { Activity, ArrowRight, Box, CircleAlert, Database, GitFork, LayoutGrid, 
 import type { ModelSummary } from './api';
 import { AppLink, modelPath } from './AppLink';
 import type { Workspace } from './Editor';
-import { Mark, StatusLabel } from './ui';
+import { StatusLabel } from './ui';
 
 const FirstModel = lazy(() => import('./FirstModel'));
 
 const workspaces = {
-  graph: { title: t('图模型'), description: t('连接数据，构建关系，发布后即可查询。') },
+  graph: { title: t('图模型'), description: '' },
   catalogs: { title: t('数据源'), description: t('选择模型，管理它的数据连接。') },
   query: { title: t('查询'), description: t('选择已发布的模型，开始探索数据。') },
 };
@@ -20,6 +20,24 @@ const filters = [
   { key: 'attention', label: t('需处理') },
 ] as const;
 export type Filter = typeof filters[number]['key'];
+
+const structure = [
+  { key: 'sources', label: t('数据源'), Icon: Database },
+  { key: 'nodes', label: t('节点标签'), Icon: Box },
+  { key: 'edges', label: t('边类型'), Icon: GitFork },
+] as const;
+
+function ModelGlyph() {
+  return <svg className="model-glyph" viewBox="0 0 32 32" width="32" height="32" fill="none" aria-hidden="true">
+    <path d="M6 18 15 6l11 8-6 12L6 18l20-4" stroke="currentColor" strokeWidth="1.55" />
+    <g stroke="currentColor" strokeWidth="1.8" fill="var(--surface)">
+      <circle cx="15" cy="6" r="3.3" />
+      <circle cx="20" cy="26" r="3.3" />
+    </g>
+    <circle cx="6" cy="18" r="4.4" fill="currentColor" />
+    <circle cx="26" cy="14" r="3.9" fill="var(--lake)" />
+  </svg>;
+}
 
 export type DirectoryState = { search: string; filter: Filter; scroll: number; view?: 'cards' | 'table'; returnFocus?: string };
 
@@ -39,7 +57,7 @@ export function Models({ models, error, refreshing, importError, workspace, navi
   connect: () => void;
   importModel: (file: File) => void; retry: () => void;
 }) {
-  const [view, setView] = useState(memory.view ?? 'cards');
+  const [view, setView] = useState(memory.view ?? 'table');
   const [search, updateSearch] = useState(memory.search);
   const setSearch = (value: string) => { memory.search = value; updateSearch(value); };
   const [filter, updateFilter] = useState<Filter>(memory.filter);
@@ -97,9 +115,7 @@ export function Models({ models, error, refreshing, importError, workspace, navi
 
   const metrics = [
     { label: t('模型总数'), Icon: Network, value: available?.length },
-    { label: t('数据源'), Icon: Database, value: available?.reduce((sum, model) => sum + model.sources, 0) },
-    { label: t('节点标签'), Icon: Box, value: available?.reduce((sum, model) => sum + model.nodes, 0) },
-    { label: t('边类型'), Icon: GitFork, value: available?.reduce((sum, model) => sum + model.edges, 0) },
+    ...structure.map(({ key, label, Icon }) => ({ label, Icon, value: available?.reduce((sum, model) => sum + model[key], 0) })),
   ];
 
   if (administrator && workspace === 'graph' && models?.length === 0 && !error) {
@@ -136,25 +152,25 @@ export function Models({ models, error, refreshing, importError, workspace, navi
   return <main className="workbench model-directory">
     <header className="directory-cover">
       <div className="directory-intro">
-        <div className="directory-heading"><h1>{title}</h1><p>{description}</p></div>
+        <div className="directory-heading"><h1>{title}</h1>{description && <p>{description}</p>}</div>
         {workspace === 'graph' && administrator && <div className="workspace-context">
-          <button className="button primary" onClick={create}><Plus size={16} aria-hidden="true" />{t('新建模型')}</button>
           <label className="button"><Upload size={16} aria-hidden="true" />{t('导入 YAML')}<input className="sr-only" type="file" accept=".yaml,.yml" onChange={event => {
             const file = event.target.files?.[0]; event.target.value = '';
             if (file) importModel(file);
           }} /></label>
+          <button className="button primary" onClick={create}><Plus size={16} aria-hidden="true" />{t('新建模型')}</button>
         </div>}
       </div>
       <dl className="directory-metrics" aria-label={t('可见模型的结构汇总')}>
         {metrics.map(({ label, Icon, value }) => <div key={label}>
-          <dt><Icon size={16} aria-hidden="true" />{label}</dt>
+          <dt><Icon size={15} aria-hidden="true" />{label}</dt>
           <dd>{value === undefined ? '—' : value.toLocaleString()}</dd>
         </div>)}
       </dl>
     </header>
     <section className="model-library" aria-labelledby="library-heading">
       <div className="library-heading">
-        <h2 id="library-heading">{t('模型目录')}</h2>
+        <h2 id="library-heading" className={workspace === 'query' ? '' : 'sr-only'}>{t('模型目录')}</h2>
         {workspace !== 'query' && <div className="model-filters" role="group" aria-label={t('按模型状态筛选')}>
           {statusFilters.map(item => <button key={item.key} aria-pressed={activeFilter === item.key}
             onClick={() => setFilter(item.key)}>{item.label}
@@ -195,7 +211,7 @@ export function Models({ models, error, refreshing, importError, workspace, navi
           </button>
         </div>
         <div className="library-views" role="group" aria-label={t('目录视图')}>
-          {([{ mode: 'cards', label: t('卡片视图'), Icon: LayoutGrid }, { mode: 'table', label: t('列表视图'), Icon: List }] as const)
+          {([{ mode: 'table', label: t('列表视图'), Icon: List }, { mode: 'cards', label: t('卡片视图'), Icon: LayoutGrid }] as const)
             .map(({ mode, label, Icon }) => <button type="button" key={mode} aria-label={label} title={label} aria-pressed={mode === view}
               onClick={() => { memory.view = mode; setView(mode); }}><Icon size={15} aria-hidden="true" /></button>)}
         </div>
@@ -214,16 +230,18 @@ export function Models({ models, error, refreshing, importError, workspace, navi
             : workspace === 'graph' && administrator && <button className="button primary" onClick={create}><Plus size={16} aria-hidden="true" />{t('新建模型')}</button>}
         </div>
         : <div className="panel-table directory" data-view={view}><table className="models-table" role="table" aria-label={title}>
-          <thead role="rowgroup"><tr role="row"><th scope="col">{t('模型')}</th><th scope="col">{t('模型结构')}</th><th scope="col">{t('发布状态')}</th><th scope="col">{t('草稿校验')}</th><th scope="col"><span className="sr-only">{t('操作')}</span></th></tr></thead>
+          <thead role="rowgroup"><tr role="row"><th scope="col">{t('模型')}</th>
+            {structure.map(({ key, label }) => <th key={key} scope="col">{label}</th>)}
+            <th scope="col">{t('发布状态')}</th><th scope="col">{t('草稿校验')}</th><th scope="col"><span className="sr-only">{t('操作')}</span></th>
+          </tr></thead>
           <tbody role="rowgroup">{filtered.map(model => <tr key={model.id} role="row" className="directory-row">
             <th scope="row" role="rowheader" className="directory-name"><AppLink id={'model-name-' + model.id} className="model-name" href={modelPath(model.id, workspace)} navigate={follow}>
-              <span className="model-icon"><Mark size={20} /></span><span>{model.name}<code className="model-id">{model.id}</code></span>
+              <ModelGlyph /><span>{model.name}<code className="model-id">{model.id}</code></span>
             </AppLink></th>
-            <td role="cell" className="directory-structure"><div className="model-counts">
-              <span>{t('数据源')} <strong>{model.sources}</strong></span>
-              <span>{t('节点标签')} <strong>{model.nodes}</strong></span>
-              <span>{t('边类型')} <strong>{model.edges}</strong></span>
-            </div></td>
+            {structure.map(({ key, label }) => <td key={key} role="cell" className={'directory-stat directory-' + key}>
+              <small className="directory-field-label" aria-hidden="true">{label}</small>
+              <strong>{model[key].toLocaleString()}</strong>
+            </td>)}
             <td role="cell" className="directory-release">
               <small className="directory-field-label">{t('发布状态')}</small>
               <span className={'release-label ' + (model.archive_error ? 'unavailable' : model.active_revision ? 'published' : '')}>

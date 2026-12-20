@@ -4,7 +4,7 @@ import { t } from './locale.ts';
 import { BrandLogo } from './ui';
 import './navigation.css';
 
-const compact = window.matchMedia('(max-width: 760px)');
+const compact = window.matchMedia('(max-width: 980px)');
 const supportsPopover = 'popover' in HTMLElement.prototype;
 
 function subscribe(changed: () => void) {

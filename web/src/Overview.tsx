@@ -178,8 +178,8 @@ export default function Overview({ active, openModel, openSettings }: Props) {
     <div className="overview-body">
       <section className="overview-service" data-tone={tone}>
         <div className="overview-service-title">
-          <span className="overview-service-icon"><Server size={22} aria-hidden="true" /></span>
-          <div><h2>{t('服务状态')}</h2><p className="muted">{t('当前服务入口')}</p></div>
+          <span className="overview-service-icon"><Server size={17} aria-hidden="true" /></span>
+          <h2>{t('服务状态')}</h2>
           <div role="status"><Status tone={tone}>{label}</Status></div>
         </div>
         <div className="overview-service-details">

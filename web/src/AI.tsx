@@ -48,11 +48,11 @@ export default function AI({ locked, authEnabled, openServiceSettings }: {
   }
 
   return <main className="workbench framed-workspace ai-workspace">
-    <header className="workspace-header"><div className="workspace-title"><h1>AI</h1><span className="settings-hint">{t('Agent 接入指南')}</span></div>
+    <header className="workspace-header"><div className="workspace-title"><h1>{t('Agent 接入指南')}</h1></div>
       {access && <div className="workspace-context"><span>{t('当前用户 · {0}', access.owner)}</span></div>}
     </header>
     <div className="mcp-guide">
-      <section className="mcp-intro" aria-labelledby="ai-guide-title"><h2 id="ai-guide-title">{t('把 GraphLake 连接到 Agent')}</h2><p>{t('通过 MCP 查询数据、构建模型。AI 的权限与你的账号保持一致。')}</p></section>
+      <p className="mcp-lead">{t('通过 MCP 查询数据、构建模型。AI 的权限与你的账号保持一致。')}</p>
       {serviceOff && access.account_allowed && <div className="notice mcp-service-notice">
         <p>{openServiceSettings ? t('请在运行配置中启用 MCP 服务。') : t('MCP 服务尚未启用，请联系管理员开启。')}</p>
         {openServiceSettings && <button type="button" className="button compact" disabled={locked} onClick={openServiceSettings}>{t('前往 MCP 配置')}</button>}

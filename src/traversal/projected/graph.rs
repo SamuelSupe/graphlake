@@ -742,7 +742,7 @@ impl Graph {
         let mut adj_weights = Vec::new();
         if needs_adjacency {
             budget.try_grow((n_vertices + 1).saturating_mul(size_of::<usize>()))?;
-            let (offsets, neighbors, weights) = build_csr(n_vertices, raw_arcs, !routes);
+            let (offsets, neighbors, weights) = build_csr(n_vertices, raw_arcs, !routes, budget)?;
             adj_offsets = offsets;
             adj_neighbors = neighbors;
             adj_weights = weights;
@@ -834,11 +834,48 @@ fn resolve_endpoints(
     Ok(out)
 }
 
+fn sort_csr_slices<T: Send, K: Ord>(
+    data: &mut [T],
+    offsets: &[usize],
+    n: usize,
+    threads: usize,
+    key: impl Fn(&T) -> K + Sync,
+) {
+    let chunk = n.div_ceil(threads);
+    std::thread::scope(|s| {
+        let mut rest = data;
+        let mut base = 0usize;
+        for t in 0..threads {
+            let lo = t * chunk;
+            let hi = (lo + chunk).min(n);
+            if lo >= hi {
+                break;
+            }
+            let end = offsets[hi];
+            let (part, tail) = rest.split_at_mut(end - base);
+            rest = tail;
+            let slice_base = base;
+            base = end;
+            let key_ref = &key;
+            s.spawn(move || {
+                for v in lo..hi {
+                    let start = offsets[v] - slice_base;
+                    let len = offsets[v + 1] - offsets[v];
+                    if len > 1 {
+                        part[start..start + len].sort_unstable_by_key(key_ref);
+                    }
+                }
+            });
+        }
+    });
+}
+
 fn build_csr(
     n: usize,
     raw_arcs: Vec<(usize, Neighbor, f64)>,
     store_weights: bool,
-) -> (Vec<usize>, Vec<Neighbor>, Vec<f64>) {
+    budget: &MemoryReservation,
+) -> Result<(Vec<usize>, Vec<Neighbor>, Vec<f64>)> {
     let m = raw_arcs.len();
     let mut offsets = vec![0usize; n + 1];
     for &(u, _, _) in &raw_arcs {
@@ -847,109 +884,65 @@ fn build_csr(
     for i in 1..=n {
         offsets[i] += offsets[i - 1];
     }
+    let transient = budget.new_empty();
     let mut positions = offsets[..n].to_vec();
-    let mut neighbors = vec![Neighbor { vertex: 0, edge: 0 }; m];
-    let mut weights = if store_weights {
-        vec![0.0f64; m]
-    } else {
-        Vec::new()
-    };
-    for (u, nb, w) in raw_arcs {
-        let pos = positions[u];
-        positions[u] = pos + 1;
-        neighbors[pos] = nb;
-        if store_weights {
-            weights[pos] = w;
-        }
-    }
-    // Sort each vertex's adjacency slice by (vertex, edge) in parallel for deterministic behavior.
     let threads = std::thread::available_parallelism()
         .map(|p| p.get())
         .unwrap_or(1)
         .min(8);
-    if n >= 4096 && threads > 1 {
-        let chunk = n.div_ceil(threads);
-        if store_weights {
-            let mut combined: Vec<(Neighbor, f64)> = neighbors.into_iter().zip(weights).collect();
-            let ptr = combined.as_mut_ptr() as usize;
-            std::thread::scope(|s| {
-                for t in 0..threads {
-                    let lo = t * chunk;
-                    let hi = (lo + chunk).min(n);
-                    if lo >= hi {
-                        break;
-                    }
-                    let offsets_ref = &offsets;
-                    s.spawn(move || {
-                        let base = ptr as *mut (Neighbor, f64);
-                        for v in lo..hi {
-                            let start = offsets_ref[v];
-                            let len = offsets_ref[v + 1] - start;
-                            if len > 1 {
-                                // SAFETY: disjoint ranges [offsets[v]..offsets[v+1]] across threads.
-                                let slice =
-                                    unsafe { std::slice::from_raw_parts_mut(base.add(start), len) };
-                                slice.sort_unstable_by_key(|(nb, _)| (nb.vertex, nb.edge));
-                            }
-                        }
-                    });
-                }
+    if store_weights {
+        // Reserve the transient combined buffer while raw_arcs or final CSR vectors coexist.
+        transient.try_grow(m.saturating_mul(size_of::<(Neighbor, f64)>()))?;
+        let mut combined = vec![(Neighbor { vertex: 0, edge: 0 }, 0.0f64); m];
+        for (u, nb, w) in raw_arcs {
+            let pos = positions[u];
+            positions[u] = pos + 1;
+            combined[pos] = (nb, w);
+        }
+        drop(positions);
+        if n >= 4096 && threads > 1 {
+            sort_csr_slices(&mut combined, &offsets, n, threads, |(nb, _)| {
+                (nb.vertex, nb.edge)
             });
-            neighbors = Vec::with_capacity(m);
-            weights = Vec::with_capacity(m);
-            for (nb, w) in combined {
-                neighbors.push(nb);
-                weights.push(w);
-            }
         } else {
-            let ptr = neighbors.as_mut_ptr() as usize;
-            std::thread::scope(|s| {
-                for t in 0..threads {
-                    let lo = t * chunk;
-                    let hi = (lo + chunk).min(n);
-                    if lo >= hi {
-                        break;
-                    }
-                    let offsets_ref = &offsets;
-                    s.spawn(move || {
-                        let base = ptr as *mut Neighbor;
-                        for v in lo..hi {
-                            let start = offsets_ref[v];
-                            let len = offsets_ref[v + 1] - start;
-                            if len > 1 {
-                                // SAFETY: disjoint ranges [offsets[v]..offsets[v+1]] across threads.
-                                let slice =
-                                    unsafe { std::slice::from_raw_parts_mut(base.add(start), len) };
-                                slice.sort_unstable_by_key(|nb| (nb.vertex, nb.edge));
-                            }
-                        }
-                    });
+            for v in 0..n {
+                let slice = &mut combined[offsets[v]..offsets[v + 1]];
+                if slice.len() > 1 {
+                    slice.sort_unstable_by_key(|(nb, _)| (nb.vertex, nb.edge));
                 }
-            });
-        }
-    } else if store_weights {
-        let mut combined: Vec<(Neighbor, f64)> = neighbors.into_iter().zip(weights).collect();
-        for v in 0..n {
-            let slice = &mut combined[offsets[v]..offsets[v + 1]];
-            if slice.len() > 1 {
-                slice.sort_unstable_by_key(|(nb, _)| (nb.vertex, nb.edge));
             }
         }
-        neighbors = Vec::with_capacity(m);
-        weights = Vec::with_capacity(m);
+        let mut neighbors = Vec::with_capacity(m);
+        let mut weights = Vec::with_capacity(m);
         for (nb, w) in combined {
             neighbors.push(nb);
             weights.push(w);
         }
+        Ok((offsets, neighbors, weights))
     } else {
-        for v in 0..n {
-            let slice = &mut neighbors[offsets[v]..offsets[v + 1]];
-            if slice.len() > 1 {
-                slice.sort_unstable_by_key(|nb| (nb.vertex, nb.edge));
+        transient.try_grow(m.saturating_mul(size_of::<Neighbor>()))?;
+        let mut neighbors = vec![Neighbor { vertex: 0, edge: 0 }; m];
+        for (u, nb, _) in raw_arcs {
+            let pos = positions[u];
+            positions[u] = pos + 1;
+            neighbors[pos] = nb;
+        }
+        drop(positions);
+        drop(transient);
+        if n >= 4096 && threads > 1 {
+            sort_csr_slices(&mut neighbors, &offsets, n, threads, |nb| {
+                (nb.vertex, nb.edge)
+            });
+        } else {
+            for v in 0..n {
+                let slice = &mut neighbors[offsets[v]..offsets[v + 1]];
+                if slice.len() > 1 {
+                    slice.sort_unstable_by_key(|nb| (nb.vertex, nb.edge));
+                }
             }
         }
+        Ok((offsets, neighbors, Vec::new()))
     }
-    (offsets, neighbors, weights)
 }
 
 fn push_route_weight(

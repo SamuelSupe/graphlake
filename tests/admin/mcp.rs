@@ -2378,3 +2378,255 @@ async fn ordinary_model_preview_is_bound_to_the_reviewed_draft() -> Result<()> {
     assert_eq!(published["active_revision"], second["revision"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn security_rbac_validate_mcp_headers_and_readyz_regressions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    setup_assets(root.path())?;
+    setup_credentials(root.path())?;
+    fs::write(
+        root.path().join("users.csv"),
+        "tenant_id,secret,a,b\n1,secret-ssn-999-88-7777,alpha,beta\n",
+    )?;
+    let yaml = r#"graph: Payments
+sources:
+  src:
+    type: csv
+    tables:
+      users:
+        files: [users.csv]
+        columns:
+          - {name: tenant_id, data_type: Int64, nullable: false}
+          - {name: secret, data_type: Utf8, nullable: false}
+          - {name: a, data_type: Utf8}
+          - {name: b, data_type: Utf8}
+nodes:
+  User: {source: src.users, key: [tenant_id, secret], properties: [a]}
+"#;
+    let conflict_yaml = r#"graph: Payments
+sources:
+  src:
+    type: csv
+    tables:
+      users:
+        files: [users.csv]
+        columns:
+          - {name: tenant_id, data_type: Int64, nullable: false}
+          - {name: secret, data_type: Utf8, nullable: false}
+          - {name: a, data_type: Utf8}
+          - {name: b, data_type: Utf8}
+nodes:
+  User:
+    inputs:
+      - {table: src.users, columns: {note: a}}
+      - {table: src.users, columns: {note: b}}
+    key: [secret]
+    properties: [note]
+"#;
+    fs::write(root.path().join("payments.yaml"), yaml)?;
+    let mut server = Server::start(root.path(), "", 0)?;
+    server.login().await?;
+    configure(
+        &server,
+        json!({"enabled":true,"query":true,"modeling":true,"publish":false}),
+    )
+    .await?;
+
+    // 1. Multi-input conflict error omits raw database key values.
+    let validated: Value = server
+        .request(Method::POST, "models/validate")
+        .json(&json!({"id":"payments","yaml":conflict_yaml,"check_data":true}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(validated["status"], "failed", "{validated}");
+    let message = validated["error"].as_str().unwrap_or("");
+    assert_eq!(message, "conflicting records for User");
+    assert!(!message.contains("secret-ssn-999-88-7777"));
+
+    // 2. Create users: modeler-only, tenant-partitioned modeler+query, and auditor-only service member.
+    let auditor_token = "graphlake-auditor-only-service-member-token";
+    server
+        .request(Method::PUT, "users/modeler_only")
+        .json(&json!({"password":PASSWORD,"disabled":false}))
+        .send()
+        .await?
+        .error_for_status()?;
+    server
+        .request(Method::PUT, "users/scoped_modeler")
+        .json(&json!({"password":PASSWORD,"disabled":false}))
+        .send()
+        .await?
+        .error_for_status()?;
+    server
+        .request(Method::PUT, "users/auditor_svc")
+        .json(&json!({"service":true,"token":auditor_token,"disabled":false}))
+        .send()
+        .await?
+        .error_for_status()?;
+    server
+        .request(Method::PUT, "roles/modeler_only")
+        .json(&json!({"members":["modeler_only"],"grants":{"payments":["modeler"],"user-draft":["modeler"]}}))
+        .send()
+        .await?
+        .error_for_status()?;
+    server
+        .request(Method::PUT, "roles/scoped_modeler")
+        .json(&json!({
+            "members":["scoped_modeler"],
+            "grants":{"payments":["modeler","query"]},
+            "partitions":{"payments":{"column":"tenant_id","op":"eq","value":1}}
+        }))
+        .send()
+        .await?
+        .error_for_status()?;
+    server
+        .request(Method::PUT, "roles/auditor_svc")
+        .json(&json!({"members":["auditor_svc"],"grants":{"payments":["auditor"]}}))
+        .send()
+        .await?
+        .error_for_status()?;
+
+    // 3. Zero-MCP-role ServiceMember (auditor-only) is rejected on /mcp (Service::Combined).
+    assert_eq!(
+        rpc(&server, auditor_token, "ping", json!({}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 4. Modeler-only and tenant-partitioned Modeler+Query cannot run check_data:true via HTTP or MCP.
+    let modeler_cookie = login_member(&server, "modeler_only").await?;
+    let scoped_cookie = login_member(&server, "scoped_modeler").await?;
+    let modeler_token: Value = server
+        .guest(Method::POST, "mcp/token")
+        .header("Cookie", &modeler_cookie)
+        .json(&json!({"revision":null}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let modeler_token = modeler_token["token"].as_str().unwrap();
+    let scoped_token: Value = server
+        .guest(Method::POST, "mcp/token")
+        .header("Cookie", &scoped_cookie)
+        .json(&json!({"revision":null}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let scoped_token = scoped_token["token"].as_str().unwrap();
+
+    for (cookie, token) in [
+        (modeler_cookie.as_str(), modeler_token),
+        (scoped_cookie.as_str(), scoped_token),
+    ] {
+        // Metadata-only validation (check_data: false) stays allowed.
+        let meta: Value = server
+            .guest(Method::POST, "models/validate")
+            .header("Cookie", cookie)
+            .json(&json!({"id":"payments","yaml":yaml,"check_data":false}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(meta["status"], "passed", "{meta}");
+
+        // Data validation (check_data: true) is forbidden over HTTP and MCP.
+        assert_eq!(
+            server
+                .guest(Method::POST, "models/validate")
+                .header("Cookie", cookie)
+                .json(&json!({"id":"payments","yaml":yaml,"check_data":true}))
+                .send()
+                .await?
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let mcp_meta = call_at(
+            &server,
+            "/mcp/modeling",
+            token,
+            "validate_model",
+            json!({"model":"payments","check_data":false}),
+        )
+        .await?;
+        assert_eq!(mcp_meta["isError"], false, "{mcp_meta}");
+        let mcp_data = call_at(
+            &server,
+            "/mcp/modeling",
+            token,
+            "validate_model",
+            json!({"model":"payments","check_data":true}),
+        )
+        .await?;
+        assert_eq!(mcp_data["isError"], true, "{mcp_data}");
+        assert_eq!(mcp_data["structuredContent"]["code"], "model_forbidden");
+    }
+
+    // 5. HTTP POST /api/v1/models aligns with MCP create_model for Principal::User.
+    assert_eq!(
+        server
+            .guest(Method::POST, "models")
+            .header("Cookie", &modeler_cookie)
+            .json(&json!({"id":"not-granted","template_model":"payments","yaml":yaml}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let escaped = server
+        .guest(Method::POST, "models")
+        .header("Cookie", &modeler_cookie)
+        .json(&json!({
+            "id":"user-draft",
+            "template_model":"payments",
+            "yaml":yaml.replace("users.csv", "../private.csv")
+        }))
+        .send()
+        .await?;
+    assert_eq!(escaped.status(), StatusCode::FORBIDDEN);
+    assert_eq!(escaped.json::<Value>().await?["code"], "source_scope");
+    let created = server
+        .guest(Method::POST, "models")
+        .header("Cookie", &modeler_cookie)
+        .json(&json!({
+            "id":"user-draft",
+            "template_model":"payments",
+            "yaml":yaml.replace("graph: Payments", "graph: User Draft")
+        }))
+        .send()
+        .await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+
+    // 6. Admin SPA HTML response carries strict CSP and hardening headers.
+    let page = server.http.get(format!("{}/", server.base)).send().await?;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()["X-Content-Type-Options"], "nosniff");
+    assert_eq!(page.headers()["X-Frame-Options"], "DENY");
+    assert_eq!(page.headers()["Referrer-Policy"], "no-referrer");
+    let csp = page.headers()["Content-Security-Policy"].to_str()?;
+    assert!(csp.contains("default-src 'self'") && csp.contains("frame-ancestors 'none'"));
+
+    // 7. Concurrent /readyz burst coalesces without probe_in_progress starvation.
+    let probes = futures::future::join_all((0..16).map(|_| {
+        let client = server.http.clone();
+        let url = format!("{}/readyz", server.base);
+        async move { client.get(url).send().await }
+    }))
+    .await;
+    for response in probes {
+        let response = response?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await?;
+        assert_eq!(body["status"], "ready");
+    }
+
+    Ok(())
+}

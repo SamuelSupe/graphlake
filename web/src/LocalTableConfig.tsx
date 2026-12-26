@@ -2,6 +2,7 @@ import { t } from './locale.ts';
 import { useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, Clock3, Database, KeyRound, ListFilter, RefreshCw, Settings2 } from 'lucide-react';
 import { api, errorText, type Column, type SavedModel } from './api';
+import { sanitizeLocalTableSelection } from './formCleanup';
 import { modelOf } from './model';
 import { SourceBrowser } from './SourceBrowser';
 import { Modal } from './ui';
@@ -29,9 +30,19 @@ export default function Configure({ saved, table, close, done }: { saved: SavedM
   const errorSummary = useRef<HTMLParagraphElement>(null);
   const canIncrement = table ? table.key_columns.length > 0 && Boolean(table.watermark_column) : true;
 
+  function applySelection(patch: Partial<{ selected: string[]; keys: string[]; watermark: string; deleted: string; lookback: string }>) {
+    const next = sanitizeLocalTableSelection({ selected, keys, watermark, deleted, lookback, ...patch });
+    setSelected(next.selected);
+    setKeys(next.keys);
+    setWatermark(next.watermark);
+    setDeleted(next.deleted);
+    setLookback(next.lookback);
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault(); setError('');
-    if (!table && (!source || !selected.length || (mode === 'incremental' || deleted || Number(lookback)) && (!keys.length || !watermark))) {
+    const effective = sanitizeLocalTableSelection({ selected, keys, watermark, deleted, lookback });
+    if (!table && (!source || !effective.selected.length || (mode === 'incremental' || effective.deleted || Number(effective.lookback)) && (!effective.keys.length || !effective.watermark))) {
       setError(t('请选择源表和字段；增量更新还需要主键和增量字段。'));
       requestAnimationFrame(() => errorSummary.current?.focus()); return;
     }
@@ -42,7 +53,7 @@ export default function Configure({ saved, table, close, done }: { saved: SavedM
       if (table) await api(base + '/' + table.name, { method: 'PUT', body: JSON.stringify({ revision: table.revision, ...settings }) });
       else {
         if (!created) {
-          await api(base, { method: 'POST', body: JSON.stringify({ name, source_table: source, columns: selected, key_columns: keys, watermark_column: watermark || null, lookback: Number(lookback), deleted_column: deleted || null, model_revision: saved.revision, ...settings }) });
+          await api(base, { method: 'POST', body: JSON.stringify({ name, source_table: source, columns: effective.selected, key_columns: effective.keys, watermark_column: effective.watermark || null, lookback: Number(effective.lookback), deleted_column: effective.deleted || null, model_revision: saved.revision, ...settings }) });
           setCreated(true);
         }
         if (loadNow) await api(base + '/' + name + '/load', { method: 'POST', body: JSON.stringify({ mode }) });
@@ -65,10 +76,13 @@ export default function Configure({ saved, table, close, done }: { saved: SavedM
             </button></div>
             {columns.length > 0 && <fieldset className="local-column-picker"><legend>{t('加载字段与主键')}</legend><div className="sync-columns-heading"><span>{t('加载字段 · 已选 {0}', selected.length)}</span><span><KeyRound size={12} />{t('主键')}</span></div>{columns.map(column => <div className="sync-column-row" key={column.name}>
               <label><input type="checkbox" checked={selected.includes(column.name)} onChange={e => {
-                setSelected(previous => e.target.checked ? [...previous, column.name] : previous.filter(name => name !== column.name));
-                if (!e.target.checked) { setKeys(previous => previous.filter(name => name !== column.name)); if (watermark === column.name) setWatermark(''); if (deleted === column.name) setDeleted(''); }
+                const nextSelected = e.target.checked ? [...selected, column.name] : selected.filter(name => name !== column.name);
+                applySelection({ selected: nextSelected });
               }} /><code>{column.name}</code><small>{column.data_type}</small></label>
-              <input type="checkbox" aria-label={t('{0} 作为主键', column.name)} disabled={!selected.includes(column.name)} checked={keys.includes(column.name)} onChange={e => setKeys(previous => e.target.checked ? [...previous, column.name] : previous.filter(name => name !== column.name))} />
+              <input type="checkbox" aria-label={t('{0} 作为主键', column.name)} disabled={!selected.includes(column.name)} checked={keys.includes(column.name)} onChange={e => {
+                const nextKeys = e.target.checked ? [...keys, column.name] : keys.filter(name => name !== column.name);
+                applySelection({ keys: nextKeys });
+              }} />
             </div>)}</fieldset>}
           </section> : <div className="sync-config-source"><Database size={18} aria-hidden="true" /><div><span>{t('当前来源')}</span><code>{table.source_table}</code></div><span>{table.columns.length}{t(' 个字段')}</span></div>}
           <section className="sync-form-section">
@@ -77,7 +91,7 @@ export default function Configure({ saved, table, close, done }: { saved: SavedM
               <label data-selected={mode === 'full' || undefined}><span><RefreshCw size={17} /><input type="radio" name="sync-mode" value="full" checked={mode === 'full'} onChange={() => setMode('full')} /></span><strong>{t('全量替换')}</strong><small>{t('读取完整源表，替换现有副本')}</small></label>
               {canIncrement && <label data-selected={mode === 'incremental' || undefined}><span><ArrowRight size={17} /><input type="radio" name="sync-mode" value="incremental" checked={mode === 'incremental'} onChange={() => setMode('incremental')} /></span><strong>{t('增量更新')}</strong><small>{t('按水位读取变化，按主键覆盖')}</small></label>}
             </div>
-            {!table && <label>{t('增量字段{0}', mode === 'incremental' ? t('（必选）') : t('（可选）'))}<select value={watermark} onChange={e => setWatermark(e.target.value)}><option value="">{t('选择增量字段')}</option>{selected.map(name => <option key={name}>{name}</option>)}</select></label>}
+            {!table && <label>{t('增量字段{0}', mode === 'incremental' ? t('（必选）') : t('（可选）'))}<select value={watermark} onChange={e => applySelection({ watermark: e.target.value })}><option value="">{t('选择增量字段')}</option>{selected.map(name => <option key={name}>{name}</option>)}</select></label>}
             {!table && watermark && keys.length > 0 && <div className="sync-timing-fields">
               <label>{t('重读窗口（增量字段单位）')}<input type="number" min={0} max={Number.MAX_SAFE_INTEGER} step={1} required value={lookback} onChange={e => setLookback(e.target.value)} /></label>
               <label>{t('软删除字段')}<select value={deleted} onChange={e => setDeleted(e.target.value)}><option value="">{t('未设置')}</option>{selected.filter(name => name !== watermark && !keys.includes(name)).map(name => <option key={name}>{name}</option>)}</select></label>

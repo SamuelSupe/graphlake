@@ -263,6 +263,7 @@ async fn scan_plans(
         identity: Arc::new(Schema::new(identity)),
         undirected: matches!(direction, Direction::Undirected),
         starts: None,
+        finishes: None,
     })
 }
 
@@ -299,6 +300,7 @@ struct Inputs {
     identity: SchemaRef,
     undirected: bool,
     starts: Option<Arc<dyn ExecutionPlan>>,
+    finishes: Option<Arc<dyn ExecutionPlan>>,
 }
 
 impl Inputs {
@@ -326,7 +328,7 @@ enum Input {
     Cached(Arc<cache::Loaded>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Mode {
     Single(Traversal),
     Expand(Expansion),
@@ -334,7 +336,24 @@ enum Mode {
         edge: String,
         algorithm: GraphAlgorithm,
         metrics: Arc<Mutex<Option<GraphAlgorithmMetrics>>>,
+        scope: Arc<QueryScope>,
     },
+}
+
+impl fmt::Debug for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Single(request) => f.debug_tuple("Single").field(request).finish(),
+            Self::Expand(expansion) => f.debug_tuple("Expand").field(expansion).finish(),
+            Self::Algorithm {
+                edge, algorithm, ..
+            } => f
+                .debug_struct("Algorithm")
+                .field("edge", edge)
+                .field("algorithm", algorithm)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -523,6 +542,7 @@ impl ExecutionPlan for TraversalExec {
             Input::Live(inputs) => [&inputs.nodes, &inputs.edges]
                 .into_iter()
                 .chain(inputs.starts.as_ref())
+                .chain(inputs.finishes.as_ref())
                 .collect(),
             Input::Cached(_) => Vec::new(),
         }
@@ -540,14 +560,23 @@ impl ExecutionPlan for TraversalExec {
         children: Vec<Arc<dyn ExecutionPlan>>,
     ) -> datafusion::common::Result<Arc<dyn ExecutionPlan>> {
         let input = match &self.input {
-            Input::Live(inputs) if children.len() == 2 + usize::from(inputs.starts.is_some()) => {
+            Input::Live(inputs)
+                if children.len()
+                    == 2 + usize::from(inputs.starts.is_some())
+                        + usize::from(inputs.finishes.is_some()) =>
+            {
                 let mut children = children.into_iter();
+                let nodes = children.next().unwrap();
+                let edges = children.next().unwrap();
+                let starts = inputs.starts.as_ref().map(|_| children.next().unwrap());
+                let finishes = inputs.finishes.as_ref().map(|_| children.next().unwrap());
                 Input::Live(Inputs {
-                    nodes: children.next().unwrap(),
-                    edges: children.next().unwrap(),
+                    nodes,
+                    edges,
                     identity: Arc::clone(&inputs.identity),
                     undirected: inputs.undirected,
-                    starts: children.next(),
+                    starts,
+                    finishes,
                 })
             }
             Input::Cached(generation) if children.is_empty() => {
@@ -590,8 +619,8 @@ impl ExecutionPlan for TraversalExec {
             let reservation = MemoryConsumer::new("GraphLake traversal").register(&context.runtime_env().memory_pool);
             let batch_size = context.session_config().batch_size();
             let mut bound_start = None;
-            let (topology, starts) = match &input {
-                Input::Cached(generation) => (Arc::clone(&generation.graph.topology), None),
+            let (topology, starts, finishes) = match &input {
+                Input::Cached(generation) => (Arc::clone(&generation.graph.topology), None, None),
                 Input::Live(inputs) => {
                     let topology = match (&mode, remote) {
                         (Mode::Single(request), Some(remote)) => remote.load(request, inputs, Arc::clone(&context), &reservation)
@@ -622,7 +651,7 @@ impl ExecutionPlan for TraversalExec {
                             Arc::new(inputs.load(context.clone(), &reservation).await.map_err(external)?)
                         },
                     };
-                    (topology, inputs.starts.clone())
+                    (topology, inputs.starts.clone(), inputs.finishes.clone())
                 }
             };
             let expand = matches!(mode, Mode::Expand(_));
@@ -646,8 +675,8 @@ impl ExecutionPlan for TraversalExec {
                     };
                     (Starts::Single(Some(start)), target, request.kind, request.max_hops)
                 }
-                Mode::Algorithm { algorithm, metrics, .. } => {
-                    let (scores, summary) = algorithm.run(&topology, &reservation).await.map_err(external)?;
+                Mode::Algorithm { algorithm, metrics, scope, .. } => {
+                    let (scores, summary) = algorithm.run(Arc::clone(&topology), scope, &reservation).await.map_err(external)?;
                     *metrics.lock().expect("algorithm metrics") = Some(summary);
                     for offset in (0..topology.keys.num_rows()).step_by(batch_size) {
                         let len = batch_size.min(topology.keys.num_rows() - offset);
@@ -662,11 +691,19 @@ impl ExecutionPlan for TraversalExec {
                             .map_err(external)?.into_iter())
                     } else { match (bound_start, starts) {
                         (Some(key), _) => Starts::Single(topology.node_id(&key).map_err(external)?),
-                        (None, Some(plan)) => Starts::Vec(select_starts(&topology, execute_stream(plan, context)?, &reservation)
+                        (None, Some(plan)) => Starts::Vec(select_starts(&topology, execute_stream(plan, Arc::clone(&context))?, &reservation)
                             .await.map_err(external)?.into_iter()),
                         (None, None) => Starts::Range(0..topology.keys.num_rows()),
                     }};
-                    (starts, Target::All, TraversalKind::Paths { min_hops: expansion.min }, expansion.max)
+                    let target = match finishes {
+                        Some(plan) => {
+                            let ids = select_starts(&topology, execute_stream(plan, context)?, &reservation)
+                                .await.map_err(external)?;
+                            Target::from_vertices(topology.keys.num_rows(), &ids)
+                        }
+                        None => Target::All,
+                    };
+                    (starts, target, TraversalKind::Paths { min_hops: expansion.min }, expansion.max)
                 }
             };
             let mut batches = walk_batches(&topology, starts, target, kind, max_hops,
@@ -817,13 +854,22 @@ fn walk_batches<'a>(
         let mut work = 0;
         let mut path_bytes = 0;
         let mut state: Option<Walk> = None;
+        let mut initial_target = Some(target);
         for start in starts {
             let walk = match &mut state {
                 Some(walk) => {
-                    walk.restart(topology, start, target);
+                    walk.restart(topology, start);
                     walk
                 }
-                slot => slot.insert(Walk::new(topology, start, target, kind.clone(), output.shortest, output.track_vertices, output.undirected)),
+                slot => slot.insert(Walk::new(
+                    topology,
+                    start,
+                    initial_target.take().expect("initial walk target"),
+                    kind.clone(),
+                    output.shortest,
+                    output.track_vertices,
+                    output.undirected,
+                )),
             };
             loop {
                 match walk.step(topology, max_hops) {

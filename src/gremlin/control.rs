@@ -761,13 +761,16 @@ impl Traversers<'_> {
                 }
                 (checks.join(" UNION ALL "), Vec::new())
             }
-            LoopEnd::Until(predicate) => self.predicate_check(
-                &work,
-                &format!("SELECT * FROM {}", ident(&seed)),
-                predicate,
-                (&seen, None),
-                depth,
-            )?,
+            LoopEnd::Until(predicate) => {
+                terminal.clone_from(&kinds);
+                self.predicate_check(
+                    &work,
+                    &format!("SELECT * FROM {}", ident(&seed)),
+                    predicate,
+                    (&seen, None),
+                    depth,
+                )?
+            }
         };
         let emit_before = emit.as_ref().is_some_and(|emit| emit.before);
         let emitted = if let Some(emit) = emit {
@@ -868,7 +871,12 @@ impl Traversers<'_> {
         if let Some((iteration, position)) = tracked {
             self.order = vec![(position, false), (iteration, false)];
         }
-        if let [kind] = terminal.as_slice() {
+        let single_kind = match terminal.as_slice() {
+            [kind] => Some(kind),
+            [] if kinds.len() == 1 => Some(&kinds[0]),
+            _ => None,
+        };
+        if let Some(kind) = single_kind {
             let index = kinds
                 .iter()
                 .position(|candidate| candidate == kind)
@@ -959,6 +967,13 @@ impl Traversers<'_> {
                         | "select"
                         | "where"
                         | "emit"
+                        | "bothV"
+                        | "otherV"
+                        | "filter"
+                        | "not"
+                        | "map"
+                        | "project"
+                        | "math"
                 ) || (self.catalog.edges.len() > 1
                     && step.args.is_empty()
                     && matches!(step.name, "out" | "in" | "both" | "outE" | "inE" | "bothE"))

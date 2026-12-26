@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     future::Future,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -9,13 +10,15 @@ use anyhow::Context;
 use arrow_pyarrow::ToPyArrow;
 use futures::TryStreamExt;
 use graphlake_engine::{
-    CancellationToken, Catalog, Direction, Engine, GraphAlgorithm, GraphOptions, GraphProjection,
-    Language, ProjectionAlgorithm, QueryOptions, QueryResult, Route, ScalarValue, SourceVersion,
-    Traversal, TraversalKind, TraversalStrategy, VertexKey, arrow::datatypes::SchemaRef,
+    CancellationToken, Catalog, Direction, Engine, EngineLimits, GraphAlgorithm, GraphOptions,
+    GraphProjection, Language, ProjectionAlgorithm, QueryOptions, QueryResult, Route, ScalarValue,
+    SourceVersion, Traversal, TraversalKind, TraversalStrategy, VertexKey,
+    arrow::datatypes::SchemaRef,
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
+    types::PyDict,
 };
 use tokio::runtime::{Builder, Runtime};
 
@@ -61,6 +64,7 @@ impl PyEngine {
     #[pyo3(signature = (catalog, *, timeout_ms=60_000, memory_mib=256, cache_dir=None, cache_scope=None, logical_partition=None, snapshot_time=None, require_consistent_snapshot=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         catalog: PathBuf,
         timeout_ms: u64,
         memory_mib: usize,
@@ -78,24 +82,40 @@ impl PyEngine {
         let memory_bytes = memory_mib
             .checked_mul(1024 * 1024)
             .ok_or_else(|| PyValueError::new_err("memory_mib is too large"))?;
-        let mut engine =
-            Engine::new(Catalog::load(catalog).map_err(runtime_error)?).map_err(runtime_error)?;
-        match (cache_dir, cache_scope) {
-            (Some(dir), Some(scope)) => {
-                engine = engine.with_cache(dir, &scope).map_err(runtime_error)?
-            }
-            (None, None) => {}
-            _ => {
-                return Err(PyValueError::new_err(
-                    "cache_dir and cache_scope must be provided together",
-                ));
-            }
+        if cache_dir.is_some() != cache_scope.is_some() {
+            return Err(PyValueError::new_err(
+                "cache_dir and cache_scope must be provided together",
+            ));
         }
-        let runtime = Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_stack_size(8 * 1024 * 1024)
-            .enable_all()
-            .build()
+        let graph = GraphOptions {
+            logical_partition: logical_partition
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(value_error)?
+                .unwrap_or_default(),
+            snapshot_time,
+            require_consistent_snapshot,
+        };
+        let graph_json = serde_json::to_string(&graph).map_err(value_error)?;
+        let graph = GraphOptions::from_json(&graph_json).map_err(value_error)?;
+        let (engine, runtime) = py
+            .detach(|| -> anyhow::Result<(Engine, Runtime)> {
+                let defaults = EngineLimits::default();
+                let limits = EngineLimits {
+                    memory_bytes: defaults.memory_bytes.max(memory_bytes),
+                    ..defaults
+                };
+                let mut engine = Engine::new_with_limits(Catalog::load(catalog)?, limits)?;
+                if let (Some(dir), Some(scope)) = (cache_dir, cache_scope) {
+                    engine = engine.with_cache(dir, &scope)?;
+                }
+                let runtime = Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .thread_stack_size(8 * 1024 * 1024)
+                    .enable_all()
+                    .build()?;
+                Ok((engine, runtime))
+            })
             .map_err(runtime_error)?;
         Ok(Self {
             engine,
@@ -103,15 +123,7 @@ impl PyEngine {
             options: QueryOptions {
                 timeout: Duration::from_millis(timeout_ms),
                 memory_bytes,
-                graph: GraphOptions {
-                    logical_partition: logical_partition
-                        .map(serde_json::from_str)
-                        .transpose()
-                        .map_err(runtime_error)?
-                        .unwrap_or_default(),
-                    snapshot_time,
-                    require_consistent_snapshot,
-                },
+                graph,
                 ..Default::default()
             },
         })
@@ -136,12 +148,17 @@ impl PyEngine {
             }
         };
         let parameters = parameters
-            .map(|value| -> PyResult<_> {
+            .map(|value| -> PyResult<BTreeMap<String, serde_json::Value>> {
+                if !value.is_instance_of::<PyDict>() {
+                    return Err(PyValueError::new_err("parameters must be a dict"));
+                }
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("allow_nan", false)?;
                 let json = PyModule::import(py, "json")?
                     .getattr("dumps")?
-                    .call1((value,))?
+                    .call((value,), Some(&kwargs))?
                     .extract::<String>()?;
-                serde_json::from_str(&json).map_err(runtime_error)
+                serde_json::from_str(&json).map_err(value_error)
             })
             .transpose()?;
         self.run(py, |mut options| {
@@ -305,7 +322,7 @@ impl PyEngine {
             },
             k,
         };
-        let strategy = strategy.parse().map_err(runtime_error)?;
+        let strategy = strategy.parse().map_err(value_error)?;
         self.run(py, |options| {
             self.engine
                 .route_with_strategy(projection, route, strategy, options)
@@ -501,9 +518,11 @@ impl PyQuery {
 impl Drop for PyQuery {
     fn drop(&mut self) {
         self.cancellation.cancel();
-        let _runtime = self.runtime.enter();
-        if let Ok(state) = self.result.get_mut() {
-            state.take();
+        if let Ok(state) = self.result.get_mut()
+            && let Some(result) = state.take()
+        {
+            // Never block Python GC teardown under the GIL when dropping an unclosed Query.
+            self.runtime.spawn_blocking(move || drop(result));
         }
     }
 }
@@ -542,6 +561,10 @@ fn access(strategy: &str) -> PyResult<TraversalStrategy> {
             ));
         }
     })
+}
+
+fn value_error(error: impl std::fmt::Display) -> PyErr {
+    PyValueError::new_err(format!("{error:#}"))
 }
 
 fn runtime_error(error: impl std::fmt::Display) -> PyErr {

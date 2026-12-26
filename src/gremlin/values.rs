@@ -167,7 +167,10 @@ impl Traversers<'_> {
             ),
             Kind::Group(kind) => (
                 "__graphlake_gremlin_items(v.value)".into(),
-                Kind::Record(vec![("key".into(), Kind::Label), ("value".into(), *kind)]),
+                Kind::Record(vec![
+                    ("key".into(), Kind::GroupKey),
+                    ("value".into(), *kind),
+                ]),
             ),
             Kind::Record(fields) => record_entries(fields),
             Kind::Map(entity, fields) => {
@@ -349,7 +352,10 @@ impl Traversers<'_> {
                         })
                 }
                 Kind::Group(kind) => Some((
-                    format!("array_element(map_extract(v.value, {}), 1)", string(name)),
+                    format!(
+                        "array_element(map_extract(v.value, __graphlake_gremlin_key({})), 1)",
+                        string(name)
+                    ),
                     *kind.clone(),
                 )),
                 _ => None,

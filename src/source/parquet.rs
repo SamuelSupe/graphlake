@@ -31,7 +31,12 @@ use datafusion_datasource::{PartitionedFile, source::DataSourceExec};
 use futures::{FutureExt, StreamExt, TryStreamExt, future::BoxFuture};
 use object_store::{
     ClientOptions, GetOptions, GetRange, ObjectMeta, ObjectStore, ObjectStoreExt,
-    http::HttpBuilder, path::Path as ObjectPath,
+    client::{
+        HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpResponse,
+        HttpResponseBody, HttpService,
+    },
+    http::HttpBuilder,
+    path::Path as ObjectPath,
 };
 use parquet::{
     arrow::{
@@ -66,7 +71,94 @@ pub(crate) async fn object_version(
         .version(location))
 }
 
+#[derive(Debug)]
+struct NoRedirectConnector {
+    allow_http: bool,
+}
+
+impl HttpConnector for NoRedirectConnector {
+    fn connect(&self, _options: &ClientOptions) -> object_store::Result<HttpClient> {
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("GraphLake/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(!self.allow_http)
+            .no_gzip()
+            .no_brotli()
+            .no_zstd()
+            .no_deflate()
+            .timeout(std::time::Duration::from_secs(30))
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .map_err(|error| object_store::Error::Generic {
+                store: "HTTP",
+                source: Box::new(error),
+            })?;
+        Ok(HttpClient::new(NoRedirectService(client)))
+    }
+}
+
+#[derive(Debug)]
+struct NoRedirectService(reqwest::Client);
+
+#[async_trait]
+impl HttpService for NoRedirectService {
+    async fn call(&self, req: HttpRequest) -> std::result::Result<HttpResponse, HttpError> {
+        let (parts, body) = req.into_parts();
+        let url = Url::parse(&parts.uri.to_string())
+            .map_err(|e| HttpError::new(HttpErrorKind::Request, e))?;
+        let mut request = reqwest::Request::new(parts.method, url);
+        *request.headers_mut() = parts.headers;
+        if let Some(bytes) = body.as_bytes() {
+            if !bytes.is_empty() {
+                *request.body_mut() = Some(reqwest::Body::from(bytes.clone()));
+            }
+        } else if !body.is_empty() {
+            return Err(HttpError::new(
+                HttpErrorKind::Request,
+                std::io::Error::other("unsupported streaming HTTP request body"),
+            ));
+        }
+        let response = self.0.execute(request).await.map_err(|e| {
+            let kind = if e.is_timeout() {
+                HttpErrorKind::Timeout
+            } else if e.is_connect() {
+                HttpErrorKind::Connect
+            } else if e.is_decode() {
+                HttpErrorKind::Decode
+            } else {
+                HttpErrorKind::Request
+            };
+            HttpError::new(kind, e)
+        })?;
+        let status = response.status();
+        let version = response.version();
+        let headers = response.headers().clone();
+        let bytes = if status.is_redirection() {
+            Bytes::new()
+        } else {
+            response
+                .bytes()
+                .await
+                .map_err(|e| HttpError::new(HttpErrorKind::Decode, e))?
+        };
+        let mut out = HttpResponse::new(HttpResponseBody::from(bytes));
+        *out.status_mut() = status;
+        *out.version_mut() = version;
+        *out.headers_mut() = headers;
+        Ok(out)
+    }
+}
+
 fn http_store(url: &Url) -> Result<Arc<dyn ObjectStore>> {
+    let allow_http = url.scheme() == "http";
+    ensure!(
+        url.scheme() == "https"
+            || (allow_http
+                && url
+                    .host()
+                    .is_some_and(|host| crate::catalog::host_is_loopback(&host))),
+        "HTTP object URLs require HTTPS except for loopback hosts"
+    );
     type Entry = (tokio::runtime::Id, String, Arc<dyn ObjectStore>);
     static STORES: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
     let origin = &url[..url::Position::BeforePath];
@@ -80,7 +172,8 @@ fn http_store(url: &Url) -> Result<Arc<dyn ObjectStore>> {
     } else {
         let store = HttpBuilder::new()
             .with_url(origin)
-            .with_client_options(ClientOptions::new().with_allow_http(url.scheme() == "http"))
+            .with_client_options(ClientOptions::new().with_allow_http(allow_http))
+            .with_http_connector(NoRedirectConnector { allow_http })
             .build()?;
         (runtime, origin.to_owned(), Arc::new(store))
     };
@@ -189,6 +282,7 @@ impl PinnedFile {
         self.meta.size
     }
 
+    #[cfg(feature = "admin")]
     pub(super) async fn open(
         file: &str,
         pool: Arc<dyn MemoryPool>,
@@ -225,6 +319,13 @@ impl PinnedFile {
                 && url.fragment().is_none(),
             "Parquet URLs must be object locations without credentials, query parameters or fragments"
         );
+        if url.scheme() == "http" {
+            ensure!(
+                url.host()
+                    .is_some_and(|host| crate::catalog::host_is_loopback(&host)),
+                "HTTP object URLs require HTTPS except for loopback hosts"
+            );
+        }
         let cache_key = Some(Arc::from(url.as_str()));
         let (store, path): (Arc<dyn ObjectStore>, ObjectPath) = if url.scheme() == "s3" {
             let store =
@@ -676,6 +777,7 @@ impl ParquetTable {
             .collect()
     }
 
+    #[cfg(any(feature = "admin", test))]
     pub(crate) async fn open(
         locations: &[String],
         columns: &[String],
@@ -1326,6 +1428,44 @@ mod range_tests {
         )
         .await?;
         assert_eq!(table.schema().fields().len(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_store_rejects_non_loopback_plaintext_and_redirects() -> Result<()> {
+        use datafusion::execution::memory_pool::UnboundedMemoryPool;
+        use std::io::{Read, Write};
+
+        let pool: Arc<dyn MemoryPool> = Arc::new(UnboundedMemoryPool::default());
+        let stats = Arc::new(ReadStats::default());
+        let err = PinnedFile::open_storage(
+            "http://example.com/data.parquet",
+            None,
+            Arc::clone(&pool),
+            Arc::clone(&stats),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("HTTPS"), "{err:#}");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/secret.parquet\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let url = format!("http://{addr}/data.parquet");
+        assert!(
+            PinnedFile::open_storage(&url, None, pool, stats)
+                .await
+                .is_err()
+        );
+        let _ = server.join();
         Ok(())
     }
 }

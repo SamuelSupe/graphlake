@@ -429,10 +429,17 @@ pub(crate) struct QueryScope {
     pub(crate) csr_generation: Mutex<Option<String>>,
     #[cfg(feature = "admin")]
     pub(crate) clock_labels: Mutex<std::collections::BTreeSet<String>>,
+    #[cfg(feature = "admin")]
+    capture_physical_plan: std::sync::atomic::AtomicBool,
     pub(crate) algorithm: Arc<Mutex<Option<crate::GraphAlgorithmMetrics>>>,
 }
 
 impl QueryScope {
+    #[cfg(feature = "admin")]
+    pub(crate) fn omit_physical_plan(&self) {
+        self.capture_physical_plan.store(false, Ordering::Relaxed);
+    }
+
     #[cfg(feature = "admin")]
     pub(crate) fn remaining(&self) -> Result<Duration> {
         self.check()?;
@@ -480,6 +487,8 @@ impl QueryScope {
             csr_generation: Mutex::default(),
             #[cfg(feature = "admin")]
             clock_labels: Mutex::default(),
+            #[cfg(feature = "admin")]
+            capture_physical_plan: std::sync::atomic::AtomicBool::new(true),
             algorithm: Arc::default(),
         })
     }
@@ -510,6 +519,7 @@ impl QueryScope {
             .build();
         let context = SessionContext::new_with_state(state);
         allocation::register(&context, self, allocation::BUILT_INS);
+        allocation::register_higher_order(&context, self);
         context
     }
 
@@ -527,6 +537,7 @@ impl QueryScope {
             .build();
         let context = SessionContext::new_with_state(state);
         allocation::register(&context, self, allocation::BUILT_INS);
+        allocation::register_higher_order(&context, self);
         context
     }
 
@@ -561,6 +572,7 @@ impl QueryScope {
             .build();
         let context = SessionContext::new_with_state(state);
         allocation::register(&context, self, allocation::BUILT_INS);
+        allocation::register_higher_order(&context, self);
         super::query_functions::register_scoped_only(&context, self);
         allocation::register(&context, self, &["__graphlake_cypher_range"]);
         super::query_functions::cypher::reduce::register(&context, self);
@@ -612,6 +624,13 @@ impl QueryScope {
         prepared: Prepared,
         export: Option<super::export::Destination>,
     ) -> Result<QueryResult> {
+        #[cfg(feature = "admin")]
+        let physical_plan = if self.capture_physical_plan.load(Ordering::Relaxed) {
+            displayable(plan.as_ref()).indent(false).to_string()
+        } else {
+            String::new()
+        };
+        #[cfg(not(feature = "admin"))]
         let physical_plan = displayable(plan.as_ref()).indent(false).to_string();
         let batches = execute_stream(Arc::clone(&plan), context.task_ctx())?;
         let batches = match export {

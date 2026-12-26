@@ -138,6 +138,70 @@ async fn only_failed_create_preconditions_are_reported_as_already_exists() -> Re
 }
 
 #[tokio::test]
+async fn opendal_retries_transient_s3_503_errors() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let get_attempts = Arc::new(AtomicUsize::new(0));
+    let put_attempts = Arc::new(AtomicUsize::new(0));
+    let get_counter = Arc::clone(&get_attempts);
+    let put_counter = Arc::clone(&put_attempts);
+    let router = Router::new().route(
+        "/test/flaky.bin",
+        get(move || {
+            let n = get_counter.fetch_add(1, Ordering::Relaxed);
+            async move {
+                if n < 2 {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(axum::http::header::ETAG, "\"none\"")],
+                        "<Error><Code>SlowDown</Code></Error>",
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::ETAG, "\"v1\"")],
+                        "recovered",
+                    )
+                }
+            }
+        })
+        .put(move || {
+            let n = put_counter.fetch_add(1, Ordering::Relaxed);
+            async move {
+                if n < 2 {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(axum::http::header::ETAG, "\"none\"")],
+                        "<Error><Code>SlowDown</Code></Error>",
+                    )
+                } else {
+                    (StatusCode::OK, [(axum::http::header::ETAG, "\"v1\"")], "")
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let config = AmazonS3Builder::new()
+        .with_endpoint(format!("http://{}", listener.local_addr()?))
+        .with_allow_http(true)
+        .with_access_key_id("test")
+        .with_secret_access_key("test");
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let store = OpenDalS3::open("test", &config)?;
+    let key = Path::from("flaky.bin");
+
+    store.put(&key, "payload".into()).await?;
+    assert_eq!(put_attempts.load(Ordering::Relaxed), 3);
+
+    let body = store.get(&key).await?.bytes().await?;
+    assert_eq!(body, "recovered");
+    assert_eq!(get_attempts.load(Ordering::Relaxed), 3);
+
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires a disposable versioned S3 bucket in GRAPHLAKE_TEST_VERSIONED_BUCKET"]
 async fn s3_backends_share_versioned_objects_and_literal_keys() -> Result<()> {
     let bucket = std::env::var("GRAPHLAKE_TEST_VERSIONED_BUCKET")?;

@@ -69,7 +69,7 @@ export function sourceLabel(value: unknown) {
     delta: 'Delta Lake', bigquery: 'BigQuery', snowflake: 'Snowflake',
     clickhouse: 'ClickHouse', trino: 'Trino', mongodb: 'MongoDB (Trino)', sqlite: 'SQLite',
     sqlserver: 'SQL Server (Trino)', oracle: 'Oracle (Trino)',
-    duckdb: 'DuckDB', doris: 'Apache Doris', starrocks: 'StarRocks', tidb: 'TiDB', oceanbase: 'OceanBase', mariadb: 'MariaDB',
+    guance: t('观测云'), scopedb: 'ScopeDB', duckdb: 'DuckDB', doris: 'Apache Doris', starrocks: 'StarRocks', tidb: 'TiDB', oceanbase: 'OceanBase', mariadb: 'MariaDB',
     sqlserver_native: t('SQL Server（直连）'), oracle_native: t('Oracle（直连）'), mongodb_native: t('MongoDB（直连）'), databricks: 'Databricks SQL', object_storage: t('对象存储'),
     elasticsearch: 'Elasticsearch', redshift: 'Redshift', spanner: 'Spanner', sap_hana: 'SAP HANA',
   } as Record<string, string>)[source] ?? source;

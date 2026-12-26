@@ -62,6 +62,7 @@ pub(crate) async fn catalog(
     const CACHE_TTL: Duration = Duration::from_secs(300);
     const CACHE_LIMIT: usize = 32;
 
+    crate::catalog::http_endpoint_url(uri, "Iceberg REST catalog URI")?;
     let mut props: HashMap<String, String> = HashMap::from([("uri".into(), uri.into())]);
     if let Some(warehouse) = warehouse {
         props.insert("warehouse".into(), warehouse.into());
@@ -72,18 +73,35 @@ pub(crate) async fn catalog(
             std::env::var(name).with_context(|| format!("missing Iceberg token in {name}"))?,
         );
     }
-    for (env, property) in [
-        ("AWS_ENDPOINT", "s3.endpoint"),
-        ("AWS_REGION", "s3.region"),
-        ("AWS_ACCESS_KEY_ID", "s3.access-key-id"),
-        ("AWS_SECRET_ACCESS_KEY", "s3.secret-access-key"),
-        ("AWS_SESSION_TOKEN", "s3.session-token"),
-    ] {
-        if let Ok(value) = std::env::var(env) {
-            if env == "AWS_ENDPOINT" {
-                props.insert("s3.path-style-access".into(), "true".into());
+    let allow_ambient_s3 =
+        warehouse.is_none_or(|w| !w.starts_with('/') && !w.starts_with("file://"));
+    if allow_ambient_s3 {
+        for (env, property) in [
+            ("AWS_ENDPOINT", "s3.endpoint"),
+            ("AWS_REGION", "s3.region"),
+            ("AWS_ACCESS_KEY_ID", "s3.access-key-id"),
+            ("AWS_SECRET_ACCESS_KEY", "s3.secret-access-key"),
+            ("AWS_SESSION_TOKEN", "s3.session-token"),
+        ] {
+            if let Ok(value) = std::env::var(env) {
+                if env == "AWS_ENDPOINT" {
+                    let parsed = url::Url::parse(&value).context("invalid AWS_ENDPOINT")?;
+                    let allow_http = std::env::var("AWS_ALLOW_HTTP")
+                        .ok()
+                        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true"));
+                    ensure!(
+                        parsed.scheme() == "https"
+                            || (parsed.scheme() == "http"
+                                && (allow_http
+                                    || parsed
+                                        .host()
+                                        .is_some_and(|h| crate::catalog::host_is_loopback(&h)))),
+                        "Iceberg AWS_ENDPOINT must use HTTPS unless loopback or AWS_ALLOW_HTTP=true"
+                    );
+                    props.insert("s3.path-style-access".into(), "true".into());
+                }
+                props.insert(property.into(), value);
             }
-            props.insert(property.into(), value);
         }
     }
     let mut entries = props
@@ -550,5 +568,13 @@ mod tests {
             value: serde_json::Value::Null,
         };
         assert!(iceberg_predicate(&schema, &primitive_read).is_some());
+    }
+
+    #[tokio::test]
+    async fn iceberg_catalog_rejects_non_loopback_http_uri() {
+        let err = catalog("remote", "http://catalog.example.com/v1", None, None)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("HTTPS"), "{err:#}");
     }
 }

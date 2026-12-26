@@ -17,7 +17,7 @@ use datafusion::{
     },
 };
 use futures::TryStreamExt;
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
@@ -145,41 +145,41 @@ impl Driver {
             !metadata.is_empty(),
             "SQL Server table has no visible columns"
         );
-        let mut fields = Vec::new();
-        let mut microsecond_casts = BTreeSet::new();
+        let mut columns_meta = Vec::new();
         for row in &metadata {
             let name = row.try_get::<&str, _>(0)?.context("missing column name")?;
             if !columns.is_empty() && !columns.iter().any(|c| c == name) {
                 continue;
             }
             let kind = row.try_get::<&str, _>(1)?.context("missing column type")?;
-            if self.truncate_datetime2_to_microseconds && kind == "datetime2" {
-                microsecond_casts.insert(name);
-            }
             let precision = row.try_get::<i32, _>(2)?.unwrap_or(0);
             let scale = row.try_get::<i32, _>(3)?.unwrap_or(0);
             let ty = arrow_type(kind, precision, scale)?;
-            fields.push(Field::new(
-                name,
-                ty,
-                row.try_get::<&str, _>(4)? != Some("NO"),
+            columns_meta.push((
+                Field::new(name, ty, row.try_get::<&str, _>(4)? != Some("NO")),
+                kind.to_owned(),
             ));
         }
-        let fields = if columns.is_empty() {
-            fields
+        let columns_meta: Vec<(Field, String)> = if columns.is_empty() {
+            columns_meta
         } else {
             columns
                 .iter()
                 .map(|name| {
-                    fields
+                    columns_meta
                         .iter()
-                        .find(|field| field.name() == name)
+                        .find(|(field, _)| field.name() == name)
                         .cloned()
                         .with_context(|| format!("missing SQL Server column {name}"))
                 })
                 .collect::<Result<_>>()?
         };
-        let schema = Arc::new(Schema::new(fields));
+        let schema = Arc::new(Schema::new(
+            columns_meta
+                .iter()
+                .map(|(field, _)| field.clone())
+                .collect::<Vec<_>>(),
+        ));
         let mut buffer = Buffer::new(
             &self.runtime.memory_pool,
             (!explain).then_some(&self.runtime.disk_manager),
@@ -187,26 +187,10 @@ impl Driver {
         if explain {
             return buffer.finish_schema(schema);
         }
-        let projection = schema
-            .fields()
+        let projection = columns_meta
             .iter()
-            .map(|field| {
-                let name = ident(field.name());
-                if native_scalar(field.data_type()) {
-                    return name;
-                }
-                let style = match field.data_type() {
-                    DataType::Binary | DataType::Decimal128(_, _) => 2,
-                    DataType::Float32 | DataType::Float64 => 3,
-                    _ => 127,
-                };
-                let value = if microsecond_casts.contains(field.name().as_str()) {
-                    // Remove the tail before casting so rounding cannot overflow year 9999.
-                    format!("CAST(DATEADD(nanosecond, -(DATEPART(nanosecond, {name}) % 1000), {name}) AS datetime2(6))")
-                } else {
-                    name.clone()
-                };
-                format!("CONVERT(nvarchar(max), {value}, {style}) AS {name}")
+            .map(|(field, kind)| {
+                projection_expr(field, kind, self.truncate_datetime2_to_microseconds)
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -265,6 +249,37 @@ impl Driver {
     }
 }
 
+fn projection_expr(field: &Field, kind: &str, truncate_datetime2: bool) -> String {
+    let name = ident(field.name());
+    if native_scalar(field.data_type()) {
+        return name;
+    }
+    if kind.eq_ignore_ascii_case("image") {
+        return format!("CONVERT(nvarchar(max), CONVERT(varbinary(max), {name}), 2) AS {name}");
+    }
+    let value = if truncate_datetime2 && kind.eq_ignore_ascii_case("datetime2") {
+        // Remove the tail before casting so rounding cannot overflow year 9999.
+        format!(
+            "CAST(DATEADD(nanosecond, -(DATEPART(nanosecond, {name}) % 1000), {name}) AS datetime2(6))"
+        )
+    } else {
+        name.clone()
+    };
+    match field.data_type() {
+        DataType::Utf8 | DataType::Time64(_) => {
+            format!("CONVERT(nvarchar(max), {value}) AS {name}")
+        }
+        DataType::Date32 => format!("CONVERT(nvarchar(max), {value}, 23) AS {name}"),
+        DataType::Binary | DataType::Decimal128(_, _) => {
+            format!("CONVERT(nvarchar(max), {value}, 2) AS {name}")
+        }
+        DataType::Float32 | DataType::Float64 => {
+            format!("CONVERT(nvarchar(max), {value}, 3) AS {name}")
+        }
+        _ => format!("CONVERT(nvarchar(max), {value}, 127) AS {name}"),
+    }
+}
+
 fn arrow_type(kind: &str, precision: i32, scale: i32) -> Result<DataType> {
     Ok(match kind {
         "bit" => DataType::Boolean,
@@ -318,6 +333,54 @@ mod tests {
         }
         rows[0][0] = Some("2026-01-01T00:00:00.0000001".into());
         assert!(types::batch(schema, &rows, Encoding::Snowflake).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn projection_sql_uses_valid_convert_styles_for_image_xml_date_and_time() -> Result<()> {
+        let field = |name: &str, kind: &str, p: i32, s: i32| -> Result<Field> {
+            Ok(Field::new(name, arrow_type(kind, p, s)?, true))
+        };
+        assert_eq!(
+            projection_expr(&field("img", "image", 0, 0)?, "image", false),
+            "CONVERT(nvarchar(max), CONVERT(varbinary(max), [img]), 2) AS [img]"
+        );
+        assert_eq!(
+            projection_expr(&field("bin", "varbinary", 0, 0)?, "varbinary", false),
+            "CONVERT(nvarchar(max), [bin], 2) AS [bin]"
+        );
+        assert_eq!(
+            projection_expr(&field("doc", "xml", 0, 0)?, "xml", false),
+            "CONVERT(nvarchar(max), [doc]) AS [doc]"
+        );
+        assert_eq!(
+            projection_expr(&field("txt", "nvarchar", 0, 0)?, "nvarchar", false),
+            "CONVERT(nvarchar(max), [txt]) AS [txt]"
+        );
+        assert_eq!(
+            projection_expr(&field("d", "date", 0, 0)?, "date", false),
+            "CONVERT(nvarchar(max), [d], 23) AS [d]"
+        );
+        assert_eq!(
+            projection_expr(&field("t", "time", 0, 0)?, "time", false),
+            "CONVERT(nvarchar(max), [t]) AS [t]"
+        );
+        assert_eq!(
+            projection_expr(&field("amt", "money", 0, 0)?, "money", false),
+            "CONVERT(nvarchar(max), [amt], 2) AS [amt]"
+        );
+        assert_eq!(
+            projection_expr(&field("ts", "datetime2", 0, 0)?, "datetime2", false),
+            "CONVERT(nvarchar(max), [ts], 127) AS [ts]"
+        );
+        assert_eq!(
+            projection_expr(&field("ts", "datetime2", 0, 0)?, "datetime2", true),
+            "CONVERT(nvarchar(max), CAST(DATEADD(nanosecond, -(DATEPART(nanosecond, [ts]) % 1000), [ts]) AS datetime2(6)), 127) AS [ts]"
+        );
+        assert_eq!(
+            projection_expr(&field("id", "bigint", 0, 0)?, "bigint", false),
+            "[id]"
+        );
         Ok(())
     }
 }

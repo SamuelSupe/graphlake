@@ -151,6 +151,14 @@ impl Snapshot {
                 .transpose()?
                 .flatten();
             let proven = pushed.is_some();
+            let max_rows = if proven {
+                match native.as_ref().map(|(_, plan)| &plan.operation) {
+                    Some(Native::Top { limit, .. }) => usize::try_from(*limit).ok(),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let (suffix, params) = pushed.unwrap_or_else(|| {
                 (
                     read_filters::where_clause(&filters, &schema, ident),
@@ -168,13 +176,14 @@ impl Snapshot {
                 sql: format!("SELECT {selected} FROM {}{suffix}", ident(&name)),
                 params,
                 batch_size,
+                max_rows,
             };
             if stream && (proven || raw_table) {
                 let table = super::snapshot::stream_once(schema, move |context| {
                     let schema = scan.schema.clone();
                     let cancellation = snapshot.cancelled.clone().drop_guard();
                     let pool = context.runtime_env().memory_pool.clone();
-                    let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+                    let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
                     let task = tokio::task::spawn_blocking(move || {
                         let connection = snapshot
                             .connection
@@ -221,6 +230,7 @@ struct Scan {
     sql: String,
     params: Vec<Value>,
     batch_size: usize,
+    max_rows: Option<usize>,
 }
 
 impl Scan {
@@ -234,14 +244,18 @@ impl Scan {
         let mut statement = connection.prepare(&self.sql)?;
         let mut rows = statement.query(params_from_iter(self.params))?;
         let raw = MemoryConsumer::new("GraphLake SQLite batch").register(pool);
-        // A cursor may yield only one row. Arrow charges retained column
-        // capacity to the query budget, so grow builders as rows arrive.
-        let mut columns = self
-            .schema
-            .fields()
-            .iter()
-            .map(|field| ColumnBuilder::new(field.data_type()))
-            .collect::<Result<Vec<_>>>()?;
+        // Pre-size builders up to batch_size while keeping wide/LIMIT-1 reads small.
+        let num_cols = self.schema.fields().len().max(1);
+        let item_capacity = self
+            .batch_size
+            .min(self.max_rows.unwrap_or(self.batch_size))
+            .min((16 * 1024 / num_cols).max(16));
+        let data_capacity = if item_capacity <= 1 {
+            0
+        } else {
+            item_capacity.saturating_mul(16).min(64 * 1024 / num_cols)
+        };
+        let mut columns = new_builders(&self.schema, item_capacity, data_capacity)?;
         let row_fixed = self.schema.fields().len().saturating_mul(32);
         let mut count = 0;
         let mut pending_bytes = 0usize;
@@ -294,6 +308,9 @@ impl Scan {
                     break;
                 }
                 count = 0;
+                if !done {
+                    columns = new_builders(&self.schema, item_capacity, data_capacity)?;
+                }
             }
             if done {
                 break;
@@ -305,6 +322,18 @@ impl Scan {
             .sqlite_fullscan(statement.get_status(StatementStatus::FullscanStep));
         Ok(())
     }
+}
+
+fn new_builders(
+    schema: &Schema,
+    item_capacity: usize,
+    data_capacity: usize,
+) -> Result<Vec<ColumnBuilder>> {
+    schema
+        .fields()
+        .iter()
+        .map(|field| ColumnBuilder::with_capacity(field.data_type(), item_capacity, data_capacity))
+        .collect()
 }
 
 fn native_scan(
@@ -349,29 +378,38 @@ fn native_scan(
         return Ok(None);
     }
     if !strict {
-        // Only a rowid alias guarantees integer storage in a legacy rowid table.
+        // Only a rowid alias guarantees unique integer keys in a non-STRICT table.
         // INTEGER PRIMARY KEY DESC has a separate PK index and is not an alias.
-        let rowid_alias = !without_rowid
+        let rowid_alias_pk = !without_rowid
             && primary.len() == 1
             && primary[0].1.eq_ignore_ascii_case("INTEGER")
-            && schema
-                .fields()
-                .iter()
-                .all(|field| field.name() == &primary[0].0)
             && connection.query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM pragma_index_list(?1) WHERE origin='pk')",
                 [relation],
                 |row| row.get::<_, bool>(0),
             )?;
-        if !rowid_alias {
+        if !rowid_alias_pk {
+            return Ok(None);
+        }
+        let all_rowid = schema
+            .fields()
+            .iter()
+            .all(|field| field.name() == &primary[0].0);
+        // Non-STRICT non-PK columns can store mismatched storage classes on later rows,
+        // so never push down LIMIT or filters past them; only allow unfiltered streaming
+        // where ColumnBuilder validates every emitted value's SQLite storage class.
+        if !all_rowid && (!matches!(plan.operation, Native::Filter) || !plan.filters.is_empty()) {
             return Ok(None);
         }
     }
-    // Bypass the decoder only for columns whose storage class is fixed.
     if !schema.fields().iter().all(|field| {
         matches!(
             field.data_type(),
-            DataType::Int64 | DataType::Utf8 | DataType::Binary
+            DataType::Int64
+                | DataType::Float64
+                | DataType::Boolean
+                | DataType::Utf8
+                | DataType::Binary
         )
     }) {
         return Ok(None);
@@ -445,13 +483,17 @@ enum ColumnBuilder {
 }
 
 impl ColumnBuilder {
-    fn new(kind: &DataType) -> Result<Self> {
+    fn with_capacity(kind: &DataType, item_capacity: usize, data_capacity: usize) -> Result<Self> {
         Ok(match kind {
-            DataType::Int64 => Self::Int64(Int64Builder::with_capacity(0)),
-            DataType::Float64 => Self::Float64(Float64Builder::with_capacity(0)),
-            DataType::Boolean => Self::Boolean(BooleanBuilder::with_capacity(0)),
-            DataType::Utf8 => Self::String(StringBuilder::with_capacity(0, 0)),
-            DataType::Binary => Self::Binary(BinaryBuilder::with_capacity(0, 0)),
+            DataType::Int64 => Self::Int64(Int64Builder::with_capacity(item_capacity)),
+            DataType::Float64 => Self::Float64(Float64Builder::with_capacity(item_capacity)),
+            DataType::Boolean => Self::Boolean(BooleanBuilder::with_capacity(item_capacity)),
+            DataType::Utf8 => {
+                Self::String(StringBuilder::with_capacity(item_capacity, data_capacity))
+            }
+            DataType::Binary => {
+                Self::Binary(BinaryBuilder::with_capacity(item_capacity, data_capacity))
+            }
             _ => bail!("unsupported SQLite column type {kind}"),
         })
     }
@@ -572,6 +614,54 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert!(tokio::time::timeout(Duration::from_secs(2), done).await??);
+        Ok(())
+    }
+
+    #[test]
+    fn native_scan_supports_strict_float_and_safe_nonstrict_streaming() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE strict_metrics(id INTEGER PRIMARY KEY, score REAL, name TEXT) STRICT;
+             CREATE TABLE legacy_flags(id INTEGER PRIMARY KEY, score REAL, enabled BOOLEAN, status TEXT);
+             CREATE TABLE legacy_no_rowid(id TEXT PRIMARY KEY, score REAL);",
+        )?;
+        let keys = vec!["id".to_owned()];
+        let filter_plan = Pushdown {
+            operation: Native::Filter,
+            filters: Vec::new(),
+        };
+        let top_plan = Pushdown {
+            operation: Native::Top {
+                order: Vec::new(),
+                limit: 1,
+            },
+            filters: Vec::new(),
+        };
+
+        let strict_schema = schema(&conn, "strict_metrics", &[])?;
+        assert!(
+            native_scan(&conn, "strict_metrics", &strict_schema, &keys, &filter_plan)?.is_some()
+        );
+        assert!(native_scan(&conn, "strict_metrics", &strict_schema, &keys, &top_plan)?.is_some());
+
+        let legacy_schema = schema(&conn, "legacy_flags", &[])?;
+        // Safe unfiltered streaming is allowed for rowid-alias non-STRICT tables with Float64/Boolean.
+        assert!(native_scan(&conn, "legacy_flags", &legacy_schema, &keys, &filter_plan)?.is_some());
+        // Pushing LIMIT past unvalidated non-STRICT columns remains disabled.
+        assert!(native_scan(&conn, "legacy_flags", &legacy_schema, &keys, &top_plan)?.is_none());
+
+        // Non-rowid non-STRICT primary keys remain disabled.
+        let no_rowid_schema = schema(&conn, "legacy_no_rowid", &[])?;
+        assert!(
+            native_scan(
+                &conn,
+                "legacy_no_rowid",
+                &no_rowid_schema,
+                &keys,
+                &filter_plan
+            )?
+            .is_none()
+        );
         Ok(())
     }
 }

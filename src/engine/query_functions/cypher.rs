@@ -410,6 +410,21 @@ impl ScalarUDFImpl for Property {
     }
 }
 
+fn cast_preserving_dict_nulls(array: &ArrayRef, ty: &DataType) -> Result<ArrayRef> {
+    // Arrow 59.3.2's fast-path `Dictionary(_, Utf8|Binary) -> Utf8View|BinaryView`
+    // (`view_from_dict_values`) ignores null entries in `dict.values()`.
+    if let DataType::Dictionary(_, _) = array.data_type()
+        && matches!(ty, DataType::Utf8View | DataType::BinaryView)
+    {
+        let dict = array.as_any_dictionary();
+        if dict.values().logical_null_count() > 0 {
+            let values = cast_preserving_dict_nulls(dict.values(), ty)?;
+            return Ok(take(values.as_ref(), dict.keys(), None)?);
+        }
+    }
+    Ok(cast(array, ty)?)
+}
+
 pub(super) fn merge_lanes(arrays: &[ArrayRef], ty: &DataType, rows: usize) -> Result<ArrayRef> {
     let arrays = arrays
         .iter()
@@ -435,7 +450,8 @@ pub(super) fn merge_lanes(arrays: &[ArrayRef], ty: &DataType, rows: usize) -> Re
                     }),
                 );
             }
-            (!a.data_type().is_null() && normalized(a.data_type()) == *ty).then(|| Ok(cast(a, ty)?))
+            (!a.data_type().is_null() && normalized(a.data_type()) == *ty)
+                .then(|| cast_preserving_dict_nulls(a, ty))
         })
         .collect::<Result<Vec<_>>>()?;
     if arrays.is_empty() {
@@ -984,6 +1000,7 @@ impl Predicate {
             let mut seen = ahash::AHashSet::new();
             let mut has_null = false;
             let mut pending = 0usize;
+            let mut encoders = FallbackEncoders::default();
             for index in 0..items.len() {
                 if index.is_multiple_of(256)
                     && let Some(guard) = &self.guard
@@ -999,7 +1016,7 @@ impl Predicate {
                     continue;
                 }
                 let mut key = Vec::new();
-                encode_equivalence(item, &mut key)?;
+                encode_equivalence_with(item, &mut key, &mut encoders)?;
                 if !seen.contains(&key) {
                     pending = pending.saturating_add(key.capacity().saturating_add(32));
                     if pending >= 4096
@@ -1030,7 +1047,7 @@ impl Predicate {
                     if has_null { None } else { Some(false) }
                 } else {
                     key.clear();
-                    encode_equivalence(left, &mut key)?;
+                    encode_equivalence_with(left, &mut key, &mut encoders)?;
                     if seen.contains(&key) {
                         Some(true)
                     } else if has_null {
@@ -1144,6 +1161,9 @@ fn simplify_float_comparison(
     } else {
         return None;
     };
+    if col.is_volatile() {
+        return None;
+    }
     let bin = |lhs: Expr, o: Operator, rhs: Expr| {
         Expr::BinaryExpr(BinaryExpr::new(Box::new(lhs), o, Box::new(rhs)))
     };
@@ -1217,6 +1237,9 @@ fn simplify_cypher_in(left: &Expr, right: &Expr, info: &SimplifyContext) -> Resu
             func.args.clone()
         }
         Expr::Literal(val, _) => {
+            if val.is_null() {
+                return Ok(None);
+            }
             let Some(arr) = list_items(val) else {
                 return Ok(None);
             };
@@ -1334,6 +1357,9 @@ fn cmp_f64_i64(f: f64, i: i64) -> Option<Ordering> {
 }
 
 fn fast_columnar_compare(left: &ArrayRef, right: &ArrayRef, op: &str) -> Result<Option<ArrayRef>> {
+    if left.len() != right.len() {
+        return exec_err!("comparison inputs have mismatched lengths");
+    }
     let n = left.len();
     // Fast Float64 vs Float64
     if let (Some(l), Some(r)) = (
@@ -1481,6 +1507,9 @@ fn unpack(value: ScalarValue) -> Result<ScalarValue> {
 }
 
 fn list_items(value: &ScalarValue) -> Option<ArrayRef> {
+    if value.is_null() {
+        return None;
+    }
     match value {
         ScalarValue::List(array) => Some(array.value(0)),
         ScalarValue::LargeList(array) => Some(array.value(0)),
@@ -1754,6 +1783,14 @@ impl ScalarUDFImpl for ValueKey {
             return Ok(input);
         }
         let input = input.to_array(args.number_rows)?;
+        Ok(ColumnarValue::Array(
+            self.encode_array(input, self.mode != KeyMode::GremlinOrder)?,
+        ))
+    }
+}
+
+impl ValueKey {
+    fn encode_array(&self, input: ArrayRef, allow_untagged_float: bool) -> Result<ArrayRef> {
         let reservation = self
             .guard
             .as_ref()
@@ -1775,13 +1812,13 @@ impl ScalarUDFImpl for ValueKey {
                 }
                 keys.append_value(row.as_ref());
             }
-            return Ok(ColumnarValue::Array(Arc::new(keys.finish())));
+            return Ok(Arc::new(keys.finish()));
         }
         let order_mode = matches!(self.mode, KeyMode::Order | KeyMode::GremlinOrder);
         let gremlin = self.mode == KeyMode::GremlinOrder;
         let ty = input.data_type();
-        // Fast vectorized Float64 / Float32 path (no BigDecimal or ScalarValue).
-        if *ty == DataType::Float64 {
+        // Fast vectorized Float64 / Float32 path (only when untagged binary floats are compatible).
+        if allow_untagged_float && *ty == DataType::Float64 {
             let arr = input.as_primitive::<Float64Type>();
             let n = arr.len();
             if let Some(reservation) = &reservation {
@@ -1807,9 +1844,9 @@ impl ScalarUDFImpl for ValueKey {
                     }
                 }
             }
-            return Ok(ColumnarValue::Array(Arc::new(keys.finish())));
+            return Ok(Arc::new(keys.finish()));
         }
-        if *ty == DataType::Float32 {
+        if allow_untagged_float && *ty == DataType::Float32 {
             let arr = input.as_primitive::<Float32Type>();
             let n = arr.len();
             if let Some(reservation) = &reservation {
@@ -1835,7 +1872,7 @@ impl ScalarUDFImpl for ValueKey {
                     }
                 }
             }
-            return Ok(ColumnarValue::Array(Arc::new(keys.finish())));
+            return Ok(Arc::new(keys.finish()));
         }
         // Fast columnar Entity StructArray path — never touches or clones column 3 (`properties`)!
         if let Some(record) = input.as_any().downcast_ref::<StructArray>()
@@ -1919,33 +1956,18 @@ impl ScalarUDFImpl for ValueKey {
             {
                 res.try_grow(pending)?;
             }
-            return Ok(ColumnarValue::Array(Arc::new(keys.finish())));
+            return Ok(Arc::new(keys.finish()));
         }
-        // Fast Dictionary path: encode unique values once, then take by keys.
+        // Fast Dictionary path: unconditionally encode unique values to Binary, then take by keys.
+        // In order_mode key nulls map directly to NULL; in Equivalence mode key nulls must encode as [0u8].
         if let DataType::Dictionary(_, _) = ty
-            && input.null_count() == 0
+            && (order_mode || input.null_count() == 0)
         {
             let dict = input.as_any_dictionary();
             let values = dict.values();
             if values.len() < input.len() {
-                let encoded_vals = self
-                    .invoke_with_args(ScalarFunctionArgs {
-                        args: vec![ColumnarValue::Array(Arc::clone(values))],
-                        arg_fields: vec![Arc::new(Field::new(
-                            "v",
-                            values.data_type().clone(),
-                            true,
-                        ))],
-                        number_rows: values.len(),
-                        return_field: Arc::new(Field::new("k", DataType::Binary, true)),
-                        config_options: Arc::clone(&args.config_options),
-                    })?
-                    .into_array(values.len())?;
-                return Ok(ColumnarValue::Array(take(
-                    encoded_vals.as_ref(),
-                    dict.keys(),
-                    None,
-                )?));
+                let encoded_vals = self.encode_array(Arc::clone(values), false)?;
+                return Ok(take(encoded_vals.as_ref(), dict.keys(), None)?);
             }
         }
         // Vectorized batch path for fallback scalar types (Date, Timestamp, Binary, etc.)
@@ -2012,10 +2034,11 @@ impl ScalarUDFImpl for ValueKey {
             {
                 res.try_grow(pending)?;
             }
-            return Ok(ColumnarValue::Array(Arc::new(keys.finish())));
+            return Ok(Arc::new(keys.finish()));
         }
         let mut keys = BinaryBuilder::new();
         let mut key = Vec::new();
+        let mut encoders = FallbackEncoders::default();
         let mut pending = 0usize;
         for index in 0..input.len() {
             if index.is_multiple_of(256)
@@ -2031,9 +2054,9 @@ impl ScalarUDFImpl for ValueKey {
                     keys.append_null();
                     continue;
                 }
-                encode_order(value, &mut key, gremlin)?;
+                encode_order_with(value, &mut key, gremlin, &mut encoders)?;
             } else {
-                encode_equivalence(value, &mut key)?;
+                encode_equivalence_with(value, &mut key, &mut encoders)?;
             }
             pending = pending.saturating_add(key.len().saturating_add(4));
             if pending >= 16384
@@ -2049,7 +2072,7 @@ impl ScalarUDFImpl for ValueKey {
         {
             res.try_grow(pending)?;
         }
-        Ok(ColumnarValue::Array(Arc::new(keys.finish())))
+        Ok(Arc::new(keys.finish()))
     }
 }
 
@@ -2214,6 +2237,7 @@ fn distinct_list(input: ArrayRef, guard: Option<&ScopeGuard>) -> Result<ArrayRef
     let mut lengths = Vec::with_capacity(list.len());
     let mut visited = 0usize;
     let mut scratch = Vec::new();
+    let mut encoders = FallbackEncoders::default();
     for window in list.value_offsets().windows(2) {
         let set_memory = reservation
             .as_ref()
@@ -2228,9 +2252,10 @@ fn distinct_list(input: ArrayRef, guard: Option<&ScopeGuard>) -> Result<ArrayRef
                 guard.check()?;
             }
             scratch.clear();
-            encode_equivalence(
+            encode_equivalence_with(
                 ScalarValue::try_from_array(list.values(), index)?,
                 &mut scratch,
+                &mut encoders,
             )?;
             if !seen.contains(&scratch) {
                 let owned = scratch.clone();
@@ -2264,14 +2289,34 @@ fn needs_equivalence_key(ty: &DataType) -> bool {
     ty.is_nested() || ty.is_floating() || matches!(ty, DataType::Dictionary(..))
 }
 
-fn encode_equivalence(value: ScalarValue, key: &mut Vec<u8>) -> Result<()> {
+#[derive(Debug, Default)]
+pub(super) struct FallbackEncoders(ahash::AHashMap<DataType, (String, RowConverter)>);
+
+impl FallbackEncoders {
+    fn get_or_insert(&mut self, ty: &DataType) -> Result<&(String, RowConverter)> {
+        if !self.0.contains_key(ty) {
+            let entry = (
+                ty.to_string(),
+                RowConverter::new(vec![SortField::new(ty.clone())])?,
+            );
+            self.0.insert(ty.clone(), entry);
+        }
+        Ok(self.0.get(ty).expect("inserted fallback encoder"))
+    }
+}
+
+pub(super) fn encode_equivalence_with(
+    value: ScalarValue,
+    key: &mut Vec<u8>,
+    encoders: &mut FallbackEncoders,
+) -> Result<()> {
     let value = unpack(value)?;
     if value.is_null() {
         key.push(0);
     } else if let Some(identity) = entity::identity(&value)? {
         key.push(8);
         for part in identity {
-            encode_equivalence(part, key)?;
+            encode_equivalence_with(part, key, encoders)?;
         }
     } else if value.data_type().is_numeric() {
         key.push(1);
@@ -2288,7 +2333,7 @@ fn encode_equivalence(value: ScalarValue, key: &mut Vec<u8>) -> Result<()> {
         key.push(3);
         key.extend_from_slice(&items.len().to_le_bytes());
         for index in 0..items.len() {
-            encode_equivalence(ScalarValue::try_from_array(&items, index)?, key)?;
+            encode_equivalence_with(ScalarValue::try_from_array(&items, index)?, key, encoders)?;
         }
     } else if let ScalarValue::Struct(record) = value {
         key.push(4);
@@ -2301,13 +2346,13 @@ fn encode_equivalence(value: ScalarValue, key: &mut Vec<u8>) -> Result<()> {
         key.extend_from_slice(&fields.len().to_le_bytes());
         for (field, column) in fields {
             encode_bytes(field.name().as_bytes(), key);
-            encode_equivalence(ScalarValue::try_from_array(column, 0)?, key)?;
+            encode_equivalence_with(ScalarValue::try_from_array(column, 0)?, key, encoders)?;
         }
     } else {
         key.push(5);
         let ty = value.data_type();
-        encode_bytes(ty.to_string().as_bytes(), key);
-        let converter = RowConverter::new(vec![SortField::new(ty)])?;
+        let (ty_name, converter) = encoders.get_or_insert(&ty)?;
+        encode_bytes(ty_name.as_bytes(), key);
         let rows = converter.convert_columns(&[value.to_array()?])?;
         encode_bytes(rows.row(0).as_ref(), key);
     }
@@ -2322,6 +2367,16 @@ fn encode_bytes(bytes: &[u8], key: &mut Vec<u8>) {
 // Cypher orders incomparable types for sorting, while comparison operators
 // still return null for values without an ordering relation.
 fn encode_order(value: ScalarValue, key: &mut Vec<u8>, gremlin: bool) -> Result<()> {
+    let mut encoders = FallbackEncoders::default();
+    encode_order_with(value, key, gremlin, &mut encoders)
+}
+
+fn encode_order_with(
+    value: ScalarValue,
+    key: &mut Vec<u8>,
+    gremlin: bool,
+    encoders: &mut FallbackEncoders,
+) -> Result<()> {
     let value = unpack(value)?;
     if value.is_null() {
         key.push(if gremlin { 1 } else { 255 });
@@ -2336,12 +2391,17 @@ fn encode_order(value: ScalarValue, key: &mut Vec<u8>, gremlin: bool) -> Result<
                 3
             },
         );
-        encode_order(label, key, gremlin)?;
-        encode_order(id, key, gremlin)?;
+        encode_order_with(label, key, gremlin, encoders)?;
+        encode_order_with(id, key, gremlin, encoders)?;
     } else if let Some(items) = list_items(&value) {
         key.push(if gremlin { 9 } else { 4 });
         for index in 0..items.len() {
-            encode_order(ScalarValue::try_from_array(&items, index)?, key, gremlin)?;
+            encode_order_with(
+                ScalarValue::try_from_array(&items, index)?,
+                key,
+                gremlin,
+                encoders,
+            )?;
         }
         key.push(0);
     } else if let ScalarValue::Struct(record) = &value {
@@ -2355,7 +2415,12 @@ fn encode_order(value: ScalarValue, key: &mut Vec<u8>, gremlin: bool) -> Result<
         for (field, column) in fields {
             key.push(1);
             encode_order_bytes(field.name().as_bytes(), key);
-            encode_order(ScalarValue::try_from_array(column, 0)?, key, gremlin)?;
+            encode_order_with(
+                ScalarValue::try_from_array(column, 0)?,
+                key,
+                gremlin,
+                encoders,
+            )?;
         }
         key.push(0);
     } else if let ScalarValue::Utf8(Some(text))
@@ -2379,8 +2444,8 @@ fn encode_order(value: ScalarValue, key: &mut Vec<u8>, gremlin: bool) -> Result<
         } else {
             9
         });
-        encode_order_bytes(ty.to_string().as_bytes(), key);
-        let converter = RowConverter::new(vec![SortField::new(ty)])?;
+        let (ty_name, converter) = encoders.get_or_insert(&ty)?;
+        encode_order_bytes(ty_name.as_bytes(), key);
         let rows = converter.convert_columns(&[value.to_array()?])?;
         encode_order_bytes(rows.row(0).as_ref(), key);
     }
@@ -2535,7 +2600,12 @@ impl ScalarUDFImpl for Size {
             return args.args[0].cast_to(&DataType::UInt64, None);
         } else if text_type(&kind) {
             if matches!(kind, DataType::Dictionary(..)) {
-                args.args[0] = args.args[0].cast_to(&DataType::Utf8View, None)?;
+                args.args[0] = match &args.args[0] {
+                    ColumnarValue::Array(array) => ColumnarValue::Array(
+                        cast_preserving_dict_nulls(array, &DataType::Utf8View)?,
+                    ),
+                    other => other.cast_to(&DataType::Utf8View, None)?,
+                };
                 args.arg_fields = vec![Arc::new(Field::new(
                     args.arg_fields[0].name(),
                     DataType::Utf8View,

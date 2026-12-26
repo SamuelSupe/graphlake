@@ -706,6 +706,7 @@ pub(super) fn operation(method: &axum::http::Method, path: &str) -> Operation {
                 (&Method::POST, ["csr"]) => ("refresh_csr", false),
                 (&Method::POST, ["explore"]) => ("explore", true),
                 (&Method::POST, ["export"]) => ("export", true),
+                (&Method::POST, ["native-preview"]) => ("native_preview", false),
                 (&Method::POST, ["browse"]) => ("browse", false),
                 (&Method::GET | &Method::HEAD | &Method::POST, ["impact"]) => {
                     ("validate_model_impact", false)
@@ -786,9 +787,9 @@ pub(super) fn permits_operation(app: &super::App, principal: &Principal, op: &Op
         }
         Principal::User { .. } => match (op.action, op.model.as_deref()) {
             (
-                "list_models" | "my_roles" | "options" | "logout" | "validate" | "mutation_status"
-                | "query_result" | "cancel" | "download" | "mcp_access" | "ai_token_status"
-                | "ai_token_issue" | "ai_token_revoke",
+                "list_models" | "my_roles" | "options" | "logout" | "create_model" | "validate"
+                | "mutation_status" | "query_result" | "cancel" | "download" | "mcp_access"
+                | "ai_token_status" | "ai_token_issue" | "ai_token_revoke",
                 None,
             ) => true,
             (action, Some(id)) => {
@@ -797,7 +798,7 @@ pub(super) fn permits_operation(app: &super::App, principal: &Principal, op: &Op
                     "read_model" | "history" => [Role::Modeler, Role::Publisher, Role::Auditor]
                         .iter()
                         .any(|role| roles.contains(role)),
-                    "save_model" => roles.contains(&Role::Modeler),
+                    "save_model" | "native_preview" => roles.contains(&Role::Modeler),
                     "validate_model_impact" => {
                         roles.contains(&Role::Modeler) || roles.contains(&Role::Publisher)
                     }

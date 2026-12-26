@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use opencypher::{
     BinaryOp, Call, CallKind, Clause, ComparisonOp, Direction, Expr, ExprKind, LabelExpr, Match,
     NodePattern, PatternElement, PatternPart, Properties, PropertyKey, Query, Return, ReturnBody,
-    ReturnItem, SingleQuery, SortItem, Span, Variable, Visitor, With, walk_expr,
+    ReturnItem, SingleQuery, SortItem, Span, Variable, Visitor, With,
 };
 
 use super::{HasAggregate, paths::Extensions};
@@ -676,7 +676,7 @@ impl Visitor for PropertiesRead<'_> {
                     && matches!(args.as_slice(), [arg] if matches!(&arg.kind, ExprKind::Variable(var) if var.0 == self.variable)) =>
                 {}
             ExprKind::Variable(var) if var.0 == self.variable => self.full = true,
-            _ => walk_expr(self, expr),
+            _ => super::walk_cypher_expr(self, expr),
         }
     }
 }
@@ -782,7 +782,7 @@ pub(super) fn prune_unused_properties(query: &Query, extensions: &mut Extensions
                 ExprKind::Variable(var) => {
                     self.opaque.insert(var.0.clone());
                 }
-                _ => walk_expr(self, expr),
+                _ => super::walk_cypher_expr(self, expr),
             }
         }
     }
@@ -849,7 +849,7 @@ impl Visitor for Variables {
         if let ExprKind::Variable(var) = &expr.kind {
             self.0.insert(var.0.clone());
         }
-        walk_expr(self, expr);
+        super::walk_cypher_expr(self, expr);
     }
 
     fn visit_node_pattern(&mut self, node: &NodePattern) {

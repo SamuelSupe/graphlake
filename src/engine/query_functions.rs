@@ -365,13 +365,25 @@ impl ScalarUDFImpl for QueryValue {
                 Ok(unwrapped(&args[0]).clone())
             }
             "__graphlake_gremlin_sum_zero" => plan_err!("sum() requires numeric values"),
-            "__graphlake_cypher_index"
-                if unwrapped(&args[0]).is_integer() || unwrapped(&args[0]).is_null() =>
-            {
-                Ok(DataType::Int64)
-            }
             "__graphlake_cypher_index" => {
-                plan_err!("Cypher list index must be an integer, got {}", args[0])
+                let mut types = Vec::new();
+                cypher::value_types(&args[0], &mut types);
+                if types.is_empty()
+                    || types
+                        .iter()
+                        .any(|ty| unwrapped(ty).is_integer() || unwrapped(ty).is_null())
+                {
+                    if matches!(&args[0], DataType::Struct(fields) if cypher::is_variant(fields))
+                        || unwrapped(&args[0]).is_integer()
+                        || unwrapped(&args[0]).is_null()
+                    {
+                        Ok(DataType::Int64)
+                    } else {
+                        plan_err!("Cypher list index must be an integer, got {}", args[0])
+                    }
+                } else {
+                    plan_err!("Cypher list index must be an integer, got {}", args[0])
+                }
             }
             _ => unreachable!("registered query value function"),
         }
@@ -407,7 +419,7 @@ impl ScalarUDFImpl for QueryValue {
                     .to_array_of_size(input.len())?;
                 cypher::merge_lanes(&[input, zero], &ty, args.number_rows)?
             }
-            "__graphlake_cypher_index" => cast(&input, &DataType::Int64)?,
+            "__graphlake_cypher_index" => cypher_index(input, args.number_rows)?,
             "__graphlake_gremlin_key" => group_key(&input)?,
             "__graphlake_key_text" => key_text(&input)?,
             "__graphlake_gremlin_repeat_depth" => {
@@ -485,6 +497,34 @@ fn group_key(input: &ArrayRef) -> Result<ArrayRef> {
     Ok(Arc::new(output.finish()))
 }
 
+fn cypher_index(input: ArrayRef, rows: usize) -> Result<ArrayRef> {
+    let checked = CastOptions {
+        safe: false,
+        ..Default::default()
+    };
+    if !matches!(input.data_type(), DataType::Struct(fields) if cypher::is_variant(fields)) {
+        return Ok(cast_with_options(&input, &DataType::Int64, &checked)?);
+    }
+    let mut slots = Vec::new();
+    cypher::flatten_value(input, &mut slots);
+    let mut values = Vec::new();
+    for slot in slots {
+        let mut inner = slot.data_type();
+        while let DataType::Dictionary(_, value) = inner {
+            inner = value.as_ref();
+        }
+        if inner.is_integer() || inner.is_null() {
+            values.push(cast_with_options(&slot, &DataType::Int64, &checked)?);
+        } else if slot.logical_null_count() != slot.len() {
+            return exec_err!(
+                "Cypher list index must be an integer, got {}",
+                slot.data_type()
+            );
+        }
+    }
+    cypher::merge_lanes(&values, &DataType::Int64, rows)
+}
+
 fn numeric_array(inputs: Vec<ArrayRef>, ty: &DataType, rows: usize) -> Result<ArrayRef> {
     let mut slots = Vec::new();
     for input in inputs {
@@ -505,7 +545,7 @@ fn numeric_array(inputs: Vec<ArrayRef>, ty: &DataType, rows: usize) -> Result<Ar
                     ..Default::default()
                 },
             )?);
-        } else if slot.null_count() != slot.len() {
+        } else if slot.logical_null_count() != slot.len() {
             return exec_err!(
                 "numeric operation requires numeric values, got {}",
                 slot.data_type()
@@ -543,7 +583,26 @@ fn numeric_type(args: &[DataType]) -> DataType {
         } else {
             scale
         };
-        if args.iter().any(|ty| matches!(ty, DataType::Decimal256(..))) || scale > 38 {
+        let max_int_digits = args
+            .iter()
+            .map(|ty| match ty {
+                DataType::Int8 | DataType::UInt8 => 3i16,
+                DataType::Int16 | DataType::UInt16 => 5,
+                DataType::Int32 | DataType::UInt32 => 10,
+                DataType::Int64 => 19,
+                DataType::UInt64 => 20,
+                DataType::Decimal32(p, s)
+                | DataType::Decimal64(p, s)
+                | DataType::Decimal128(p, s)
+                | DataType::Decimal256(p, s) => i16::from(*p) - i16::from(*s),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
+        if args.iter().any(|ty| matches!(ty, DataType::Decimal256(..)))
+            || scale > 38
+            || max_int_digits + i16::from(scale) > 38
+        {
             return DataType::Decimal256(76, scale);
         }
         return DataType::Decimal128(38, scale);
@@ -663,6 +722,224 @@ mod tests {
             .unwrap();
         assert_eq!(keys.len(), 1);
         assert_eq!(keys.value(0), "present");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn value_key_dictionary_fast_path_encodes_to_binary_and_handles_value_nulls()
+    -> anyhow::Result<()> {
+        use datafusion::arrow::array::{BinaryArray, Float64Array, StringArray};
+
+        let ctx = SessionContext::new();
+        register_inner(&ctx, None);
+
+        // Dictionary(Int32, Utf8) with values.len() < input.len() and an embedded value-null.
+        let keys = Int32Array::from(vec![0, 1, 0, 2, 1]);
+        let values = Arc::new(StringArray::from(vec![Some("a"), None, Some("b")])) as ArrayRef;
+        let dict = Arc::new(DictionaryArray::<Int32Type>::try_new(keys, values)?) as ArrayRef;
+
+        // Dictionary(Int32, Float64) spanning fast-path (<) and general-path (>=).
+        let fkeys = Int32Array::from(vec![0, 1, 0, 1, 0]);
+        let fvalues = Arc::new(Float64Array::from(vec![1.5, -0.0])) as ArrayRef;
+        let fdict = Arc::new(DictionaryArray::<Int32Type>::try_new(fkeys, fvalues)?) as ArrayRef;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("s", dict.data_type().clone(), true),
+            Field::new("f", fdict.data_type().clone(), true),
+        ]));
+        ctx.register_batch("d", RecordBatch::try_new(schema, vec![dict, fdict])?)?;
+
+        let batches = ctx
+            .sql(
+                "SELECT \
+                    __graphlake_cypher_equivalence(s) AS eq_s, \
+                    __graphlake_cypher_order(s) AS ord_s, \
+                    __graphlake_gremlin_order(s) AS gord_s, \
+                    __graphlake_cypher_equivalence(f) AS eq_f \
+                 FROM d",
+            )
+            .await?
+            .collect()
+            .await?;
+        assert_eq!(batches.len(), 1);
+        let b = &batches[0];
+        let eq_s = b
+            .column_by_name("eq_s")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .expect("Binary output");
+        assert_eq!(eq_s.value(0), eq_s.value(2));
+        assert_eq!(eq_s.value(1), [0u8]);
+        assert_eq!(eq_s.value(4), [0u8]);
+
+        let ord_s = b
+            .column_by_name("ord_s")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .expect("Binary output");
+        assert!(ord_s.is_null(1));
+        assert!(ord_s.is_null(4));
+        assert!(ord_s.value(0) < ord_s.value(3));
+
+        let eq_f = b
+            .column_by_name("eq_f")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .expect("Binary output");
+        assert_eq!(eq_f.value(0), eq_f.value(2));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gremlin_order_orders_mixed_float_and_int_canonically() -> anyhow::Result<()> {
+        use datafusion::arrow::array::BinaryArray;
+
+        let ctx = SessionContext::new();
+        register_inner(&ctx, None);
+        let batches = ctx
+            .sql(
+                "SELECT \
+                    __graphlake_gremlin_order(CAST(-5.0 AS DOUBLE)) AS f_neg, \
+                    __graphlake_gremlin_order(CAST(100.0 AS FLOAT)) AS f32_100, \
+                    __graphlake_gremlin_order(CAST(100 AS BIGINT)) AS i_100, \
+                    __graphlake_gremlin_order(CAST(1000000.0 AS DOUBLE)) AS f_big, \
+                    __graphlake_gremlin_order('zzz') AS s_zzz",
+            )
+            .await?
+            .collect()
+            .await?;
+        let b = &batches[0];
+        let val = |name: &str| {
+            b.column_by_name(name)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .unwrap()
+                .value(0)
+        };
+        assert!(val("f_neg") < val("i_100"));
+        assert_eq!(val("f32_100"), val("i_100"));
+        assert!(val("i_100") < val("f_big"));
+        assert!(val("f_big") < val("s_zzz"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cypher_in_null_list_literal_stays_null() -> anyhow::Result<()> {
+        use datafusion::arrow::array::{BooleanArray, FixedSizeListArray};
+
+        let ctx = SessionContext::new();
+        register_inner(&ctx, None);
+        let batches = ctx
+            .sql("SELECT __graphlake_cypher_in(1, nullif(make_array(1, 2), make_array(1, 2))) AS r")
+            .await?
+            .collect()
+            .await?;
+        let r = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap();
+        assert!(r.is_null(0));
+
+        // Also test FixedSizeListArray::new_null literal directly via ScalarValue.
+        let null_fsl =
+            FixedSizeListArray::new_null(Arc::new(Field::new("item", DataType::Int64, true)), 2, 1);
+        let scalar = ScalarValue::FixedSizeList(Arc::new(null_fsl));
+        assert!(scalar.is_null());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cypher_index_rejects_u64_overflow_and_numeric_type_promotes_decimal256()
+    -> anyhow::Result<()> {
+        use datafusion::arrow::array::UInt64Array;
+
+        let ctx = SessionContext::new();
+        register_inner(&ctx, None);
+        let schema = Arc::new(Schema::new(vec![Field::new("u", DataType::UInt64, false)]));
+        let batch =
+            RecordBatch::try_new(schema, vec![Arc::new(UInt64Array::from(vec![u64::MAX]))])?;
+        ctx.register_batch("u", batch)?;
+        let err = ctx
+            .sql("SELECT __graphlake_cypher_index(u) FROM u")
+            .await?
+            .collect()
+            .await
+            .expect_err("u64::MAX must not silently cast to NULL");
+        assert!(!err.to_string().is_empty());
+
+        assert_eq!(
+            numeric_type(&[DataType::Decimal128(38, 30), DataType::Int64]),
+            DataType::Decimal256(76, 30)
+        );
+        assert_eq!(
+            numeric_type(&[DataType::Decimal128(10, 2), DataType::Int64]),
+            DataType::Decimal128(38, 2)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dictionary_value_nulls_handled_in_keys_and_numeric_array() -> anyhow::Result<()> {
+        use datafusion::arrow::array::{StringArray, StructArray};
+
+        let ctx = SessionContext::new();
+        register_inner(&ctx, None);
+
+        // Struct with a Dictionary(Int32, Utf8) field whose keys are all valid (null_count == 0)
+        // while the referenced dictionary value is NULL.
+        let keys = Int32Array::from(vec![0]);
+        let vals = Arc::new(StringArray::from(vec![None::<&str>])) as ArrayRef;
+        let dict_null = Arc::new(DictionaryArray::<Int32Type>::try_new(keys, vals)?) as ArrayRef;
+        let present = Arc::new(Int64Array::from(vec![42])) as ArrayRef;
+        let fields = vec![
+            Field::new("present", DataType::Int64, true),
+            Field::new("absent", dict_null.data_type().clone(), true),
+        ];
+        let st = Arc::new(StructArray::try_new(
+            fields.into(),
+            vec![present, dict_null.clone()],
+            None,
+        )?) as ArrayRef;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("s", st.data_type().clone(), true),
+            Field::new("d", dict_null.data_type().clone(), true),
+        ]));
+        ctx.register_batch("m", RecordBatch::try_new(schema, vec![st, dict_null])?)?;
+
+        let batches = ctx
+            .sql("SELECT __graphlake_cypher_keys(s, true) AS ks FROM m")
+            .await?
+            .collect()
+            .await?;
+        let list = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        let row0 = list.value(0);
+        let row0 = row0
+            .as_any()
+            .downcast_ref::<datafusion::arrow::array::StringViewArray>()
+            .unwrap();
+        assert_eq!(row0.len(), 1);
+        assert_eq!(row0.value(0), "present");
+
+        // All-value-null Dictionary in numeric_array must not error as non-numeric.
+        let out = numeric_array(
+            vec![Arc::new(DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from(vec![0, 0]),
+                Arc::new(StringArray::from(vec![None::<&str>])) as ArrayRef,
+            )?)],
+            &DataType::Int64,
+            2,
+        )?;
+        assert_eq!(out.null_count(), 2);
         Ok(())
     }
 }

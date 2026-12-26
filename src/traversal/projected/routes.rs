@@ -83,21 +83,29 @@ pub(super) struct FastWorkspace {
 }
 
 impl FastWorkspace {
-    pub(super) fn new(n: usize, m: usize, budget: &MemoryReservation) -> Result<Self> {
+    pub(super) fn new(n: usize, budget: &MemoryReservation) -> Result<Self> {
         budget.try_grow(
-            n.saturating_mul(size_of::<i128>() + 2 * size_of::<u32>() + 2 * size_of::<usize>())
-                .saturating_add(m.saturating_mul(size_of::<u32>())),
+            n.saturating_mul(size_of::<i128>() + size_of::<u32>() + 2 * size_of::<usize>()),
         )?;
         Ok(Self {
             dist: vec![0; n],
             dist_gen: vec![0; n],
             parent: vec![(0, 0); n],
-            ban_v: vec![0; n],
-            ban_e: vec![0; m],
+            ban_v: Vec::new(),
+            ban_e: Vec::new(),
             heap: BinaryHeap::new(),
             epoch: 0,
             ban_epoch: 0,
         })
+    }
+
+    fn ensure_bans(&mut self, n: usize, m: usize, budget: &MemoryReservation) -> Result<()> {
+        if self.ban_v.is_empty() && (n > 0 || m > 0) {
+            budget.try_grow(n.saturating_add(m).saturating_mul(size_of::<u32>()))?;
+            self.ban_v.resize(n, 0);
+            self.ban_e.resize(m, 0);
+        }
+        Ok(())
     }
 
     fn next_gen(&mut self) -> u32 {
@@ -229,7 +237,7 @@ fn k_shortest_i128(
     budget: &MemoryReservation,
 ) -> Result<Vec<Path>> {
     let search = budget.new_empty();
-    let mut ws = FastWorkspace::new(graph.vertices.len(), weights.len(), &search)?;
+    let mut ws = FastWorkspace::new(graph.vertices.len(), &search)?;
     let Some((vertices, edges, cost)) =
         ws.shortest_i128(graph, weights, start, target, 0, None, 0, scope)?
     else {
@@ -247,6 +255,10 @@ fn k_shortest_i128(
     budget.try_grow(fast_path_bytes(&first))?;
     seen.insert(first.edges.clone());
     accepted.push(first);
+
+    if accepted.len() < k {
+        ws.ensure_bans(graph.vertices.len(), weights.len(), &search)?;
+    }
 
     while accepted.len() < k {
         let prev_idx = accepted.len() - 1;

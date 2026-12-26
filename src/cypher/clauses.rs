@@ -598,6 +598,7 @@ pub(super) fn plan(catalog: &Catalog, query: &Query, extensions: &mut Extensions
     if plan.calls.iter().any(super::apply::Apply::has_lookup)
         && plan.expansions.is_empty()
         && plan.procedures.is_empty()
+        && plan.schema_procedures.is_empty()
         && stage
             .scope
             .columns
@@ -686,6 +687,20 @@ fn combine_union(
 
     // Keep each scalar branch in a separate SQL column until its real Arrow
     // type is known. SQL UNION only sees a value and nulls in each column.
+    let scalar_columns = left
+        .output
+        .iter()
+        .filter(|name| matches!(left.scope.columns[*name], Value::Scalar | Value::Null))
+        .count();
+    let slot_work = inputs
+        .len()
+        .saturating_mul(inputs.len())
+        .saturating_mul(scalar_columns)
+        .saturating_add(inputs.len().saturating_mul(left.output.len()));
+    ensure!(
+        slot_work <= 8192,
+        "UNION exceeds the generated SQL size limit"
+    );
     let sources = (0..inputs.len())
         .map(|index| {
             let mut name = format!("__graphlake_union_input_{}_{index}", query.span.start);
@@ -846,6 +861,7 @@ fn single(
     for (index, clause) in body.iter().enumerate() {
         let mut scope = MatchPlan::new(catalog);
         scope.call_imports = extensions.call_imports.clone();
+        scope.shortest = extensions.all_shortest.clone();
         scope.partitioned_csr = extensions.partitioned_csr;
         scope.indexed_csr = plan.indexed_csr;
         if let Some(stage) = &stage {
@@ -1003,6 +1019,7 @@ fn single(
     };
     let mut scope = MatchPlan::new(catalog);
     scope.call_imports = extensions.call_imports.clone();
+    scope.shortest = extensions.all_shortest.clone();
     scope.partitioned_csr = extensions.partitioned_csr;
     scope.indexed_csr = plan.indexed_csr;
     if let Some(stage) = &stage {
@@ -1223,15 +1240,32 @@ fn project_with(
     if let Some(predicate) = &with.where_clause {
         let mut output = MatchPlan::new(catalog);
         output.call_imports = input.call_imports.clone();
+        output.shortest = input.shortest.clone();
         output.indexed_csr = plan.indexed_csr;
         output.partitioned_csr = input.partitioned_csr;
         next.scope.bind("projected", &mut output);
         let predicate = output.where_expr(predicate)?;
         let from = output.join_expressions(&format!(" FROM ({}) AS projected", next.sql));
+        let has_hidden = !hidden.is_empty();
         for name in hidden {
             next.scope.columns.remove(&name);
         }
-        next.sql = format!("SELECT projected.*{from} WHERE {predicate}");
+        let select = if has_hidden {
+            next.scope
+                .columns
+                .keys()
+                .map(|name| qualified("projected", name))
+                .chain(
+                    next.order
+                        .iter()
+                        .map(|key| qualified("projected", &key.column)),
+                )
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            "projected.*".into()
+        };
+        next.sql = format!("SELECT {select}{from} WHERE {predicate}");
         output.collect_expressions(plan);
     }
     Ok(next)
@@ -1476,6 +1510,7 @@ fn call_procedure(
     {
         let mut bindings = MatchPlan::new(catalog);
         bindings.call_imports = extensions.call_imports.clone();
+        bindings.shortest = extensions.all_shortest.clone();
         scope.bind("p", &mut bindings);
         let predicate = bindings.expr(predicate)?;
         let from = bindings.join_expressions(&format!(" FROM ({sql}) AS p"));
@@ -1643,6 +1678,7 @@ fn join_match(
     let new_predicate_scope = || {
         let mut scope = MatchPlan::new(catalog);
         scope.call_imports = extensions.call_imports.clone();
+        scope.shortest = extensions.all_shortest.clone();
         scope.indexed_csr = plan.indexed_csr;
         scope.partitioned_csr = extensions.partitioned_csr;
         scope
@@ -1938,7 +1974,7 @@ impl opencypher::Visitor for UsesOuter<'_> {
             self.found = true;
             return;
         }
-        opencypher::walk_expr(self, expr);
+        super::walk_cypher_expr(self, expr);
     }
 }
 
@@ -1953,6 +1989,7 @@ fn typed_match_input(
 ) -> Result<(String, Scope, bool, Option<DeferredShortest>)> {
     let mut right = MatchPlan::new(catalog);
     right.call_imports = extensions.call_imports.clone();
+    right.shortest = extensions.all_shortest.clone();
     right.partitioned_csr = extensions.partitioned_csr;
     right.indexed_csr = extensions.indexed_csr;
     if let Some(lookup) = lookup {
@@ -2119,5 +2156,6 @@ fn match_input(
     let mut right =
         super::wildcard::bind(catalog, pattern, &domains, &mut extensions.shortest, base)?;
     right.call_imports = extensions.call_imports.clone();
+    right.shortest = extensions.all_shortest.clone();
     render_match_input(right, pattern, prior, plan)
 }

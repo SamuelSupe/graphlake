@@ -40,6 +40,7 @@ pub(super) struct Extensions {
     pub(super) partitioned_csr: bool,
     pub(super) indexed_csr: bool,
     pub(super) shortest: BTreeMap<usize, Shortest>,
+    pub(super) all_shortest: std::rc::Rc<BTreeMap<usize, Shortest>>,
     pub(super) call_imports: std::rc::Rc<BTreeMap<usize, Vec<String>>>,
     pub(super) page_fields: BTreeMap<usize, (String, BTreeSet<String>)>,
     pub(super) page_outputs: BTreeMap<(usize, usize), BTreeSet<String>>,
@@ -129,8 +130,23 @@ pub(super) fn rewrite_count_subqueries(query: &str) -> Result<String> {
     Ok(output)
 }
 
+fn is_shortest_call(bytes: &[u8], start: usize) -> Result<bool> {
+    let end = start
+        + bytes[start..]
+            .iter()
+            .take_while(|&&byte| word_byte(byte))
+            .count();
+    let word = &bytes[start..end];
+    if !word.eq_ignore_ascii_case(b"shortestPath")
+        && !word.eq_ignore_ascii_case(b"allShortestPaths")
+    {
+        return Ok(false);
+    }
+    Ok(bytes.get(next_token(bytes, end)?) == Some(&b'('))
+}
+
 fn starts_subquery(bytes: &[u8], start: usize) -> Result<bool> {
-    if bytes.get(start) == Some(&b'(') {
+    if bytes.get(start) == Some(&b'(') || is_shortest_call(bytes, start)? {
         return Ok(true);
     }
     let end = if bytes.get(start) == Some(&b'`') {
@@ -146,7 +162,8 @@ fn starts_subquery(bytes: &[u8], start: usize) -> Result<bool> {
     match bytes.get(next) {
         Some(b':') => return Ok(false),
         Some(b'=') if end > start => {
-            return Ok(bytes.get(next_token(bytes, next + 1)?) == Some(&b'('));
+            let rhs = next_token(bytes, next + 1)?;
+            return Ok(bytes.get(rhs) == Some(&b'(') || is_shortest_call(bytes, rhs)?);
         }
         _ => {}
     }
@@ -185,16 +202,14 @@ pub(super) fn parse_wrappers(query: &str) -> Result<(String, Extensions)> {
             continue;
         }
         let start = cursor;
-        let qualified = previous == Some(b'.');
+        let qualified = matches!(previous, Some(b'.' | b'$'));
+        let boundary = start == 0 || !word_byte(bytes[start - 1]);
         if !bytes[start].is_ascii_whitespace() {
             previous = Some(bytes[start]);
         }
-        if bytes[cursor].is_ascii_alphabetic() || bytes[cursor] == b'_' {
+        if boundary && (bytes[cursor].is_ascii_alphabetic() || bytes[cursor] == b'_') {
             cursor += 1;
-            while bytes
-                .get(cursor)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-            {
+            while bytes.get(cursor).is_some_and(|byte| word_byte(*byte)) {
                 cursor += 1;
             }
         } else {
@@ -237,6 +252,7 @@ pub(super) fn parse_wrappers(query: &str) -> Result<(String, Extensions)> {
         text[start..=open].fill(b' ');
         text[end - 1] = b' ';
         extensions.shortest.insert(pattern, kind);
+        std::rc::Rc::make_mut(&mut extensions.all_shortest).insert(pattern, kind);
         cursor = end;
     }
     Ok((String::from_utf8(text)?, extensions))
@@ -245,15 +261,44 @@ pub(super) fn parse_wrappers(query: &str) -> Result<(String, Extensions)> {
 // Preserve spans and let the regular expression parser parse all five operands.
 fn rewrite_reduce(bytes: &[u8], text: &mut [u8], open: usize) -> Result<()> {
     let mut cursor = open + 1;
-    let mut depth = 0;
+    let mut depth: usize = 0;
+    let mut case_depth: usize = 0;
     let mut separators = 0;
+    let mut previous = Some(b'(');
     while cursor < bytes.len() {
         if let Some(end) = skip_literal(bytes, cursor)? {
+            if matches!(bytes[cursor], b'\'' | b'"' | b'`') {
+                previous = Some(bytes[cursor]);
+            }
             cursor = end;
             continue;
         }
         let byte = bytes[cursor];
-        if depth == 0 {
+        let word_start = (cursor == 0 || !word_byte(bytes[cursor - 1]))
+            && !matches!(previous, Some(b'.' | b'$'));
+        if word_start
+            && bytes
+                .get(cursor..cursor + 4)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"case"))
+            && !bytes.get(cursor + 4).is_some_and(|b| word_byte(*b))
+        {
+            case_depth += 1;
+            previous = Some(b'e');
+            cursor += 4;
+            continue;
+        }
+        if word_start
+            && bytes
+                .get(cursor..cursor + 3)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"end"))
+            && !bytes.get(cursor + 3).is_some_and(|b| word_byte(*b))
+        {
+            case_depth = case_depth.saturating_sub(1);
+            previous = Some(b'd');
+            cursor += 3;
+            continue;
+        }
+        if depth == 0 && case_depth == 0 {
             match (separators, byte) {
                 (0, b'=') | (3, b'|') => {
                     text[cursor] = b',';
@@ -273,11 +318,20 @@ fn rewrite_reduce(bytes: &[u8], text: &mut [u8], open: usize) -> Result<()> {
                 (_, b')') => break,
                 _ => {}
             }
+        } else if depth == 0 && byte == b')' {
+            break;
         }
         match byte {
             b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth -= 1,
+            b')' | b']' | b'}' => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| anyhow::anyhow!("unmatched closing delimiter in reduce()"))?;
+            }
             _ => {}
+        }
+        if !byte.is_ascii_whitespace() {
+            previous = Some(byte);
         }
         cursor += 1;
     }
@@ -380,4 +434,46 @@ pub(crate) fn skip_literal(bytes: &[u8], start: usize) -> Result<Option<usize>> 
         ));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrite_reduce_rejects_unmatched_closing_delimiters_without_underflow() {
+        for bad in [
+            "RETURN reduce(])",
+            "RETURN reduce(})",
+            "RETURN reduce(a=0, x IN [1]] (| a+x))",
+        ] {
+            let err = parse_wrappers(bad)
+                .err()
+                .expect("unmatched delimiter must error");
+            assert!(
+                err.to_string().contains("unmatched closing delimiter"),
+                "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rewrite_reduce_preserves_label_disjunction_in_case_and_word_boundaries() -> Result<()> {
+        let query = "RETURN reduce(s = 0, x IN CASE WHEN a:A|B THEN [1] ELSE [2] END | s + x)";
+        let (rewritten, _) = parse_wrappers(query)?;
+        assert!(rewritten.contains("WHEN a:A|B THEN"), "{rewritten}");
+        assert!(rewritten.contains("END , s + x)"), "{rewritten}");
+
+        // Non-ASCII / numeric prefixes must not trigger reduce() or shortestPath() wrappers.
+        let prefixed = "RETURN αreduce(1), 1reduce(2)";
+        let (rewritten, _) = parse_wrappers(prefixed)?;
+        assert_eq!(rewritten, prefixed);
+
+        // COUNT { p = shortestPath(...) } must be recognized as a COUNT subquery.
+        let count_q =
+            "MATCH (a:Person), (b:Person) RETURN COUNT { p = shortestPath((a)-[:KNOWS*]->(b)) }";
+        let wrapped = rewrite_count_subqueries(count_q)?;
+        assert!(wrapped.contains(COUNT_SUBQUERY), "{wrapped}");
+        Ok(())
+    }
 }

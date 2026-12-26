@@ -45,7 +45,7 @@ impl Walk {
         }
         Self(match kind {
             TraversalKind::Paths { min_hops } => {
-                WalkState::Trails(Trails::new(graph, start, min_hops, track_vertices))
+                WalkState::Trails(Trails::new(graph, start, target, min_hops, track_vertices))
             }
             TraversalKind::Reachable | TraversalKind::Shortest { .. } => WalkState::BreadthFirst(
                 BreadthFirst::new(graph, start, target, None, false, undirected),
@@ -53,11 +53,13 @@ impl Walk {
         })
     }
 
-    pub(super) fn restart(&mut self, graph: &Topology, start: usize, target: Target) {
+    pub(super) fn restart(&mut self, graph: &Topology, start: usize) {
         match &mut self.0 {
-            WalkState::BreadthFirst(bfs) => bfs.restart(start, target),
+            WalkState::BreadthFirst(bfs) => bfs.restart(start),
             WalkState::Trails(trails) => {
-                trails.stack.push(Trails::frame(graph, start));
+                if !trails.target.is_empty() {
+                    trails.stack.push(Trails::frame(graph, start));
+                }
                 debug_assert!(trails.path.is_empty());
             }
         }
@@ -71,15 +73,75 @@ impl Walk {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Target {
     All,
     Vertex(Option<usize>),
+    Set { bits: Vec<u64>, count: usize },
+}
+
+impl Target {
+    pub(super) fn from_vertices(vertex_count: usize, vertices: &[usize]) -> Self {
+        match vertices {
+            [] => Self::Vertex(None),
+            [v] => Self::Vertex(Some(*v)),
+            many => {
+                let mut bits = vec![0u64; vertex_count.div_ceil(64)];
+                let mut count = 0usize;
+                let mut last = 0usize;
+                for &v in many {
+                    if v < vertex_count {
+                        let word = &mut bits[v >> 6];
+                        let mask = 1u64 << (v & 63);
+                        if (*word & mask) == 0 {
+                            *word |= mask;
+                            count += 1;
+                            last = v;
+                        }
+                    }
+                }
+                match count {
+                    0 => Self::Vertex(None),
+                    1 => Self::Vertex(Some(last)),
+                    _ => Self::Set { bits, count },
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Vertex(None) | Self::Set { count: 0, .. })
+    }
+
+    #[inline]
+    fn contains(&self, vertex: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Vertex(Some(target)) => *target == vertex,
+            Self::Vertex(None) => false,
+            Self::Set { bits, .. } => {
+                let word = vertex >> 6;
+                word < bits.len() && (bits[word] & (1u64 << (vertex & 63))) != 0
+            }
+        }
+    }
+
+    #[inline]
+    fn count(&self) -> usize {
+        match self {
+            Self::All => usize::MAX,
+            Self::Vertex(Some(_)) => 1,
+            Self::Vertex(None) => 0,
+            Self::Set { count, .. } => *count,
+        }
+    }
 }
 
 struct BreadthFirst {
     start: usize,
     target: Target,
+    remaining_targets: usize,
     queue: VecDeque<(usize, usize)>,
     predecessor: Vec<Option<Neighbor>>,
     touched: Vec<usize>,
@@ -94,11 +156,40 @@ struct BreadthFirst {
 
 struct UndirectedCycle {
     depths: Vec<usize>,
-    root_edge: Vec<usize>,
+    /// Up to two distinct root edges (incident to `start`) reaching each vertex at shortest depth.
+    /// Used both to detect distinct-branch cycles and to prune same-root subtrees in `EmitPaths`.
+    root1: Vec<usize>,
+    root2: Vec<usize>,
     best_len: Option<usize>,
     witnesses: Vec<CycleWitness>,
-    pending_hits: VecDeque<Hit>,
+    stream: Option<CycleStream>,
     emitted: bool,
+}
+
+struct CycleStream {
+    best_len: usize,
+    all: bool,
+    witnesses: std::vec::IntoIter<CycleWitness>,
+    seen_meets: HashSet<usize>,
+    active: Option<ActiveCycleWitness>,
+}
+
+enum ActiveCycleWitness {
+    Odd {
+        w: usize,
+        edge: usize,
+        depth: usize,
+        left: EmitPaths,
+        cur_left: Option<(Vec<usize>, Vec<usize>)>,
+        right: Option<EmitPaths>,
+    },
+    Even {
+        meet: usize,
+        depth: usize,
+        left: EmitPaths,
+        cur_left: Option<(Vec<usize>, Vec<usize>)>,
+        right: Option<EmitPaths>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -123,14 +214,16 @@ enum CycleWitness {
 impl UndirectedCycle {
     fn new(size: usize, start: usize) -> Self {
         let mut depths = vec![usize::MAX; size];
-        let root_edge = vec![usize::MAX; size];
+        let root1 = vec![usize::MAX; size];
+        let root2 = vec![usize::MAX; size];
         depths[start] = 0;
         Self {
             depths,
-            root_edge,
+            root1,
+            root2,
             best_len: None,
             witnesses: Vec::new(),
-            pending_hits: VecDeque::new(),
+            stream: None,
             emitted: false,
         }
     }
@@ -138,14 +231,34 @@ impl UndirectedCycle {
     fn reset(&mut self, touched: &[usize], start: usize) {
         for &vertex in touched {
             self.depths[vertex] = usize::MAX;
-            self.root_edge[vertex] = usize::MAX;
+            self.root1[vertex] = usize::MAX;
+            self.root2[vertex] = usize::MAX;
         }
         self.depths[start] = 0;
-        self.root_edge[start] = usize::MAX;
+        self.root1[start] = usize::MAX;
+        self.root2[start] = usize::MAX;
         self.best_len = None;
         self.witnesses.clear();
-        self.pending_hits.clear();
+        self.stream = None;
         self.emitted = false;
+    }
+
+    #[inline]
+    fn add_root(&mut self, vertex: usize, root: usize) {
+        if root == usize::MAX {
+            return;
+        }
+        if self.root1[vertex] == usize::MAX {
+            self.root1[vertex] = root;
+        } else if self.root1[vertex] != root && self.root2[vertex] == usize::MAX {
+            self.root2[vertex] = root;
+        }
+    }
+
+    #[inline]
+    fn has_other_root(&self, vertex: usize, forbidden: usize) -> bool {
+        let r1 = self.root1[vertex];
+        r1 != usize::MAX && (r1 != forbidden || self.root2[vertex] != usize::MAX)
     }
 
     fn record(&mut self, len: usize, witness: CycleWitness, keep_all: bool) {
@@ -160,6 +273,28 @@ impl UndirectedCycle {
                 self.witnesses.push(witness);
             }
             Some(best) if len == best && keep_all => {
+                match witness {
+                    CycleWitness::SelfLoop { edge }
+                        if self.witnesses.iter().any(
+                            |w| matches!(w, CycleWitness::SelfLoop { edge: e } if *e == edge),
+                        ) =>
+                    {
+                        return;
+                    }
+                    CycleWitness::Odd { u, w, edge, .. }
+                        if u == w
+                            && self.witnesses.iter().any(|existing| {
+                                matches!(
+                                    existing,
+                                    CycleWitness::Odd { u: eu, w: ew, edge: ee, .. }
+                                        if *eu == u && *ew == w && *ee == edge
+                                )
+                            }) =>
+                    {
+                        return;
+                    }
+                    _ => {}
+                }
                 self.witnesses.push(witness);
             }
             _ => {}
@@ -171,23 +306,19 @@ impl BreadthFirst {
     fn allow_directed_return(
         undirected: bool,
         shortest: Option<(Shortest, usize)>,
-        target: Target,
+        target: &Target,
         start: usize,
     ) -> bool {
-        !undirected
-            && matches!(shortest, Some((_, min)) if min >= 1)
-            && !matches!(target, Target::Vertex(Some(t)) if t != start)
+        !undirected && matches!(shortest, Some((_, min)) if min >= 1) && target.contains(start)
     }
 
     fn track_undirected_cycle(
         undirected: bool,
         shortest: Option<(Shortest, usize)>,
-        target: Target,
+        target: &Target,
         start: usize,
     ) -> bool {
-        undirected
-            && matches!(shortest, Some((_, min)) if min >= 1)
-            && !matches!(target, Target::Vertex(Some(t)) if t != start)
+        undirected && matches!(shortest, Some((_, min)) if min >= 1) && target.contains(start)
     }
 
     fn new(
@@ -199,7 +330,7 @@ impl BreadthFirst {
         undirected: bool,
     ) -> Self {
         let size = graph.keys.num_rows();
-        let allow_return = Self::allow_directed_return(undirected, shortest, target, start);
+        let allow_return = Self::allow_directed_return(undirected, shortest, &target, start);
         let mut predecessor = vec![None; size];
         let mut touched = Vec::new();
         if !allow_return {
@@ -209,15 +340,17 @@ impl BreadthFirst {
             });
             touched.push(start);
         }
-        let queue = if matches!(target, Target::Vertex(None)) {
+        let queue = if target.is_empty() {
             VecDeque::new()
         } else {
             VecDeque::from([(start, 0)])
         };
-        let track_cycle = Self::track_undirected_cycle(undirected, shortest, target, start);
+        let track_cycle = Self::track_undirected_cycle(undirected, shortest, &target, start);
+        let remaining_targets = target.count();
         Self {
             start,
             target,
+            remaining_targets,
             queue,
             predecessor,
             touched,
@@ -240,9 +373,9 @@ impl BreadthFirst {
         }
     }
 
-    fn restart(&mut self, start: usize, target: Target) {
+    fn restart(&mut self, start: usize) {
         let allow_return =
-            Self::allow_directed_return(self.undirected, self.shortest, target, start);
+            Self::allow_directed_return(self.undirected, self.shortest, &self.target, start);
         if let Some(cycle) = &mut self.undirected_cycle {
             cycle.reset(&self.touched, start);
         }
@@ -255,11 +388,11 @@ impl BreadthFirst {
             }
         }
         self.start = start;
-        self.target = target;
+        self.remaining_targets = self.target.count();
         self.expansion = None;
         self.emit = None;
         self.queue.clear();
-        if !matches!(target, Target::Vertex(None)) {
+        if !self.target.is_empty() {
             self.queue.push_back((start, 0));
         }
         if !allow_return {
@@ -272,7 +405,7 @@ impl BreadthFirst {
                 ties.depths[start] = 0;
             }
         }
-        if Self::track_undirected_cycle(self.undirected, self.shortest, target, start) {
+        if Self::track_undirected_cycle(self.undirected, self.shortest, &self.target, start) {
             if self.undirected_cycle.is_none() {
                 self.undirected_cycle = Some(UndirectedCycle::new(self.predecessor.len(), start));
             }
@@ -306,35 +439,7 @@ impl BreadthFirst {
         (edges, vertices)
     }
 
-    fn collect_all_paths(&self, target: usize, depth: usize) -> Vec<(Vec<usize>, Vec<usize>)> {
-        let Some(ties) = &self.ties else {
-            return vec![self.reconstruct_single(target, depth)];
-        };
-        let mut results = Vec::new();
-        let mut emit = EmitPaths {
-            vertex: target,
-            depth,
-            stack: vec![(target, 0)],
-            edges: Vec::with_capacity(depth),
-            track_vertices: self.track_vertices,
-        };
-        while let Some(step) = emit.step(self.start, &self.predecessor, &ties.parents) {
-            if let Step::Visit { hit: Some(hit), .. } = step {
-                results.push((hit.edges, hit.vertices));
-            }
-        }
-        results
-    }
-
-    fn next_cycle_hit(&mut self) -> Option<Step> {
-        let hit = self.undirected_cycle.as_mut()?.pending_hits.pop_front()?;
-        Some(Step::Visit {
-            depth: hit.depth,
-            hit: Some(hit),
-        })
-    }
-
-    fn materialize_undirected_cycles(&mut self) {
+    fn begin_cycle_stream(&mut self) {
         let Some(cycle) = &mut self.undirected_cycle else {
             return;
         };
@@ -346,153 +451,295 @@ impl BreadthFirst {
             return;
         };
         let witnesses = std::mem::take(&mut cycle.witnesses);
-        let all = self.ties.is_some();
-        let mut hits = VecDeque::new();
-        let mut seen_edges = HashSet::<Vec<usize>>::new();
-        let mut seen_meets = HashSet::<usize>::new();
+        cycle.stream = Some(CycleStream {
+            best_len,
+            all: self.ties.is_some(),
+            witnesses: witnesses.into_iter(),
+            seen_meets: HashSet::new(),
+            active: None,
+        });
+    }
 
-        for witness in witnesses {
-            match witness {
-                CycleWitness::SelfLoop { edge } => {
-                    let edges = vec![edge];
-                    if !all || seen_edges.insert(edges.clone()) {
-                        let vertices = if self.track_vertices {
-                            vec![self.start, self.start]
-                        } else {
-                            Vec::new()
-                        };
-                        hits.push_back(Hit {
-                            vertex: self.start,
-                            depth: best_len,
-                            edges,
-                            vertices,
-                        });
-                        if !all {
-                            break;
-                        }
-                    }
-                }
-                CycleWitness::Odd { u, w, edge, depth } => {
-                    let left_paths = if all {
-                        self.collect_all_paths(u, depth)
-                    } else {
-                        vec![self.reconstruct_single(u, depth)]
-                    };
-                    let right_paths = if all {
-                        self.collect_all_paths(w, depth)
-                    } else {
-                        vec![self.reconstruct_single(w, depth)]
-                    };
-                    for (le, lv) in &left_paths {
-                        for (re, rv) in &right_paths {
-                            if le.first() == re.first() || le.iter().any(|e| re.contains(e)) {
-                                continue;
-                            }
-                            let mut edges = Vec::with_capacity(best_len);
-                            edges.extend_from_slice(le);
-                            edges.push(edge);
-                            edges.extend(re.iter().rev().copied());
-                            if !all || seen_edges.insert(edges.clone()) {
-                                let vertices = if self.track_vertices {
-                                    let mut v = Vec::with_capacity(best_len + 1);
-                                    v.extend_from_slice(lv);
-                                    v.extend(rv.iter().rev().copied());
-                                    v
-                                } else {
-                                    Vec::new()
-                                };
-                                hits.push_back(Hit {
-                                    vertex: self.start,
-                                    depth: best_len,
-                                    edges,
-                                    vertices,
-                                });
-                                if !all {
-                                    break;
-                                }
-                            }
-                        }
-                        if !all && !hits.is_empty() {
-                            break;
-                        }
-                    }
-                    if !all && !hits.is_empty() {
-                        break;
-                    }
-                }
-                CycleWitness::Even {
-                    meet,
-                    u,
+    fn next_cycle_step(&mut self) -> Option<Step> {
+        let mut stream = self.undirected_cycle.as_mut()?.stream.take()?;
+        let result = self.advance_cycle_stream(&mut stream);
+        if result.is_some()
+            && let Some(cycle) = &mut self.undirected_cycle
+        {
+            cycle.stream = Some(stream);
+        }
+        result
+    }
+
+    fn advance_cycle_stream(&self, stream: &mut CycleStream) -> Option<Step> {
+        let cycle = self.undirected_cycle.as_ref()?;
+        let best_len = stream.best_len;
+        if let Some(active) = stream.active.as_mut() {
+            let extra = &self.ties.as_ref().expect("ties").parents;
+            match active {
+                ActiveCycleWitness::Odd {
+                    w,
                     edge,
                     depth,
+                    left,
+                    cur_left,
+                    right,
                 } => {
-                    if !all {
-                        let (mut edges, mut vertices) = self.reconstruct_single(meet, depth);
-                        let (re, rv) = self.reconstruct_single(u, depth - 1);
-                        edges.push(edge);
-                        edges.extend(re.iter().rev().copied());
-                        if self.track_vertices {
-                            vertices.extend(rv.iter().rev().copied());
-                        }
-                        hits.push_back(Hit {
-                            vertex: self.start,
-                            depth: best_len,
-                            edges,
-                            vertices,
-                        });
-                        break;
-                    }
-                    if !seen_meets.insert(meet) {
-                        continue;
-                    }
-                    let paths = self.collect_all_paths(meet, depth);
-                    for (i, (le, lv)) in paths.iter().enumerate() {
-                        for (j, (re, rv)) in paths.iter().enumerate() {
-                            if i == j
-                                || le.first() == re.first()
-                                || le.iter().any(|e| re.contains(e))
-                            {
-                                continue;
-                            }
-                            let mut edges = Vec::with_capacity(best_len);
-                            edges.extend_from_slice(le);
-                            edges.extend(re.iter().rev().copied());
-                            if seen_edges.insert(edges.clone()) {
+                    if let Some(right_emit) = right.as_mut() {
+                        match right_emit.step_pruned(
+                            self.start,
+                            &self.predecessor,
+                            extra,
+                            Some(cycle),
+                        ) {
+                            Some(Step::Visit {
+                                hit: Some(rhit), ..
+                            }) => {
+                                let (le, lv) = cur_left.as_ref().expect("left path");
+                                if le.first() == rhit.edges.first()
+                                    || le.iter().any(|e| rhit.edges.contains(e))
+                                {
+                                    return Some(Step::Continue);
+                                }
+                                let mut edges = Vec::with_capacity(best_len);
+                                edges.extend_from_slice(le);
+                                edges.push(*edge);
+                                edges.extend(rhit.edges.iter().rev().copied());
                                 let vertices = if self.track_vertices {
                                     let mut v = Vec::with_capacity(best_len + 1);
                                     v.extend_from_slice(lv);
-                                    // `rv` ends with `meet`, which is already the last item of `lv`.
-                                    v.extend(rv.iter().rev().skip(1).copied());
+                                    v.extend(rhit.vertices.iter().rev().copied());
                                     v
                                 } else {
                                     Vec::new()
                                 };
-                                hits.push_back(Hit {
-                                    vertex: self.start,
+                                return Some(Step::Visit {
                                     depth: best_len,
-                                    edges,
-                                    vertices,
+                                    hit: Some(Hit {
+                                        vertex: self.start,
+                                        depth: best_len,
+                                        edges,
+                                        vertices,
+                                    }),
                                 });
                             }
+                            Some(_) => return Some(Step::Continue),
+                            None => {
+                                *right = None;
+                                *cur_left = None;
+                                return Some(Step::Continue);
+                            }
+                        }
+                    }
+                    match left.step_pruned(self.start, &self.predecessor, extra, None) {
+                        Some(Step::Visit {
+                            hit: Some(lhit), ..
+                        }) => {
+                            let left_root = lhit.edges.first().copied();
+                            *cur_left = Some((lhit.edges, lhit.vertices));
+                            *right = Some(EmitPaths::new_pruned(
+                                *w,
+                                *depth,
+                                self.track_vertices,
+                                left_root,
+                            ));
+                            return Some(Step::Continue);
+                        }
+                        Some(_) => return Some(Step::Continue),
+                        None => {
+                            stream.active = None;
+                            return Some(Step::Continue);
+                        }
+                    }
+                }
+                ActiveCycleWitness::Even {
+                    meet,
+                    depth,
+                    left,
+                    cur_left,
+                    right,
+                } => {
+                    if let Some(right_emit) = right.as_mut() {
+                        match right_emit.step_pruned(
+                            self.start,
+                            &self.predecessor,
+                            extra,
+                            Some(cycle),
+                        ) {
+                            Some(Step::Visit {
+                                hit: Some(rhit), ..
+                            }) => {
+                                let (le, lv) = cur_left.as_ref().expect("left path");
+                                if le.first() == rhit.edges.first()
+                                    || le.iter().any(|e| rhit.edges.contains(e))
+                                {
+                                    return Some(Step::Continue);
+                                }
+                                let mut edges = Vec::with_capacity(best_len);
+                                edges.extend_from_slice(le);
+                                edges.extend(rhit.edges.iter().rev().copied());
+                                let vertices = if self.track_vertices {
+                                    let mut v = Vec::with_capacity(best_len + 1);
+                                    v.extend_from_slice(lv);
+                                    // `rhit.vertices` ends with `meet`, which is already the last item of `lv`.
+                                    v.extend(rhit.vertices.iter().rev().skip(1).copied());
+                                    v
+                                } else {
+                                    Vec::new()
+                                };
+                                return Some(Step::Visit {
+                                    depth: best_len,
+                                    hit: Some(Hit {
+                                        vertex: self.start,
+                                        depth: best_len,
+                                        edges,
+                                        vertices,
+                                    }),
+                                });
+                            }
+                            Some(_) => return Some(Step::Continue),
+                            None => {
+                                *right = None;
+                                *cur_left = None;
+                                return Some(Step::Continue);
+                            }
+                        }
+                    }
+                    match left.step_pruned(self.start, &self.predecessor, extra, None) {
+                        Some(Step::Visit {
+                            hit: Some(lhit), ..
+                        }) => {
+                            let left_root = lhit.edges.first().copied();
+                            *cur_left = Some((lhit.edges, lhit.vertices));
+                            *right = Some(EmitPaths::new_pruned(
+                                *meet,
+                                *depth,
+                                self.track_vertices,
+                                left_root,
+                            ));
+                            return Some(Step::Continue);
+                        }
+                        Some(_) => return Some(Step::Continue),
+                        None => {
+                            stream.active = None;
+                            return Some(Step::Continue);
                         }
                     }
                 }
             }
         }
-        if let Some(cycle) = &mut self.undirected_cycle {
-            cycle.pending_hits = hits;
+
+        let witness = stream.witnesses.next()?;
+        match witness {
+            CycleWitness::SelfLoop { edge } => {
+                if !stream.all {
+                    stream.witnesses = Vec::new().into_iter();
+                }
+                let vertices = if self.track_vertices {
+                    vec![self.start, self.start]
+                } else {
+                    Vec::new()
+                };
+                Some(Step::Visit {
+                    depth: best_len,
+                    hit: Some(Hit {
+                        vertex: self.start,
+                        depth: best_len,
+                        edges: vec![edge],
+                        vertices,
+                    }),
+                })
+            }
+            CycleWitness::Odd { u, w, edge, depth } => {
+                if !stream.all {
+                    let (le, lv) = self.reconstruct_single(u, depth);
+                    let (re, rv) = self.reconstruct_single(w, depth);
+                    if le.first() == re.first() || le.iter().any(|e| re.contains(e)) {
+                        return Some(Step::Continue);
+                    }
+                    stream.witnesses = Vec::new().into_iter();
+                    let mut edges = Vec::with_capacity(best_len);
+                    edges.extend_from_slice(&le);
+                    edges.push(edge);
+                    edges.extend(re.iter().rev().copied());
+                    let vertices = if self.track_vertices {
+                        let mut v = Vec::with_capacity(best_len + 1);
+                        v.extend_from_slice(&lv);
+                        v.extend(rv.iter().rev().copied());
+                        v
+                    } else {
+                        Vec::new()
+                    };
+                    return Some(Step::Visit {
+                        depth: best_len,
+                        hit: Some(Hit {
+                            vertex: self.start,
+                            depth: best_len,
+                            edges,
+                            vertices,
+                        }),
+                    });
+                }
+                stream.active = Some(ActiveCycleWitness::Odd {
+                    w,
+                    edge,
+                    depth,
+                    left: EmitPaths::new_pruned(u, depth, self.track_vertices, None),
+                    cur_left: None,
+                    right: None,
+                });
+                Some(Step::Continue)
+            }
+            CycleWitness::Even {
+                meet,
+                u,
+                edge,
+                depth,
+            } => {
+                if !stream.all {
+                    stream.witnesses = Vec::new().into_iter();
+                    let (mut edges, mut vertices) = self.reconstruct_single(meet, depth);
+                    let (re, rv) = self.reconstruct_single(u, depth - 1);
+                    edges.push(edge);
+                    edges.extend(re.iter().rev().copied());
+                    if self.track_vertices {
+                        vertices.extend(rv.iter().rev().copied());
+                    }
+                    return Some(Step::Visit {
+                        depth: best_len,
+                        hit: Some(Hit {
+                            vertex: self.start,
+                            depth: best_len,
+                            edges,
+                            vertices,
+                        }),
+                    });
+                }
+                if !stream.seen_meets.insert(meet) {
+                    return Some(Step::Continue);
+                }
+                stream.active = Some(ActiveCycleWitness::Even {
+                    meet,
+                    depth,
+                    left: EmitPaths::new_pruned(meet, depth, self.track_vertices, None),
+                    cur_left: None,
+                    right: None,
+                });
+                Some(Step::Continue)
+            }
         }
     }
 
     fn step(&mut self, graph: &Topology, max_hops: usize) -> Step {
-        if let Some(step) = self.next_cycle_hit() {
+        if let Some(step) = self.next_cycle_step() {
             return step;
         }
         if let Some(emit) = &mut self.emit {
-            match emit.step(
+            match emit.step_pruned(
                 self.start,
                 &self.predecessor,
                 &self.ties.as_ref().expect("ties").parents,
+                None,
             ) {
                 Some(step) => return step,
                 None => self.emit = None,
@@ -515,16 +762,17 @@ impl BreadthFirst {
                             vertex: *vertex,
                             edge: edge.edge,
                         };
-                        let my_root = if *depth == 0 {
-                            edge.edge
+                        let (my_r1, my_r2) = if *depth == 0 {
+                            (edge.edge, usize::MAX)
                         } else {
-                            cycle.root_edge[*vertex]
+                            (cycle.root1[*vertex], cycle.root2[*vertex])
                         };
                         if self.predecessor[edge.vertex].is_none() {
                             self.predecessor[edge.vertex] = Some(parent);
                             self.touched.push(edge.vertex);
                             cycle.depths[edge.vertex] = *depth + 1;
-                            cycle.root_edge[edge.vertex] = my_root;
+                            cycle.add_root(edge.vertex, my_r1);
+                            cycle.add_root(edge.vertex, my_r2);
                             if let Some(ties) = &mut self.ties {
                                 ties.depths[edge.vertex] = *depth + 1;
                             }
@@ -532,14 +780,20 @@ impl BreadthFirst {
                         } else {
                             let w_depth = cycle.depths[edge.vertex];
                             if w_depth == *depth + 1 {
+                                let w_r1 = cycle.root1[edge.vertex];
+                                let w_r2 = cycle.root2[edge.vertex];
+                                let roots_differ = if keep_all {
+                                    my_r1 != w_r1 || my_r2 != usize::MAX || w_r2 != usize::MAX
+                                } else {
+                                    my_r1 != w_r1
+                                };
                                 if let Some(ties) = &mut self.ties {
                                     ties.parents[edge.vertex].push(parent);
+                                    cycle.add_root(edge.vertex, my_r1);
+                                    cycle.add_root(edge.vertex, my_r2);
                                 }
                                 let len = 2 * (*depth + 1);
-                                if len >= min_hops
-                                    && len <= max_hops
-                                    && my_root != cycle.root_edge[edge.vertex]
-                                {
+                                if len >= min_hops && len <= max_hops && roots_differ {
                                     cycle.record(
                                         len,
                                         CycleWitness::Even {
@@ -552,11 +806,15 @@ impl BreadthFirst {
                                     );
                                 }
                             } else if *depth >= 1 && w_depth == *depth {
+                                let w_r1 = cycle.root1[edge.vertex];
+                                let w_r2 = cycle.root2[edge.vertex];
+                                let roots_differ = if keep_all {
+                                    my_r1 != w_r1 || my_r2 != usize::MAX || w_r2 != usize::MAX
+                                } else {
+                                    my_r1 != w_r1
+                                };
                                 let len = 2 * (*depth) + 1;
-                                if len >= min_hops
-                                    && len <= max_hops
-                                    && my_root != cycle.root_edge[edge.vertex]
-                                {
+                                if len >= min_hops && len <= max_hops && roots_differ {
                                     cycle.record(
                                         len,
                                         CycleWitness::Odd {
@@ -602,25 +860,38 @@ impl BreadthFirst {
                 .as_ref()
                 .is_some_and(|c| !c.emitted && c.best_len.is_some())
             {
-                self.materialize_undirected_cycles();
-                if let Some(step) = self.next_cycle_hit() {
+                self.begin_cycle_stream();
+                if let Some(step) = self.next_cycle_step() {
                     return step;
                 }
             }
             return Step::Done;
         };
-        if matches!(self.target, Target::Vertex(Some(target)) if target == self.start)
+        if self.remaining_targets == 1
             && let Some(cycle) = &self.undirected_cycle
             && (2 * depth + 1 > max_hops || cycle.best_len.is_some_and(|best| 2 * depth + 1 > best))
         {
             self.queue.clear();
-            self.materialize_undirected_cycles();
-            return self.next_cycle_hit().unwrap_or(Step::Done);
+            self.begin_cycle_stream();
+            return self.next_cycle_step().unwrap_or(Step::Done);
         }
         let meets_min = self.shortest.is_none_or(|(_, min)| depth >= min);
-        let found =
-            meets_min && matches!(self.target, Target::Vertex(Some(target)) if target == vertex);
-        if found {
+        let is_target = self.target.contains(vertex);
+        let eligible = is_target && meets_min;
+        let settles_target = is_target
+            && (depth > 0
+                || (self.undirected_cycle.is_none()
+                    && !Self::allow_directed_return(
+                        self.undirected,
+                        self.shortest,
+                        &self.target,
+                        self.start,
+                    )));
+        if settles_target && self.remaining_targets != usize::MAX {
+            self.remaining_targets = self.remaining_targets.saturating_sub(1);
+        }
+        let stop_bfs = settles_target && self.remaining_targets == 0;
+        if stop_bfs {
             self.queue.clear();
         } else if depth < max_hops && !(depth > 0 && vertex == self.start) {
             self.expansion = Some((
@@ -629,32 +900,31 @@ impl BreadthFirst {
                 graph.offsets[vertex]..graph.offsets[vertex + 1],
             ));
         }
-        let eligible = found || matches!(self.target, Target::All) && meets_min;
         if !eligible {
             return Step::Visit { depth, hit: None };
         }
         if self.ties.is_some() {
-            self.emit = Some(EmitPaths {
+            self.emit = Some(EmitPaths::new_pruned(
                 vertex,
                 depth,
-                stack: vec![(vertex, 0)],
-                edges: Vec::new(),
-                track_vertices: self.track_vertices,
-            });
+                self.track_vertices,
+                None,
+            ));
             return Step::Continue;
         }
-        let (edges, vertices) = if found || self.shortest.is_some() {
-            self.reconstruct_single(vertex, depth)
-        } else {
-            (
-                Vec::new(),
-                if self.track_vertices {
-                    vec![vertex]
-                } else {
-                    Vec::new()
-                },
-            )
-        };
+        let (edges, vertices) =
+            if self.shortest.is_some() || matches!(self.target, Target::Vertex(Some(_))) {
+                self.reconstruct_single(vertex, depth)
+            } else {
+                (
+                    Vec::new(),
+                    if self.track_vertices {
+                        vec![vertex]
+                    } else {
+                        Vec::new()
+                    },
+                )
+            };
         Step::Visit {
             depth,
             hit: Some(Hit {
@@ -678,14 +948,32 @@ struct EmitPaths {
     stack: Vec<(usize, usize)>,
     edges: Vec<usize>,
     track_vertices: bool,
+    forbidden_root: Option<usize>,
 }
 
 impl EmitPaths {
-    fn step(
+    fn new_pruned(
+        vertex: usize,
+        depth: usize,
+        track_vertices: bool,
+        forbidden_root: Option<usize>,
+    ) -> Self {
+        Self {
+            vertex,
+            depth,
+            stack: vec![(vertex, 0)],
+            edges: Vec::with_capacity(depth),
+            track_vertices,
+            forbidden_root,
+        }
+    }
+
+    fn step_pruned(
         &mut self,
         start: usize,
         first: &[Option<Neighbor>],
         extra: &[Vec<Neighbor>],
+        cycle: Option<&UndirectedCycle>,
     ) -> Option<Step> {
         let (vertex, index) = self.stack.last_mut()?;
         if *vertex == start && self.edges.len() == self.depth {
@@ -713,6 +1001,16 @@ impl EmitPaths {
         };
         if let Some(parent) = next {
             *index += 1;
+            if let Some(forbidden) = self.forbidden_root {
+                let allowed = if parent.vertex == start {
+                    parent.edge != forbidden
+                } else {
+                    cycle.is_none_or(|c| c.has_other_root(parent.vertex, forbidden))
+                };
+                if !allowed {
+                    return Some(Step::Continue);
+                }
+            }
             self.stack.push((parent.vertex, 0));
             self.edges.push(parent.edge);
         } else {
@@ -727,6 +1025,7 @@ struct Trails {
     stack: Vec<TrailFrame>,
     path: Vec<usize>,
     used_bits: Vec<u64>,
+    target: Target,
     min_hops: usize,
     track_vertices: bool,
 }
@@ -738,11 +1037,23 @@ struct TrailFrame {
 }
 
 impl Trails {
-    fn new(graph: &Topology, start: usize, min_hops: usize, track_vertices: bool) -> Self {
+    fn new(
+        graph: &Topology,
+        start: usize,
+        target: Target,
+        min_hops: usize,
+        track_vertices: bool,
+    ) -> Self {
+        let stack = if target.is_empty() {
+            Vec::new()
+        } else {
+            vec![Self::frame(graph, start)]
+        };
         Self {
-            stack: vec![Self::frame(graph, start)],
+            stack,
             path: Vec::new(),
             used_bits: Vec::new(),
+            target,
             min_hops,
             track_vertices,
         }
@@ -764,7 +1075,7 @@ impl Trails {
         if !frame.visited {
             frame.visited = true;
             let vertex = frame.vertex;
-            let hit = (depth >= self.min_hops).then(|| Hit {
+            let hit = (depth >= self.min_hops && self.target.contains(vertex)).then(|| Hit {
                 vertex,
                 depth,
                 edges: self.path.clone(),
@@ -807,5 +1118,222 @@ impl Trails {
             self.used_bits[edge >> 6] &= !(1u64 << (edge & 63));
         }
         Step::Continue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::arrow::{
+        array::{Int64Array, RecordBatch},
+        datatypes::{DataType, Field, Schema},
+    };
+    use std::sync::Arc;
+
+    fn build_topology(n: usize, edges: &[(usize, usize)], undirected: bool) -> Topology {
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        let keys = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from_iter_values(0..n as i64))],
+        )
+        .unwrap();
+        let identities = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(Int64Array::from_iter_values(
+                0..edges.len() as i64,
+            ))],
+        )
+        .unwrap();
+        let mut adj = vec![Vec::new(); n];
+        for (edge_id, &(u, v)) in edges.iter().enumerate() {
+            adj[u].push(Neighbor {
+                vertex: v,
+                edge: edge_id,
+            });
+            if undirected && u != v {
+                adj[v].push(Neighbor {
+                    vertex: u,
+                    edge: edge_id,
+                });
+            }
+        }
+        let mut offsets = Vec::with_capacity(n + 1);
+        let mut neighbors = Vec::new();
+        offsets.push(0);
+        for list in adj {
+            neighbors.extend(list);
+            offsets.push(neighbors.len());
+        }
+        Topology::from_parts(keys, identities, offsets, neighbors, None)
+    }
+
+    #[test]
+    fn undirected_all_shortest_cycles_streams_diamond_chain_without_blowup() {
+        // Construct start=0 connected to:
+        // - Left branch: single bridge edge 0 -- d0 followed by 10 chained diamonds
+        //   (length 2*diamonds + 1 = 21, 2^10 = 1024 shortest paths to `meet`, all sharing root edge 0--d0)
+        // - Right branch: single simple path of length 2*diamonds + 1 = 21 to the same `meet`
+        // Shortest edge-unique cycles from 0 to 0 have length 4*diamonds + 2 = 42, exact count 2 * 1024 = 2048.
+        // Without root-pruning in EmitPaths, enumerating left x left pairs would inspect 1024^2 = 1M pairs.
+        let diamonds = 10usize;
+        let mut edges = Vec::new();
+        let d0 = 1usize;
+        edges.push((0, d0));
+        let mut next_v = 2usize;
+        let mut cur = d0;
+        for _ in 0..diamonds {
+            let a = next_v;
+            let b = next_v + 1;
+            let c = next_v + 2;
+            next_v += 3;
+            edges.push((cur, a));
+            edges.push((cur, b));
+            edges.push((a, c));
+            edges.push((b, c));
+            cur = c;
+        }
+        let meet = cur;
+        let mut rcur = 0usize;
+        for _ in 0..(2 * diamonds) {
+            let v = next_v;
+            next_v += 1;
+            edges.push((rcur, v));
+            rcur = v;
+        }
+        edges.push((rcur, meet));
+
+        let cycle_len = 4 * diamonds + 2;
+        let graph = build_topology(next_v, &edges, true);
+        let mut walk = Walk::new(
+            &graph,
+            0,
+            Target::Vertex(Some(0)),
+            TraversalKind::Paths { min_hops: 1 },
+            Some((Shortest::All, 1)),
+            true,
+            true,
+        );
+        let mut seen = HashSet::new();
+        let mut steps = 0usize;
+        loop {
+            steps += 1;
+            match walk.step(&graph, 60) {
+                Step::Done => break,
+                Step::Continue => {}
+                Step::Visit { hit: Some(hit), .. } => {
+                    assert_eq!(hit.vertex, 0);
+                    assert_eq!(hit.depth, cycle_len);
+                    assert_eq!(hit.edges.len(), cycle_len);
+                    assert_eq!(hit.vertices.len(), cycle_len + 1);
+                    assert_eq!(hit.vertices[0], 0);
+                    assert_eq!(*hit.vertices.last().unwrap(), 0);
+                    assert!(seen.insert(hit.edges), "duplicate undirected cycle emitted");
+                }
+                Step::Visit { hit: None, .. } => {}
+            }
+        }
+        let expected = 2 * (1usize << diamonds);
+        assert_eq!(seen.len(), expected);
+        // Linear in output size (each emitted cycle takes O(depth) EmitPaths steps),
+        // strictly below the O(P^2) = 1,048,576 quadratic blowup.
+        assert!(
+            steps < 300_000,
+            "root pruning failed to prevent quadratic blowup: {steps} steps"
+        );
+    }
+
+    #[test]
+    fn target_vertex_and_set_stop_bfs_early_and_filter_trails() {
+        // Chain 0 -> 1 -> 2 -> 3 -> 4 -> 5 plus parallel path 0 -> 6 -> 2 (tied shortest to 2).
+        let edges = vec![(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (0, 6), (6, 2)];
+        let graph = build_topology(7, &edges, false);
+
+        // Single target at depth 2 with Shortest::All emits both tied paths and stops at depth 2.
+        let mut walk = Walk::new(
+            &graph,
+            0,
+            Target::Vertex(Some(2)),
+            TraversalKind::Paths { min_hops: 1 },
+            Some((Shortest::All, 1)),
+            true,
+            false,
+        );
+        let mut hits = Vec::new();
+        let mut max_visited_depth = 0usize;
+        loop {
+            match walk.step(&graph, 10) {
+                Step::Done => break,
+                Step::Continue => {}
+                Step::Visit { depth, hit } => {
+                    max_visited_depth = max_visited_depth.max(depth);
+                    if let Some(hit) = hit {
+                        hits.push(hit.vertices);
+                    }
+                }
+            }
+        }
+        assert_eq!(max_visited_depth, 2, "BFS must stop once target is settled");
+        hits.sort();
+        assert_eq!(hits, vec![vec![0, 1, 2], vec![0, 6, 2]]);
+
+        // Multi-target Target::Set {2, 3} settles both and stops at depth 3 (never visits 4 or 5).
+        let mut walk = Walk::new(
+            &graph,
+            0,
+            Target::from_vertices(7, &[2, 3, 2]),
+            TraversalKind::Paths { min_hops: 1 },
+            Some((Shortest::One, 1)),
+            false,
+            false,
+        );
+        let mut found = Vec::new();
+        let mut max_depth = 0usize;
+        loop {
+            match walk.step(&graph, 10) {
+                Step::Done => break,
+                Step::Continue => {}
+                Step::Visit { depth, hit } => {
+                    max_depth = max_depth.max(depth);
+                    if let Some(hit) = hit {
+                        found.push((hit.vertex, hit.depth));
+                    }
+                }
+            }
+        }
+        assert_eq!(max_depth, 3);
+        assert_eq!(found, vec![(2, 2), (3, 3)]);
+
+        // Trails filters hits to Target::Set {2, 4} and skips non-targets; empty target stops immediately.
+        let mut trails = Walk::new(
+            &graph,
+            0,
+            Target::from_vertices(7, &[2, 4]),
+            TraversalKind::Paths { min_hops: 1 },
+            None,
+            false,
+            false,
+        );
+        let mut trail_targets = Vec::new();
+        loop {
+            match trails.step(&graph, 5) {
+                Step::Done => break,
+                Step::Continue => {}
+                Step::Visit { hit: Some(hit), .. } => trail_targets.push(hit.vertex),
+                Step::Visit { hit: None, .. } => {}
+            }
+        }
+        trail_targets.sort();
+        assert_eq!(trail_targets, vec![2, 2, 4, 4]);
+
+        let mut empty = Walk::new(
+            &graph,
+            0,
+            Target::from_vertices(7, &[]),
+            TraversalKind::Paths { min_hops: 1 },
+            None,
+            false,
+            false,
+        );
+        assert!(matches!(empty.step(&graph, 5), Step::Done));
     }
 }

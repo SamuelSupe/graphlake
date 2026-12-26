@@ -7,6 +7,7 @@ pub(crate) use model::{KEY_VALIDATOR, key_validator};
 mod model;
 mod query;
 mod query_functions;
+#[cfg(feature = "admin")]
 pub(crate) use query_functions::key_text;
 pub(crate) mod sources;
 #[cfg(feature = "admin")]
@@ -139,6 +140,8 @@ impl Engine {
             #[cfg(feature = "admin")]
             false,
             #[cfg(feature = "admin")]
+            true,
+            #[cfg(feature = "admin")]
             None,
             #[cfg(feature = "admin")]
             None,
@@ -155,8 +158,10 @@ impl Engine {
         query: &str,
         options: QueryOptions,
     ) -> Result<QueryResult> {
-        self.query_inner(language, query, options, true, true, None, None, None)
-            .await
+        self.query_inner(
+            language, query, options, true, true, false, None, None, None,
+        )
+        .await
     }
 
     #[cfg(feature = "admin")]
@@ -173,6 +178,7 @@ impl Engine {
             options,
             false,
             true,
+            false,
             transaction,
             None,
             None,
@@ -197,6 +203,7 @@ impl Engine {
             options,
             preview,
             preview,
+            false,
             None,
             Some(distributed),
             csr,
@@ -211,6 +218,7 @@ impl Engine {
         mut options: QueryOptions,
         _preview: bool,
         #[cfg(feature = "admin")] graph_context: bool,
+        #[cfg(feature = "admin")] capture_physical_plan: bool,
         #[cfg(feature = "admin")] transaction: Option<&ReadTransaction>,
         #[cfg(feature = "admin")] distributed: Option<
             &crate::admin::cluster::distributed::Distributed,
@@ -248,6 +256,10 @@ impl Engine {
             text
         };
         let scope = self.scope(options).await?;
+        #[cfg(feature = "admin")]
+        if !capture_physical_plan {
+            scope.omit_physical_plan();
+        }
         scope
             .run(query::planner_stack(Box::pin(async {
                 let mut context = if matches!(language, Language::Sql) {
@@ -992,6 +1004,7 @@ fn verify_consistent_snapshot<'a>(
         let (name, relation, source) = catalog.source(reference)?;
         let first = *first_source.get_or_insert(name);
         let supported = match source {
+            Source::Guance(_) => false,
             Source::Postgres { .. }
             | Source::Sqlite { .. }
             | Source::Duckdb { .. }
@@ -1140,6 +1153,7 @@ fn explain_prefix(query: &str) -> (&'static str, &str) {
 
 fn zero_limit(statement: &Statement) -> bool {
     let statement = match statement {
+        Statement::Explain(explain) if explain.options.analyze => return false,
         Statement::Explain(explain) => explain.statement.as_ref(),
         statement => statement,
     };
@@ -1175,4 +1189,23 @@ fn default_admission() -> &'static Arc<query::Admission> {
     ADMISSION.get_or_init(|| {
         Arc::new(query::Admission::new(EngineLimits::default()).expect("default engine limits"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_limit_skips_explain_analyze() -> Result<()> {
+        let context = SessionContext::new();
+        let state = context.state();
+        let dialect = &state.config_options().sql_parser.dialect;
+        let plain = state.sql_to_statement("SELECT 1 LIMIT 0", dialect)?;
+        let explain = state.sql_to_statement("EXPLAIN SELECT 1 LIMIT 0", dialect)?;
+        let analyze = state.sql_to_statement("EXPLAIN ANALYZE SELECT 1 LIMIT 0", dialect)?;
+        assert!(zero_limit(&plain));
+        assert!(zero_limit(&explain));
+        assert!(!zero_limit(&analyze));
+        Ok(())
+    }
 }

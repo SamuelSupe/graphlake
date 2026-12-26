@@ -1,9 +1,10 @@
 import { t } from './locale.ts';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Plus, Shield, UsersRound } from 'lucide-react';
-import { api, errorText, type ModelSummary } from './api';
+import { api, errorText, request, type ModelSummary } from './api';
 import { Modal } from './ui';
 import { modelIdPattern } from './model';
+import { formatPartitionValue, parseRolesJson, serializeRoleRequest, type ModelRole as BaseModelRole } from './rolePartitions';
 
 export const roles = {
   query: t('查询'),
@@ -16,8 +17,7 @@ export type Role = keyof typeof roles;
 export type Grants = Record<string, Role[]>;
 type User = { username: string; version: string; disabled: boolean; service: boolean; console_access: boolean; mcp_access: boolean; roles: string[] };
 type SavedUser = User & { mcp_token?: string };
-type RolePartition = { column: string; op: 'eq'; value: string | number | boolean };
-type ModelRole = { version: string; grants: Grants; members: string[]; partitions?: Record<string, RolePartition> };
+type ModelRole = BaseModelRole<Grants>;
 const tabs = [['roles', t('角色列表')], ['members', t('成员')]] as const;
 type AccessTab = typeof tabs[number][0];
 
@@ -37,8 +37,14 @@ export function Access({ models, locked }: { models: ModelSummary[]; locked: boo
   useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };
-    Promise.all([api<User[]>('/users', options), api<Record<string, ModelRole>>('/roles', options)])
-      .then(([directory, modelRoles]) => { setUsers(directory); setGroups(modelRoles); }, cause => {
+    Promise.all([
+      api<User[]>('/users', options),
+      request('/roles', options).then(response => response.text()).then(raw => parseRolesJson<Grants>(raw)),
+    ]).then(([directory, modelRoles]) => {
+      if (controller.signal.aborted) return;
+      setUsers(directory);
+      setGroups(modelRoles);
+    }, cause => {
       if (!controller.signal.aborted) setError(errorText(cause));
     });
     return () => controller.abort();
@@ -86,7 +92,7 @@ export function Access({ models, locked }: { models: ModelSummary[]; locked: boo
           <tbody role="rowgroup">{Object.entries(groups ?? {}).map(([name, group]) => <tr key={name} role="row" className="directory-row">
             <th scope="row" role="rowheader" className="directory-name"><code>{name}</code></th>
             <td role="cell" className="access-data"><small className="directory-field-label">{t('模型权限')}</small>{Object.keys(group.grants).length ? <ul className="access-grants">{Object.entries(group.grants).map(([model, assigned]) =>
-              <li key={model}><code>{model}</code> {assigned.map(role => roles[role]).join(t('、'))}{group.partitions?.[model] && <small> · {group.partitions[model].column} = {JSON.stringify(group.partitions[model].value)}</small>}</li>)}</ul> : t('暂无权限')}</td>
+              <li key={model}><code>{model}</code> {assigned.map(role => roles[role]).join(t('、'))}{group.partitions?.[model] && <small> · {group.partitions[model].column} = {formatPartitionValue(group.partitions[model])}</small>}</li>)}</ul> : t('暂无权限')}</td>
             <td role="cell" className="access-data"><small className="directory-field-label">{t('成员')}</small>{group.members.length ? group.members.join(t('、')) : t('暂无成员')}</td>
             <td role="cell" className="directory-actions"><button className="button compact" aria-label={t('编辑角色 {0}', name)} onClick={() => setGroupEdit(name)}>{t('编辑')}</button></td>
           </tr>)}
@@ -261,7 +267,7 @@ function RoleEditor({ name, item, models, users, close, saved }: {
   const [grants, setGrants] = useState<Grants>(item?.grants ?? {});
   const [scopes, setScopes] = useState<Record<string, { column: string; value: string }>>(() =>
     Object.fromEntries(Object.entries(item?.partitions ?? {}).map(([id, scope]) => [id, {
-      column: scope.column, value: JSON.stringify(scope.value),
+      column: scope.column, value: formatPartitionValue(scope),
     }])));
   const [members, setMembers] = useState(item?.members ?? []);
   const [error, setError] = useState('');
@@ -285,21 +291,10 @@ function RoleEditor({ name, item, models, users, close, saved }: {
     setBusy(true);
     setError('');
     try {
-      const partitions = Object.fromEntries(Object.entries(scopes)
-        .filter(([id, term]) => Object.hasOwn(grants, id) && grants[id].includes('query') && (term.column.trim() || term.value.trim()))
-        .map(([id, term]) => {
-          if (!term.column.trim()) throw new Error(t('请填写 {0} 的租户字段。', id));
-          let value: unknown;
-          try { value = JSON.parse(term.value); } catch { throw new Error(t('请为 {0} 输入 JSON 字符串、数字或布尔值。', id)); }
-          if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean'
-            || typeof value === 'number' && (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value))) {
-            throw new Error(t('{0} 的租户值须为字符串、布尔值或安全范围内的数字。', id));
-          }
-          return [id, { column: term.column.trim(), op: 'eq', value }];
-        }));
+      const body = serializeRoleRequest({ remove, version: item?.version, grants, members, scopes });
       await api('/roles/' + encodeURIComponent(key), {
         method: remove ? 'DELETE' : 'PUT',
-        body: JSON.stringify(remove ? item?.version : { version: item?.version, grants, members, partitions }),
+        body,
       });
       saved(key + (remove ? t(' 已删除') : t(' 已保存')));
     } catch (cause) { setError(errorText(cause)); }

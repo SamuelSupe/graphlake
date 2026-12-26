@@ -1,7 +1,9 @@
+import { NativePreview } from './NativePreview';
 import { t } from './locale.ts';
 import { useEffect, useId, useState } from 'react';
 import { api, errorText, type Column, type Listing } from './api';
 import { sourceLabel, type Model } from './model';
+import { knownNativeTables } from './nativeTables';
 import { Modal } from './ui';
 
 type BrowseStage = 'schemas' | 'tables' | 'columns';
@@ -14,13 +16,16 @@ function splitTable(kind: unknown, table: string) {
   return split < 0 ? ['', ''] : [table.slice(0, split), table.slice(split + 1)];
 }
 
-export function SourceBrowser({ id, yaml, model, current, fixedSource, close, choose }: {
-  id: string; yaml: string; model: Model; current?: string; fixedSource?: string;
+export function SourceBrowser({ id, yaml, model, current, fixedSource, close, choose, canBrowse = true }: {
+  id: string; yaml: string; model: Model; current?: string; fixedSource?: string; canBrowse?: boolean;
   close: () => void; choose?: (selection: TableSelection) => void;
 }) {
   const names = Object.keys(model.sources);
   const [source, setSource] = useState(fixedSource ?? names.find(name => current?.startsWith(name + '.')) ?? names[0] ?? '');
-  const kind = model.sources[source]?.type;
+  const sourceConfig = Object.hasOwn(model.sources, source) ? model.sources[source] : undefined;
+  const kind = sourceConfig?.type;
+  const nativeSource = kind === 'guance' || kind === 'scopedb';
+  const nativeTables = knownNativeTables(sourceConfig);
   const namespaced = hasNamespace(kind);
   const namespaceLabel = kind === 'iceberg' ? t('命名空间') : kind === 'bigquery' ? t('项目与数据集') : t('模式');
   const manualNamespace = ['snowflake', 'bigquery', 'sap_hana'].includes(String(kind));
@@ -57,21 +62,22 @@ export function SourceBrowser({ id, yaml, model, current, fixedSource, close, ch
   }
 
   useEffect(() => {
-    if (!source || !namespaced) return;
+    if (!canBrowse || !source || !namespaced) return;
     const controller = new AbortController();
     setLoadingSchemas(true);
     api<Listing>('/models/' + id + '/browse', {
       method: 'POST', signal: controller.signal, body: JSON.stringify({ yaml, source }),
     }).then(data => {
+      if (controller.signal.aborted) return;
       setSchemas(data.schemas);
       setLimits(old => ({ ...old, schemas: data.truncated }));
     }, cause => { if (!controller.signal.aborted) setErrors(old => ({ ...old, schemas: errorText(cause) })); })
       .finally(() => { if (!controller.signal.aborted) setLoadingSchemas(false); });
     return () => controller.abort();
-  }, [id, yaml, source, namespaced, attempt.schemas]);
+  }, [canBrowse, id, yaml, source, namespaced, attempt.schemas]);
 
   useEffect(() => {
-    if (!source || namespaced && !schema && !(kind === 'trino' && catalog)) return;
+    if (!canBrowse || !source || namespaced && !schema && !(kind === 'trino' && catalog)) return;
     const controller = new AbortController();
     setErrors(old => ({ ...old, tables: '' }));
     setLimits(old => ({ ...old, tables: false }));
@@ -79,25 +85,29 @@ export function SourceBrowser({ id, yaml, model, current, fixedSource, close, ch
     api<Listing>('/models/' + id + '/browse', {
       method: 'POST', signal: controller.signal, body: JSON.stringify({ yaml, source, schema: schema || catalog || undefined }),
     }).then(data => {
+      if (controller.signal.aborted) return;
+      if (kind === 'scopedb') setSchemas(data.schemas);
       if (kind === 'trino' && !schema) setTrinoSchemas(data.tables);
       else setTables(data.tables);
       setLimits(old => ({ ...old, tables: data.truncated }));
     }, cause => { if (!controller.signal.aborted) setErrors(old => ({ ...old, tables: errorText(cause) })); })
       .finally(() => { if (!controller.signal.aborted) setLoadingTables(false); });
     return () => controller.abort();
-  }, [id, yaml, source, namespaced, schema, catalog, kind, attempt.tables]);
+  }, [canBrowse, id, yaml, source, namespaced, schema, catalog, kind, attempt.tables]);
 
   useEffect(() => {
-    if (!source || !table || namespaced && !schema) return;
+    if (!canBrowse || !source || !table || namespaced && !schema) return;
     const controller = new AbortController();
     setPending(true);
     api<Listing>('/models/' + id + '/browse', {
       method: 'POST', signal: controller.signal, body: JSON.stringify({ yaml, source, schema: schema || undefined, table }),
-    }).then(data => setColumns(data.columns), cause => {
+    }).then(data => {
+      if (!controller.signal.aborted) setColumns(data.columns);
+    }, cause => {
       if (!controller.signal.aborted) setErrors(old => ({ ...old, columns: errorText(cause) }));
     }).finally(() => { if (!controller.signal.aborted) setPending(false); });
     return () => controller.abort();
-  }, [id, yaml, source, namespaced, schema, table, attempt.columns]);
+  }, [canBrowse, id, yaml, source, namespaced, schema, table, attempt.columns]);
 
   const options = (values: string[], current: string) => [...new Set([...values, ...(current ? [current] : [])])].map(value => <option key={value}>{value}</option>);
   function changeTable(value: string, force = false) {
@@ -116,6 +126,7 @@ export function SourceBrowser({ id, yaml, model, current, fixedSource, close, ch
       }}><option value="">{t('选择数据源')}</option>
         {names.map(name => <option key={name} value={name}>{name} · {sourceLabel(model.sources[name].type)}</option>)}
       </select></label>}
+      {kind === 'scopedb' && schemas.length > 0 && <p>{t('数据库与模式')} <code>{schemas[0]}</code></p>}
       {kind === 'trino' && <label>{t('目录')}<select id={controlId + 'schemas'} value={catalog} aria-busy={loadingSchemas} onChange={event => {
         setCatalog(event.target.value); setSchema(''); changeTable(''); setTables([]); setTrinoSchemas([]); setLoadingTables(false); setErrors(old => ({ ...old, tables: '' })); setLimits(old => ({ ...old, tables: false }));
       }}><option value="">{loadingSchemas ? t('正在读取目录…') : t('选择目录')}</option>{options(schemas, catalog)}</select></label>}
@@ -124,7 +135,7 @@ export function SourceBrowser({ id, yaml, model, current, fixedSource, close, ch
       }} aria-busy={kind === 'trino' ? loadingTables && !schema : loadingSchemas}><option value="">{(kind === 'trino' ? loadingTables && !schema : loadingSchemas) ? t('正在读取{0}…', namespaceLabel) : t('选择{0}', namespaceLabel)}</option>{options(kind === 'trino' ? trinoSchemas : schemas, schema)}</select></label>}
       {readError('schemas', kind === 'trino' ? t('重试读取目录') : t('重试读取模式'))}
       {source && (!namespaced || schema) && <label>{t('来源表')}<select id={controlId + 'tables'} value={table} aria-busy={loadingTables} onChange={event => changeTable(event.target.value)}>
-        <option value="">{loadingTables ? t('正在读取来源表…') : t('选择来源表')}</option>{options(tables, table)}
+        <option value="">{loadingTables ? t('正在读取来源表…') : t('选择来源表')}</option>{options([...nativeTables, ...tables], table)}
       </select></label>}
       {readError('tables', kind === 'trino' && !schema ? t('重试读取模式') : t('重试读取表列表'))}
       {source && <details className="form-disclosure">
@@ -156,11 +167,13 @@ export function SourceBrowser({ id, yaml, model, current, fixedSource, close, ch
         {selectedTable && <code>{selectedTable}</code>}</div>
       {readError('columns', t('重试读取字段'))}
       {pending && <p className="muted small" role="status">{t('正在读取字段…')}</p>}
+      {!canBrowse && <p className="muted small">{t('浏览远端表结构需要管理员权限。')}</p>}
       {columns ? <div className="source-column-table"><table aria-label={t('来源字段')}>
         <thead><tr><th scope="col">{t('字段')}</th><th scope="col">{t('类型')}</th><th scope="col">{t('可为空')}</th></tr></thead>
         <tbody>{columns.map(column => <tr key={column.name}><th scope="row"><code>{column.name}</code></th><td><code>{column.data_type}</code></td><td>{column.nullable ? t('是') : t('否')}</td></tr>)}</tbody>
       </table>{!columns.length && <p className="empty">{t('此表未返回字段。')}</p>}</div>
-        : !pending && !errors.columns && <p className="panel-placeholder">{t('选择来源表，在这里预览字段。')}</p>}
+        : !pending && !errors.columns && canBrowse && <p className="panel-placeholder">{t('选择来源表，在这里预览字段。')}</p>}
+      {table && nativeSource && sourceConfig && <NativePreview model={id} source={sourceConfig} table={table} />}
       </section></div>
       <footer className="panel-footer"><span className="panel-footer-context">{selectedTable || t('尚未选择来源表')}</span>
         <button className="button" onClick={close}>{choose ? t('取消') : t('完成')}</button>

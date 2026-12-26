@@ -83,12 +83,32 @@ impl PgTable {
         let mut tuples = Vec::new();
         for key in keys {
             ensure!(key.len() == types.len(), "frontier key arity mismatch");
-            let mut fields = Vec::new();
+            let mut row_args = Vec::with_capacity(types.len());
+            let mut possible = true;
             for (value, ty) in key.iter().zip(&types) {
-                args.push(parameter(value, ty)?);
+                match parameter(value, ty)? {
+                    Some(param) => row_args.push(param),
+                    None => {
+                        possible = false;
+                        break;
+                    }
+                }
+            }
+            if !possible {
+                continue;
+            }
+            let mut fields = Vec::with_capacity(row_args.len());
+            for param in row_args {
+                args.push(param);
                 fields.push(format!("${}", args.len()));
             }
             tuples.push(format!("({})", fields.join(", ")));
+        }
+        if tuples.is_empty() {
+            return Ok(Box::pin(RecordBatchStreamAdapter::new(
+                schema,
+                futures::stream::empty(),
+            )));
         }
         let selected = selected
             .iter()
@@ -150,18 +170,54 @@ impl PgTable {
     }
 }
 
-fn parameter(value: &ScalarValue, ty: &Type) -> Result<Box<dyn ToSql + Send + Sync>> {
+fn parameter(value: &ScalarValue, ty: &Type) -> Result<Option<Box<dyn ToSql + Send + Sync>>> {
     Ok(match (value, ty) {
-        (ScalarValue::Boolean(Some(value)), &Type::BOOL) => Box::new(*value),
-        (ScalarValue::Int16(Some(value)), &Type::INT2) => Box::new(*value),
-        (ScalarValue::Int32(Some(value)), &Type::INT4) => Box::new(*value),
-        (ScalarValue::Int64(Some(value)), &Type::INT8) => Box::new(*value),
-        (ScalarValue::Utf8(Some(value)), &Type::TEXT | &Type::VARCHAR) => Box::new(value.clone()),
-        (ScalarValue::Utf8(Some(value)), &Type::UUID) => Box::new(uuid::Uuid::parse_str(value)?),
-        (ScalarValue::Binary(Some(value)), &Type::BYTEA) => Box::new(value.clone()),
+        (ScalarValue::Boolean(Some(value)), &Type::BOOL) => Some(Box::new(*value)),
+        (ScalarValue::Int16(Some(value)), &Type::INT2) => Some(Box::new(*value)),
+        (ScalarValue::Int32(Some(value)), &Type::INT4) => Some(Box::new(*value)),
+        (ScalarValue::Int64(Some(value)), &Type::INT8) => Some(Box::new(*value)),
+        (ScalarValue::Utf8(Some(value)), &Type::TEXT | &Type::VARCHAR) => {
+            (!value.contains('\0')).then(|| Box::new(value.clone()) as Box<dyn ToSql + Send + Sync>)
+        }
+        (ScalarValue::Utf8(Some(value)), &Type::UUID) => uuid::Uuid::parse_str(value)
+            .ok()
+            .filter(|uuid| uuid.to_string() == *value)
+            .map(|uuid| Box::new(uuid) as Box<dyn ToSql + Send + Sync>),
+        (ScalarValue::Binary(Some(value)), &Type::BYTEA) => Some(Box::new(value.clone())),
+        (ScalarValue::Boolean(None), &Type::BOOL)
+        | (ScalarValue::Int16(None), &Type::INT2)
+        | (ScalarValue::Int32(None), &Type::INT4)
+        | (ScalarValue::Int64(None), &Type::INT8)
+        | (ScalarValue::Utf8(None), &Type::TEXT | &Type::VARCHAR | &Type::UUID)
+        | (ScalarValue::Binary(None), &Type::BYTEA)
+        | (ScalarValue::Null, _) => None,
         _ => bail!(
             "unsupported PostgreSQL frontier parameter type {ty} for {}",
             value.data_type()
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frontier_parameter_filters_invalid_uuids_and_nul_strings() -> Result<()> {
+        let valid_uuid = "aaaaaaaa-0000-0000-0000-000000000001";
+        assert!(parameter(&ScalarValue::Utf8(Some(valid_uuid.into())), &Type::UUID)?.is_some());
+        assert!(
+            parameter(
+                &ScalarValue::Utf8(Some("AAAAAAAA-0000-0000-0000-000000000001".into())),
+                &Type::UUID
+            )?
+            .is_none()
+        );
+        assert!(parameter(&ScalarValue::Utf8(Some("not-a-uuid".into())), &Type::UUID)?.is_none());
+        assert!(parameter(&ScalarValue::Utf8(Some("ok".into())), &Type::TEXT)?.is_some());
+        assert!(parameter(&ScalarValue::Utf8(Some("bad\0nul".into())), &Type::TEXT)?.is_none());
+        assert!(parameter(&ScalarValue::Utf8(Some("bad\0nul".into())), &Type::VARCHAR)?.is_none());
+        assert!(parameter(&ScalarValue::Int64(Some(1)), &Type::TEXT).is_err());
+        Ok(())
+    }
 }

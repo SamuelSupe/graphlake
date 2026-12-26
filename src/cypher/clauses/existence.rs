@@ -74,6 +74,8 @@ pub(in crate::cypher) fn exists(
     let mut extensions = Extensions {
         partitioned_csr: outer.partitioned_csr,
         indexed_csr: outer.indexed_csr,
+        shortest: (*outer.shortest).clone(),
+        all_shortest: outer.shortest.clone(),
         call_imports: outer.call_imports.clone(),
         ..Default::default()
     };
@@ -180,9 +182,10 @@ pub(in crate::cypher) fn exists(
     let mut correlated_predicates = Vec::new();
     let mut matched = MatchPlan::new(catalog);
     matched.call_imports = outer.call_imports.clone();
+    matched.shortest = outer.shortest.clone();
     columns.bind(&alias, &mut matched);
     for predicate in predicates {
-        if let Ok(expression) = matched.expr(predicate) {
+        if let Ok(expression) = matched.try_expr(predicate) {
             terms.push(expression);
         } else {
             correlated_predicates.push(predicate);
@@ -313,6 +316,7 @@ pub(in crate::cypher) fn exists(
         drop(frames);
         let mut bindings = MatchPlan::new(catalog);
         bindings.call_imports = outer.call_imports.clone();
+        bindings.shortest = outer.shortest.clone();
         captured.bind(&seed, &mut bindings);
         columns.bind(&alias, &mut bindings);
         let mut tests = keys
@@ -469,6 +473,15 @@ pub(in crate::cypher) fn exists(
         .borrow_mut()
         .append(&mut plan.expansions);
     outer.expression_calls.borrow_mut().append(&mut plan.calls);
+    for &span_start in outer.shortest.keys() {
+        if !extensions.shortest.contains_key(&span_start) {
+            outer.consumed_shortest.borrow_mut().insert(span_start);
+        }
+    }
+    outer
+        .consumed_shortest
+        .borrow_mut()
+        .append(&mut plan.consumed_shortest);
     Ok(predicate)
 }
 
@@ -488,7 +501,6 @@ pub(in crate::cypher) fn lambda_values<'a>(
         .iter()
         .map(|(from, to)| (from.as_str(), to.clone()))
         .collect::<Vec<_>>();
-    let rebind = |sql: &str| replace_identifiers(sql, &names);
     let mut tuples: Option<String> = None;
     // Each list is evaluated in its original lexical scope. Only expand
     // referenced values and the frames needed to compute their lists.
@@ -502,12 +514,15 @@ pub(in crate::cypher) fn lambda_values<'a>(
                 .filter(|(previous, _)| has_identifier(list, previous))
                 .map(|(previous, _)| previous.as_str()),
         );
-        let list = rebind(list);
+        let list = replace_identifiers(list, &names[..index]);
         let item = &names[index].1;
         tuples = Some(if let Some(inner) = tuples {
             format!("flatten(array_transform({list}, {item} -> coalesce({inner}, make_array())))")
         } else {
-            format!("array_transform({list}, {item} -> {})", rebind(tuple))
+            format!(
+                "array_transform({list}, {item} -> {})",
+                replace_identifiers(tuple, &names)
+            )
         });
     }
     tuples.expect("referenced lambda frames")

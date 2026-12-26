@@ -1,7 +1,7 @@
 use std::{
     ffi::{CStr, CString, c_char, c_int},
     ptr,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -9,14 +9,58 @@ use anyhow::{Context, Result, bail, ensure};
 use arrow_array::{RecordBatch, RecordBatchReader, ffi_stream::FFI_ArrowArrayStream};
 use futures::TryStreamExt;
 use graphlake_engine::{
-    CancellationToken, Catalog, Engine, GraphOptions, Language, QueryOptions, QueryResult,
+    CancellationToken, Catalog, Engine, EngineLimits, GraphOptions, Language, QueryOptions,
+    QueryResult,
     arrow::{datatypes::SchemaRef, error::ArrowError},
 };
 use tokio::runtime::{Builder, Runtime};
 
+fn shutdown_runtime(runtime: Option<Arc<Runtime>>) {
+    if let Some(runtime) = runtime
+        && let Ok(runtime) = Arc::try_unwrap(runtime)
+    {
+        runtime.shutdown_timeout(Duration::from_secs(2));
+    }
+}
+
 pub struct GraphLakeEngine {
-    engine: Engine,
-    runtime: Arc<Runtime>,
+    catalog: Catalog,
+    engine: Mutex<Option<(usize, Engine)>>,
+    runtime: Option<Arc<Runtime>>,
+}
+
+impl GraphLakeEngine {
+    fn engine_for_memory(&self, requested_bytes: usize) -> Result<Engine> {
+        let mut guard = self
+            .engine
+            .lock()
+            .map_err(|_| anyhow::anyhow!("engine state is unavailable"))?;
+        let slot = guard.as_mut().context("engine is closed")?;
+        if requested_bytes > slot.0 {
+            let defaults = EngineLimits::default();
+            let limits = EngineLimits {
+                memory_bytes: defaults.memory_bytes.max(requested_bytes),
+                ..defaults
+            };
+            let resized = Engine::new_with_limits(self.catalog.clone(), limits)?;
+            *slot = (limits.memory_bytes, resized);
+        }
+        Ok(slot.1.clone())
+    }
+}
+
+impl Drop for GraphLakeEngine {
+    fn drop(&mut self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(runtime) = self.runtime.as_ref() {
+                let _guard = runtime.enter();
+                if let Ok(state) = self.engine.get_mut() {
+                    state.take();
+                }
+            }
+            shutdown_runtime(self.runtime.take());
+        }));
+    }
 }
 
 struct Reader {
@@ -74,7 +118,7 @@ impl Drop for Reader {
                 let _runtime = runtime.enter();
                 self.result.take();
             }
-            drop(self.runtime.take());
+            shutdown_runtime(self.runtime.take());
         }));
     }
 }
@@ -112,16 +156,18 @@ pub unsafe extern "C" fn graphlake_engine_open(
             unsafe { error.write(ptr::null_mut()) };
         }
         let result = (|| {
-            let catalog = unsafe { input(catalog, "catalog path") }?;
-            let engine = Engine::new(Catalog::load(catalog)?)?;
+            let catalog = Catalog::load(unsafe { input(catalog, "catalog path") }?)?;
+            let limits = EngineLimits::default();
+            let engine = Engine::new_with_limits(catalog.clone(), limits)?;
             let runtime = Builder::new_multi_thread()
                 .worker_threads(2)
                 .thread_stack_size(8 * 1024 * 1024)
                 .enable_all()
                 .build()?;
             Ok(GraphLakeEngine {
-                engine,
-                runtime: Arc::new(runtime),
+                catalog,
+                engine: Mutex::new(Some((limits.memory_bytes, engine))),
+                runtime: Some(Arc::new(runtime)),
             })
         })();
         match result {
@@ -253,13 +299,13 @@ pub unsafe extern "C" fn graphlake_engine_query_with_parameters(
             if memory_bytes != 0 {
                 options.memory_bytes = memory_bytes;
             }
-            let result = engine
-                .runtime
-                .block_on(engine.engine.query(language, statement, options))?;
+            let runtime = engine.runtime.as_ref().context("engine is closed")?;
+            let query_engine = engine.engine_for_memory(options.memory_bytes)?;
+            let result = runtime.block_on(query_engine.query(language, statement, options))?;
             let reader = Reader {
                 schema: result.batches.schema(),
                 result: Some(result),
-                runtime: Some(Arc::clone(&engine.runtime)),
+                runtime: Some(Arc::clone(runtime)),
                 cancellation,
             };
             Ok(FFI_ArrowArrayStream::new(Box::new(reader)))
@@ -355,5 +401,44 @@ mod tests {
             text.contains("upstream\\0error"),
             "unexpected error: {text}"
         );
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn engine_accepts_memory_budget_above_default_2_gib() {
+        let dir = std::env::temp_dir().join(format!("graphlake-c-mem-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("items.csv"), "id\n1\n").unwrap();
+        let catalog_path = dir.join("graph.yaml");
+        std::fs::write(
+            &catalog_path,
+            "graph: ctest\nsources:\n  s:\n    type: csv\n    tables:\n      items:\n        files: [items.csv]\n        columns: [{name: id, data_type: Int64}]\nnodes:\n  Item: {source: s.items, key: [id]}\n",
+        )
+        .unwrap();
+        let path_c = CString::new(catalog_path.to_string_lossy().as_ref()).unwrap();
+        let sql_c = CString::new("SELECT id FROM \"Item\"").unwrap();
+        let mut error = ptr::null_mut();
+        let engine = unsafe { graphlake_engine_open(path_c.as_ptr(), &mut error) };
+        assert!(!engine.is_null(), "open failed");
+        let mut stream = FFI_ArrowArrayStream::empty();
+        let big_mem: usize = 3usize * 1024 * 1024 * 1024;
+        let status = unsafe {
+            graphlake_engine_query(
+                engine,
+                1,
+                sql_c.as_ptr(),
+                0,
+                big_mem,
+                &mut stream,
+                &mut error,
+            )
+        };
+        assert_eq!(status, 0, "query with 3 GiB memory budget failed");
+        assert!(error.is_null());
+        let reader = ArrowArrayStreamReader::try_new(stream).unwrap();
+        let rows: usize = reader.map(|b| b.unwrap().num_rows()).sum();
+        assert_eq!(rows, 1);
+        unsafe { graphlake_engine_close(engine) };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -92,6 +92,10 @@ impl Warehouse {
                 )
                 .await
                 .context("BigQuery job timed out")??;
+                if let Some(error) = result.errors.first() {
+                    pending.0 = None;
+                    Err(anyhow::anyhow!("BigQuery job failed ({})", error.reason))?;
+                }
                 if !result.job_complete {
                     verify(token.is_none(), "BigQuery completed job became incomplete during pagination")?;
                     drop(budget);
@@ -104,9 +108,6 @@ impl Warehouse {
                 }
                 pending.0 = None;
                 if total.is_none() {
-                    if result.schema.is_none() && let Some(error) = result.errors.first() {
-                        Err(anyhow::anyhow!("BigQuery job failed ({})", error.reason))?;
-                    }
                     total = Some(result.total_rows.context("missing BigQuery totalRows")?.parse::<u64>()?);
                 }
                 let fields = result.schema.map(|schema| schema.fields.into_iter().map(Column::field).collect::<Result<Vec<_>>>()).transpose()?;

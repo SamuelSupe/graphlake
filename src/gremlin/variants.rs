@@ -12,6 +12,7 @@ pub(super) enum Kind {
     Element(Entity),
     Property(Entity, String),
     Label,
+    GroupKey,
     Map(Entity, Vec<String>),
     Path,
     Count,
@@ -64,6 +65,7 @@ impl Kind {
             Self::Element(_)
             | Self::Property(_, _)
             | Self::Label
+            | Self::GroupKey
             | Self::Map(_, _)
             | Self::Path
             | Self::Count
@@ -82,6 +84,7 @@ impl Kind {
             Self::Element(_)
             | Self::Property(_, _)
             | Self::Label
+            | Self::GroupKey
             | Self::Map(_, _)
             | Self::Path
             | Self::Count
@@ -102,7 +105,7 @@ impl Kind {
     pub(super) fn null_slot(&self, alias: &str) -> String {
         match self {
             Self::Element(_) => "CASE WHEN FALSE THEN make_array('') END".into(),
-            Self::Label => "CAST(NULL AS VARCHAR)".into(),
+            Self::Label | Self::GroupKey => "CAST(NULL AS VARCHAR)".into(),
             Self::Count => "CAST(NULL AS BIGINT)".into(),
             Self::Double => "CAST(NULL AS DOUBLE)".into(),
             Self::Sum(sources) | Self::Extremum(sources) => {

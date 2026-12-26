@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    hash::{Hash, Hasher},
+    sync::{Arc, Mutex, Weak},
+};
 
 use datafusion::{
     arrow::{
@@ -7,7 +10,7 @@ use datafusion::{
         compute::{cast, take},
         datatypes::{DataType, Field},
     },
-    common::{Result, exec_err, plan_err},
+    common::{Result, ScalarValue, exec_err, plan_err},
     execution::memory_pool::MemoryConsumer,
     logical_expr::{
         ColumnarValue, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
@@ -22,13 +25,30 @@ pub(super) fn register(context: &SessionContext, guard: Option<ScopeGuard>) {
     context.register_udf(ScalarUDF::from(Hydrate {
         signature: Signature::any(2, Volatility::Immutable),
         guard,
+        cached_avg_row: Mutex::new(None),
     }));
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug)]
 struct Hydrate {
     signature: Signature,
     guard: Option<ScopeGuard>,
+    cached_avg_row: Mutex<Option<(Weak<dyn Array>, usize, usize, usize)>>,
+}
+
+impl PartialEq for Hydrate {
+    fn eq(&self, other: &Self) -> bool {
+        self.signature == other.signature && self.guard == other.guard
+    }
+}
+
+impl Eq for Hydrate {}
+
+impl Hash for Hydrate {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.signature.hash(state);
+        self.guard.hash(state);
+    }
 }
 
 impl ScalarUDFImpl for Hydrate {
@@ -71,11 +91,17 @@ impl ScalarUDFImpl for Hydrate {
             .downcast_ref::<ListArray>()
             .expect("path identities");
         let scalar = matches!(&args.args[1], ColumnarValue::Scalar(_));
-        let lookup = args.args[1].to_array(if scalar { 1 } else { args.number_rows })?;
-        let lookup = lookup
-            .as_any()
-            .downcast_ref::<StructArray>()
-            .expect("path lookup");
+        let lookup_array;
+        let lookup = match &args.args[1] {
+            ColumnarValue::Scalar(ScalarValue::Struct(record)) => record.as_ref(),
+            other => {
+                lookup_array = other.to_array(if scalar { 1 } else { args.number_rows })?;
+                lookup_array
+                    .as_any()
+                    .downcast_ref::<StructArray>()
+                    .expect("path lookup")
+            }
+        };
         let ids = lookup
             .column(0)
             .as_any()
@@ -194,12 +220,43 @@ impl ScalarUDFImpl for Hydrate {
         }
         let _take_mem = if let Some(guard) = &self.guard {
             guard.check()?;
-            let payload_len = values.values().len();
-            let payload_bytes = slice_bytes(values.values().as_ref())?;
-            let avg_row = if payload_len > 0 {
-                payload_bytes.div_ceil(payload_len)
+            let payload = values.values();
+            let payload_len = payload.len();
+            let payload_offset = payload.offset();
+            let avg_row = if scalar {
+                let cached = self
+                    .cached_avg_row
+                    .lock()
+                    .expect("hydrate cache")
+                    .as_ref()
+                    .and_then(|(weak, off, len, avg)| {
+                        let live = weak.upgrade()?;
+                        (*off == payload_offset
+                            && *len == payload_len
+                            && std::ptr::addr_eq(Arc::as_ptr(&live), Arc::as_ptr(payload)))
+                        .then_some(*avg)
+                    });
+                match cached {
+                    Some(avg) => avg,
+                    None => {
+                        let payload_bytes = slice_bytes(payload.as_ref())?;
+                        let avg = if payload_len > 0 {
+                            payload_bytes.div_ceil(payload_len)
+                        } else {
+                            0
+                        };
+                        *self.cached_avg_row.lock().expect("hydrate cache") =
+                            Some((Arc::downgrade(payload), payload_offset, payload_len, avg));
+                        avg
+                    }
+                }
             } else {
-                0
+                let payload_bytes = slice_bytes(payload.as_ref())?;
+                if payload_len > 0 {
+                    payload_bytes.div_ceil(payload_len)
+                } else {
+                    0
+                }
             };
             let estimated = matched_items
                 .saturating_mul(avg_row)
@@ -240,6 +297,7 @@ mod tests {
         let udf = Hydrate {
             signature: Signature::any(2, Volatility::Immutable),
             guard: None,
+            cached_avg_row: Mutex::new(None),
         };
         let requested_values = Arc::new(StringArray::from(vec![Some("a"), Some("z"), Some("b")]));
         let requested = Arc::new(ListArray::try_new(

@@ -1,6 +1,6 @@
 # GraphLake 技术参考
 
-本参考以 GraphLake v1.1.11 为基准。GraphLake 的 Rust 引擎在现有表上建立只读图映射。CLI、Rust API、Python 绑定和 C ABI 共用引擎。管理服务可单机运行，也可由 Coordinator 将符合条件的查询交给 Worker，并为部分查询启用跨 Worker 执行。
+本参考以 GraphLake v1.1.12 为基准。GraphLake 的 Rust 引擎在现有表上建立只读图映射。CLI、Rust API、Python 绑定和 C ABI 共用引擎。管理服务可单机运行，也可由 Coordinator 将符合条件的查询交给 Worker，并为部分查询启用跨 Worker 执行。
 
 | 入口 | 使用范围 |
 | --- | --- |
@@ -102,6 +102,10 @@ cargo run --locked --features admin --bin graphlake-admin -- \
 集群查询页可在 Cypher 编辑器选择「使用已发布 CSR」。结果显示实际执行的代次，属性查看、邻居展开、翻页和搜索均读取同一代次。刷新页面或连接中断后，可用「找回原查询」读取原任务状态和结果。浏览器会话存储保留待找回的请求标识和模型版本，已执行语句及参数仍按现有编辑器和历史规则处理。
 
 ## 图映射与连接器
+
+### 观测云与 ScopeDB
+
+`guance` 提供服务、监控器、指标集和带绝对时间窗口的 DQL 查询。`scopedb` 提供表、视图和只读 ScopeQL 命名查询。两类来源均可用于节点、边、数据校验和发布后的图查询。连接配置、预览权限和可复现示例见[观测云与 ScopeDB 接入](observability-sources.zh-CN.md)。
 
 ### 扩展数据库与对象存储
 

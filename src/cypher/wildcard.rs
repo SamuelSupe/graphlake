@@ -68,7 +68,6 @@ pub(super) fn bind<'a>(
                         disjoint: endpoints[0].0.labels.is_disjoint(&endpoints[1].0.labels),
                         track: part.variable.is_some(),
                         predicate: pattern.where_clause.as_ref(),
-                        #[cfg(feature = "admin")]
                         finish: endpoints[1].0,
                     },
                 )?;
@@ -375,7 +374,6 @@ struct Range<'a> {
     disjoint: bool,
     track: bool,
     predicate: Option<&'a Expr>,
-    #[cfg(feature = "admin")]
     finish: &'a Node<'a>,
 }
 
@@ -459,7 +457,6 @@ fn ranged(
             .collect::<Result<BTreeMap<_, _>>>()
     };
     let starts = endpoints(start)?;
-    #[cfg(feature = "admin")]
     let finishes = endpoints(range.finish)?;
     let alias = plan.add_relation(&table);
     plan.expansions.push(Expansion {
@@ -480,7 +477,6 @@ fn ranged(
             .as_ref()
             .map(|name| name.0.clone()),
         start_seed: None,
-        #[cfg(feature = "admin")]
         finishes,
     });
     let edges = qualified(&alias, PATH);

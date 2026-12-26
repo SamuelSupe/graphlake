@@ -13,6 +13,7 @@ use axum::{
 };
 
 const ASSET_BUDGET: usize = 32 * 1024 * 1024;
+const PAGE_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 pub(super) struct Assets {
     index: Bytes,
@@ -96,6 +97,7 @@ impl Assets {
             [
                 (header::CONTENT_TYPE, "text/html; charset=utf-8"),
                 (header::CACHE_CONTROL, "no-store"),
+                (header::CONTENT_SECURITY_POLICY, PAGE_CSP),
             ],
             self.index.clone(),
         )
@@ -137,4 +139,32 @@ fn read(path: &Path, limit: usize) -> Result<Bytes> {
     file.take((limit + 1) as u64).read_to_end(&mut data)?;
     ensure!(data.len() <= limit, "web assets exceed 32 MiB");
     Ok(data.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_sets_strict_content_security_policy() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let catalog = tempfile::tempdir()?;
+        fs::write(
+            root.path().join("index.html"),
+            "<!doctype html><title>t</title>",
+        )?;
+        let assets = Assets::load(root.path(), catalog.path())?;
+        let response = assets.page("/");
+        assert_eq!(response.status(), StatusCode::OK);
+        let csp = response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|value| value.to_str().ok())
+            .expect("CSP header on admin page");
+        assert!(csp.contains("default-src 'self'"));
+        assert!(csp.contains("script-src 'self'"));
+        assert!(csp.contains("frame-ancestors 'none'"));
+        assert!(csp.contains("object-src 'none'"));
+        Ok(())
+    }
 }

@@ -27,10 +27,10 @@ export function ScalarField({ name, value, save, optional = false }: { name: str
     }} />{invalid && <small className="inline-error">{t('请使用数字、布尔值、null 或带引号的字符串。')}</small>}</label>;
 }
 
-export function MappingInputs({ id, yaml, model, item, path, logical, edit, getColumns, onColumns, invalid }: {
+export function MappingInputs({ id, yaml, model, item, path, logical, edit, getColumns, onColumns, invalid, canBrowse = true }: {
   id: string; yaml: string; model: Model; item: Record<string, unknown>; path: string[]; logical: string[];
   edit: Edit; getColumns: (table: string) => Column[] | undefined; onColumns: (columns: TableSelection) => void;
-  invalid: ReadonlySet<string>;
+  invalid: ReadonlySet<string>; canBrowse?: boolean;
 }) {
   const inputs = Array.isArray(item.inputs) ? item.inputs.map(record) : [];
   const [browse, setBrowse] = useState<number>();
@@ -115,7 +115,7 @@ export function MappingInputs({ id, yaml, model, item, path, logical, edit, getC
       })}
     </>}
     <button className="button" onClick={() => edit(doc => appendMappingInput(doc, path))}><Plus size={16} />{t('添加来源表')}</button>
-    {browse !== undefined && <SourceBrowser id={id} yaml={yaml} model={model} current={selection} close={() => setBrowse(undefined)}
+    {browse !== undefined && <SourceBrowser id={id} yaml={yaml} model={model} current={selection} canBrowse={canBrowse} close={() => setBrowse(undefined)}
       choose={picked => {
         if (browse < 0) {
           if (picked.table !== item.source) set([...path, 'source'], picked.table);

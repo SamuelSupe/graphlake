@@ -122,6 +122,30 @@ async fn read(
     let relation = relation.as_deref();
     let mut provider: Option<Arc<dyn TableProvider>> = None;
     match source {
+        Source::Guance(_) | Source::Scopedb(_) => {
+            let driver = crate::source::warehouse::observability::Driver::open(
+                source,
+                app.options.timeout,
+                Arc::clone(pool),
+                Arc::clone(&stats),
+            )?;
+            if let Some(relation) = relation {
+                let read = driver.read(relation, &[], size, None, true, None).await?;
+                listing.columns = read
+                    .schema
+                    .fields()
+                    .iter()
+                    .map(|f| Column {
+                        name: f.name().clone(),
+                        data_type: f.data_type().to_string(),
+                        nullable: f.is_nullable(),
+                    })
+                    .collect();
+            } else {
+                listing.schemas.extend(driver.namespace());
+                listing.tables = driver.tables().await?;
+            }
+        }
         Source::Duckdb { .. }
         | Source::SqlserverNative { .. }
         | Source::OracleNative { .. }
@@ -238,29 +262,30 @@ async fn read(
         }
         Source::Postgres { dsn_env } => {
             let snapshot = Snapshot::open(dsn_env, app.options.timeout, stats).await?;
-            if let Some(schema) = &request.schema {
-                if let Some(table) = &request.table {
-                    listing.columns = snapshot
-                        .describe(schema, table)
-                        .await?
-                        .into_iter()
-                        .map(|(name, data_type, nullable)| Column {
-                            name,
-                            data_type,
-                            nullable,
-                        })
-                        .collect();
-                } else {
-                    listing.tables = snapshot.browse(Some(schema)).await?;
-                }
+            if let Some(name) = relation {
+                let (schema, table) = name
+                    .split_once('.')
+                    .ok_or_else(|| anyhow::anyhow!("expected schema.table"))?;
+                listing.columns = snapshot
+                    .describe(schema, table)
+                    .await?
+                    .into_iter()
+                    .map(|(name, data_type, nullable)| Column {
+                        name,
+                        data_type,
+                        nullable,
+                    })
+                    .collect();
+            } else if let Some(schema) = &request.schema {
+                listing.tables = snapshot.browse(Some(schema)).await?;
             } else {
                 listing.schemas = snapshot.browse(None).await?;
             }
         }
         Source::Parquet { tables } => {
-            if let Some(table) = &request.table {
+            if let Some(name) = relation {
                 let files = tables
-                    .get(table)
+                    .get(name)
                     .ok_or_else(|| anyhow::anyhow!("unknown Parquet table"))?;
                 let ids: std::collections::BTreeSet<_> = files
                     .iter()
@@ -472,7 +497,7 @@ async fn read(
             }
         }
         Source::SapHana { .. } => {
-            if let Some(namespace) = &request.schema {
+            if let Some(name) = relation {
                 let session = crate::source::warehouse::hana::Hana::open(
                     source,
                     timeout,
@@ -481,17 +506,23 @@ async fn read(
                     stats,
                 )
                 .await?;
-                if let Some(name) = relation {
-                    provider = Some(session.table(name, &[], &[], size, disk, true).await?.0);
-                } else {
-                    listing.tables = session.browse(namespace).await?;
-                }
+                provider = Some(session.table(name, &[], &[], size, disk, true).await?.0);
+            } else if let Some(namespace) = &request.schema {
+                let session = crate::source::warehouse::hana::Hana::open(
+                    source,
+                    timeout,
+                    size,
+                    Arc::clone(pool),
+                    stats,
+                )
+                .await?;
+                listing.tables = session.browse(namespace).await?;
             } else {
                 listing.schemas = mapped_namespaces(catalog, &request.source);
             }
         }
         Source::Snowflake { .. } | Source::Bigquery { .. } => {
-            if let Some(namespace) = &request.schema {
+            if let Some(name) = relation {
                 let session = crate::source::warehouse::Snapshot::open(
                     source,
                     timeout,
@@ -499,11 +530,16 @@ async fn read(
                     stats,
                 )
                 .await?;
-                if let Some(name) = relation {
-                    provider = Some(session.table(name, &[], &[], size, disk, true).await?.0);
-                } else {
-                    listing.tables = session.browse(namespace).await?;
-                }
+                provider = Some(session.table(name, &[], &[], size, disk, true).await?.0);
+            } else if let Some(namespace) = &request.schema {
+                let session = crate::source::warehouse::Snapshot::open(
+                    source,
+                    timeout,
+                    Arc::clone(pool),
+                    stats,
+                )
+                .await?;
+                listing.tables = session.browse(namespace).await?;
             } else {
                 listing.schemas = mapped_namespaces(catalog, &request.source);
             }

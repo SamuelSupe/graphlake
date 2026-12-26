@@ -148,8 +148,20 @@ pub(in crate::admin) async fn health(
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Json<Value>> {
     access::check_query(&app, &principal, &model)?;
+    let partitioned = access::partition(&app, &principal, &model)?.is_some();
     let revision = app.published_model_revision(&model).await?;
     let (_, _, engine) = app.query_model(&model, &revision, &principal).await?;
+    if partitioned {
+        return Ok(Json(json!({
+            "model_revision": revision,
+            "local_tables": [],
+            "policy": engine.catalog.freshness.policy,
+            "csr": Value::Null,
+            "auto_refresh_csr": false,
+            "refresh": Value::Null,
+            "algorithms": crate::ALGORITHM_CAPABILITIES,
+        })));
+    }
     let inputs = freshness::observe(&app, &engine.catalog).await;
     let snapshot = current(&app, &model, &revision).await?;
     let refresh = app

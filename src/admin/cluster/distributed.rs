@@ -422,6 +422,9 @@ pub(super) async fn run_task(
     Json(request): Json<StageRequest<Task>>,
 ) -> super::super::ApiResult<Json<Output>> {
     let started = Instant::now();
+    if worker.shutdown.is_cancelled() {
+        return Err(super::unavailable());
+    }
     let job = worker
         .shared
         .metadata
@@ -474,7 +477,13 @@ pub(super) async fn run_task(
     let scope = Arc::new(
         crate::engine::QueryScope::new(options, &worker.admission)
             .await
-            .map_err(super::query::query_error)?,
+            .map_err(|error| {
+                if worker.shutdown.is_cancelled() {
+                    super::unavailable()
+                } else {
+                    super::query::query_error(error)
+                }
+            })?,
     );
     let context = if task.graph {
         scope.graph_session()
@@ -510,13 +519,13 @@ pub(super) async fn run_task(
                 }
                 Ok(_) => {
                     cancellation.cancel();
-                    break;
+                    anyhow::bail!("query cancelled");
                 }
-                Err(_) => {
+                Err(error) => {
                     errors += 1;
                     if errors >= 6 {
                         cancellation.cancel();
-                        break;
+                        return Err(error);
                     }
                 }
             }
@@ -524,10 +533,11 @@ pub(super) async fn run_task(
     };
     let result = tokio::select! {
         result = scope.run(operation) => result,
-        _ = monitor => Err(anyhow::anyhow!("query cancelled")),
+        result = monitor => result,
     };
     match result {
         Ok(output) => Ok(Json(output)),
+        Err(_) if worker.shutdown.is_cancelled() => Err(super::unavailable()),
         Err(error) if snapshot_changed(&error) => Err(super::super::Error::new(
             StatusCode::PRECONDITION_FAILED,
             "graph_sources_changed",

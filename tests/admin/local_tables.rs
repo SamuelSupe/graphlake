@@ -1442,3 +1442,92 @@ async fn local_tables_indexed_keys_compact_keep_pinned_readers_and_recover() -> 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn soft_delete_validation_errors_are_preserved_and_float_table_incremental_succeeds()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db_path = root.path().join("soft.db");
+    let db = rusqlite::Connection::open(&db_path)?;
+    db.execute_batch(
+        "CREATE TABLE items(id INTEGER PRIMARY KEY, score REAL NOT NULL, ver INTEGER NOT NULL, removed INTEGER) STRICT;
+         INSERT INTO items VALUES (1, 1.5, 10, 0), (2, 2.5, 10, NULL);
+         CREATE TABLE bad_del(id INTEGER PRIMARY KEY, ver INTEGER NOT NULL, removed TEXT NOT NULL) STRICT;
+         INSERT INTO bad_del VALUES (1, 1, 'yes');",
+    )?;
+    let model_yaml = format!(
+        "graph: soft_test\nsources:\n  input: {{type: sqlite, path: '{}'}}\nnodes:\n  Item: {{source: input.items, key: [id], properties: [score, ver, removed]}}\n",
+        db_path.display()
+    );
+    fs::write(root.path().join("payments.yaml"), model_yaml)?;
+    setup_assets(root.path())?;
+    setup_credentials(root.path())?;
+    let mut server = Server::start(root.path(), "", 0)?;
+    server.login().await?;
+    let draft = server.model("payments").await?;
+
+    // 1. Nullable deleted_column with NULL value must surface exact validation message.
+    let res = server
+        .request(Method::POST, BASE)
+        .json(&json!({
+            "model_revision": draft["revision"],
+            "name": "float_items",
+            "source_table": "input.items",
+            "columns": ["id", "score", "ver", "removed"],
+            "key_columns": ["id"],
+            "watermark_column": "ver",
+            "deleted_column": "removed",
+            "mode": "incremental",
+            "interval_seconds": null,
+            "timeout_seconds": 10
+        }))
+        .send()
+        .await?;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let failed_null = load(&server, "float_items", "full").await?;
+    assert_eq!(failed_null["status"], "failed", "{failed_null}");
+    assert_eq!(
+        failed_null["error"].as_str(),
+        Some("删除标记不能包含空值"),
+        "{failed_null}"
+    );
+
+    // 2. Non-boolean/non-integer deleted_column must surface exact validation message.
+    let res = server
+        .request(Method::POST, BASE)
+        .json(&json!({
+            "model_revision": draft["revision"],
+            "name": "bad_deleted_type",
+            "source_table": "input.bad_del",
+            "columns": ["id", "ver", "removed"],
+            "key_columns": ["id"],
+            "watermark_column": "ver",
+            "deleted_column": "removed",
+            "mode": "incremental",
+            "interval_seconds": null,
+            "timeout_seconds": 10
+        }))
+        .send()
+        .await?;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let failed_type = load(&server, "bad_deleted_type", "full").await?;
+    assert_eq!(failed_type["status"], "failed", "{failed_type}");
+    assert_eq!(
+        failed_type["error"].as_str(),
+        Some("删除标记必须是布尔值或整数"),
+        "{failed_type}"
+    );
+
+    // 3. Fix NULL in `items`, run full + incremental soft-delete with Float64 column
+    // (including unchanged-watermark tombstone) and verify SQLite key index sync succeeds.
+    db.execute("UPDATE items SET removed = 0 WHERE id = 2", [])?;
+    let initial = load(&server, "float_items", "full").await?;
+    assert_eq!(initial["status"], "succeeded", "{initial}");
+    assert_eq!(initial["total_rows"], 2, "{initial}");
+
+    db.execute("UPDATE items SET removed = 1, ver = 10 WHERE id = 1", [])?;
+    let inc = load(&server, "float_items", "incremental").await?;
+    assert_eq!(inc["status"], "succeeded", "{inc}");
+    assert_eq!(inc["total_rows"], 1, "{inc}");
+    Ok(())
+}

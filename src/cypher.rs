@@ -43,8 +43,21 @@ pub(crate) struct Plan {
     pub(crate) has_row_expressions: bool,
     pub(crate) has_row_expression_lambda: bool,
     pub(crate) expansion_base: usize,
+    pub(crate) consumed_shortest: BTreeSet<usize>,
     #[cfg(feature = "admin")]
     pub graph_output: crate::engine::query_graph::GraphOutput,
+}
+
+pub(super) fn walk_cypher_expr<V: Visitor + ?Sized>(visitor: &mut V, expr: &Expr) {
+    walk_expr(visitor, expr);
+    if let ExprKind::MapProjection { items, .. } = &expr.kind {
+        for item in items {
+            if let MapProjectionItem::Variable(var) = item {
+                let synthetic = Expr::new(ExprKind::Variable(var.clone()), expr.span);
+                visitor.visit_expr(&synthetic);
+            }
+        }
+    }
 }
 
 const MAX_EXPRESSION_SQL_BYTES: usize = 256 * 1024;
@@ -175,6 +188,9 @@ fn plan_query(
     } else {
         clauses::plan(catalog, &ast, &mut extensions)?
     };
+    for span_start in &result.consumed_shortest {
+        extensions.shortest.remove(span_start);
+    }
     ensure!(
         extensions.shortest.is_empty(),
         "shortest path function must wrap a MATCH path pattern"
@@ -199,8 +215,10 @@ struct MatchPlan<'a> {
     expression_calls: RefCell<Vec<apply::Apply>>,
     expression_joins: RefCell<Vec<clauses::ExpressionJoin>>,
     call_imports: std::rc::Rc<BTreeMap<usize, Vec<String>>>,
+    shortest: std::rc::Rc<BTreeMap<usize, paths::Shortest>>,
+    consumed_shortest: RefCell<BTreeSet<usize>>,
     lambda_inputs: RefCell<Vec<(String, String)>>,
-    order_inputs: BTreeMap<usize, String>,
+    order_inputs: RefCell<BTreeMap<usize, String>>,
     labels: BTreeSet<String>,
     bindings: BTreeMap<String, Binding>,
     relations: Vec<(String, usize)>,
@@ -383,6 +401,29 @@ impl<'a> MatchPlan<'a> {
         plan.expansions
             .append(&mut self.expression_expansions.borrow_mut());
         plan.calls.append(&mut self.expression_calls.borrow_mut());
+        plan.consumed_shortest
+            .append(&mut self.consumed_shortest.borrow_mut());
+    }
+
+    fn try_expr(&self, expression: &Expr) -> Result<String> {
+        let saved_labels = self.expression_labels.borrow().clone();
+        let saved_expansions = self.expression_expansions.borrow().len();
+        let saved_calls = self.expression_calls.borrow().len();
+        let saved_joins = self.expression_joins.borrow().len();
+        let saved_shortest = self.consumed_shortest.borrow().clone();
+        match self.expr(expression) {
+            Ok(sql) => Ok(sql),
+            Err(error) => {
+                *self.expression_labels.borrow_mut() = saved_labels;
+                self.expression_expansions
+                    .borrow_mut()
+                    .truncate(saved_expansions);
+                self.expression_calls.borrow_mut().truncate(saved_calls);
+                self.expression_joins.borrow_mut().truncate(saved_joins);
+                *self.consumed_shortest.borrow_mut() = saved_shortest;
+                Err(error)
+            }
+        }
     }
 
     fn join_expressions(&self, from: &str) -> String {
@@ -660,6 +701,23 @@ impl<'a> MatchPlan<'a> {
                 }
             }
             ExprKind::Slice { base, .. } => self.entity_list(base, aliases),
+            ExprKind::Binary {
+                op: BinaryOp::Add,
+                lhs,
+                rhs,
+            } => {
+                let side = |expr: &Expr| {
+                    if clauses::empty_list(expr) {
+                        None
+                    } else {
+                        Some(
+                            self.entity_list(expr, aliases)
+                                .or_else(|| self.entity_type(expr, aliases)),
+                        )
+                    }
+                };
+                Self::merge_entities([lhs.as_ref(), rhs.as_ref()].into_iter().filter_map(side))
+            }
             ExprKind::Case { whens, default, .. } => Self::merge_entities(
                 whens
                     .iter()
@@ -809,7 +867,7 @@ impl<'a> MatchPlan<'a> {
             expression_step(),
             "Cypher expression planning exceeds its work limit"
         );
-        if let Some(value) = self.order_inputs.get(&expr_address(expression)) {
+        if let Some(value) = self.order_inputs.borrow().get(&expr_address(expression)) {
             return Ok(value.clone());
         }
         bounded_expression(self.render_expression(expression, aliases)?)
@@ -886,6 +944,9 @@ impl<'a> MatchPlan<'a> {
                 typed_case(&sql, &values)
             }
             ExprKind::HasLabels { base, labels } => {
+                if matches!(base.kind, ExprKind::Null) {
+                    return Ok("NULL".into());
+                }
                 let binding = self
                     .entity_type(base, aliases)
                     .context("label predicate requires a node")?;
@@ -1029,14 +1090,18 @@ impl<'a> MatchPlan<'a> {
                 }
                 let kind = self.list_item(list, aliases);
                 let mut list = self.entity_list_input(list, aliases)?;
-                let item = format!("__graphlake_item_{}", expression.span.start);
-                let mut scope = aliases.clone();
-                scope.insert(variable.0.clone(), (ident(&item), kind));
                 if let Some(predicate) = predicate {
-                    let test = self.lambda_expr(predicate, &scope, &item, &list)?;
-                    list = format!("array_filter({list}, {item} -> coalesce({test}, FALSE))");
+                    let filter_item = format!("__graphlake_item_filter_{}", expression.span.start);
+                    let mut filter_scope = aliases.clone();
+                    filter_scope.insert(variable.0.clone(), (ident(&filter_item), kind.clone()));
+                    let test = self.lambda_expr(predicate, &filter_scope, &filter_item, &list)?;
+                    list =
+                        format!("array_filter({list}, {filter_item} -> coalesce({test}, FALSE))");
                 }
                 if let Some(projection) = projection {
+                    let item = format!("__graphlake_item_{}", expression.span.start);
+                    let mut scope = aliases.clone();
+                    scope.insert(variable.0.clone(), (ident(&item), kind));
                     let value = self.lambda_expr(projection, &scope, &item, &list)?;
                     list = format!("array_transform({list}, {item} -> {value})");
                 }
@@ -1069,83 +1134,105 @@ impl<'a> MatchPlan<'a> {
                 }
                 Ok(format!("({})", terms.join(" AND ")))
             }
-            ExprKind::Binary { op, lhs, rhs } => {
-                let left = render(lhs)?;
-                match op {
-                    BinaryOp::And | BinaryOp::Or => {
-                        Ok(format!("({left} {} {})", op.as_str(), render(rhs)?))
-                    }
-                    BinaryOp::Add
-                    | BinaryOp::Sub
-                    | BinaryOp::Mul
-                    | BinaryOp::Div
-                    | BinaryOp::Mod => {
-                        let function = match op {
-                            BinaryOp::Add => "add",
-                            BinaryOp::Sub => "subtract",
-                            BinaryOp::Mul => "multiply",
-                            BinaryOp::Div => "divide",
-                            _ => "remainder",
-                        };
-                        Ok(format!(
-                            "__graphlake_cypher_{function}({left}, {})",
-                            render(rhs)?
-                        ))
-                    }
-                    BinaryOp::StartsWith | BinaryOp::EndsWith | BinaryOp::Contains => {
-                        let function = match op {
-                            BinaryOp::StartsWith => "starts_with",
-                            BinaryOp::EndsWith => "ends_with",
-                            _ => "contains",
-                        };
-                        Ok(format!("{function}({left}, {})", render(rhs)?))
-                    }
-                    BinaryOp::In => {
-                        let left = self.comparison_value(lhs, aliases)?;
-                        if let ExprKind::List(items) = &rhs.kind {
-                            let all_literals = items.len() >= 4
-                                && items.iter().all(|item| {
-                                    matches!(
-                                        item.kind,
-                                        ExprKind::Integer(_)
-                                            | ExprKind::Float(_)
-                                            | ExprKind::String(_)
-                                            | ExprKind::Boolean(_)
-                                            | ExprKind::Null
-                                    )
-                                });
-                            if all_literals {
-                                let rendered = items
-                                    .iter()
-                                    .map(|item| self.comparison_value(item, aliases))
-                                    .collect::<Result<Vec<_>>>()?;
-                                return Ok(format!(
-                                    "__graphlake_cypher_in({left}, __graphlake_cypher_list({}))",
-                                    rendered.join(", ")
-                                ));
-                            }
-                            let items = items
-                                .iter()
-                                .map(|item| {
-                                    Ok(format!(
-                                        "__graphlake_cypher_equals({left}, {})",
-                                        self.comparison_value(item, aliases)?
-                                    ))
-                                })
-                                .collect::<Result<Vec<_>>>()?;
-                            return Ok(disjoin(&items));
-                        }
-                        Ok(format!(
-                            "__graphlake_cypher_in({left}, {})",
-                            self.comparison_value(rhs, aliases)?
-                        ))
-                    }
-                    _ => bail!("unsupported Cypher operator {}", op.as_str()),
+            ExprKind::Binary { op, lhs, rhs } => match op {
+                BinaryOp::And | BinaryOp::Or => Ok(format!(
+                    "({} {} {})",
+                    render(lhs)?,
+                    op.as_str(),
+                    render(rhs)?
+                )),
+                BinaryOp::Add => Ok(format!(
+                    "__graphlake_cypher_add({}, {})",
+                    self.entity_list_input(lhs, aliases)?,
+                    self.entity_list_input(rhs, aliases)?
+                )),
+                BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
+                    let function = match op {
+                        BinaryOp::Sub => "subtract",
+                        BinaryOp::Mul => "multiply",
+                        BinaryOp::Div => "divide",
+                        _ => "remainder",
+                    };
+                    Ok(format!(
+                        "__graphlake_cypher_{function}({}, {})",
+                        render(lhs)?,
+                        render(rhs)?
+                    ))
                 }
-            }
-            ExprKind::Unary { op, operand } => {
-                Ok(format!("({} {})", op.as_str(), render(operand)?))
-            }
+                BinaryOp::StartsWith | BinaryOp::EndsWith | BinaryOp::Contains => {
+                    let function = match op {
+                        BinaryOp::StartsWith => "starts_with",
+                        BinaryOp::EndsWith => "ends_with",
+                        _ => "contains",
+                    };
+                    Ok(format!("{function}({}, {})", render(lhs)?, render(rhs)?))
+                }
+                BinaryOp::In => {
+                    let left = self.comparison_value(lhs, aliases)?;
+                    if let ExprKind::List(items) = &rhs.kind {
+                        let all_literals = items.len() >= 4
+                            && items.iter().all(|item| {
+                                matches!(
+                                    item.kind,
+                                    ExprKind::Integer(_)
+                                        | ExprKind::Float(_)
+                                        | ExprKind::String(_)
+                                        | ExprKind::Boolean(_)
+                                        | ExprKind::Null
+                                )
+                            });
+                        if all_literals {
+                            let mut total_bytes = left.len().saturating_add(48);
+                            let mut rendered = Vec::with_capacity(items.len());
+                            for item in items {
+                                let value = self.comparison_value(item, aliases)?;
+                                total_bytes =
+                                    total_bytes.saturating_add(value.len().saturating_add(2));
+                                ensure!(
+                                    total_bytes <= MAX_EXPRESSION_SQL_BYTES,
+                                    "Cypher expression exceeds the generated SQL size limit"
+                                );
+                                rendered.push(value);
+                            }
+                            return Ok(format!(
+                                "__graphlake_cypher_in({left}, __graphlake_cypher_list({}))",
+                                rendered.join(", ")
+                            ));
+                        }
+                        let mut total_bytes = 0usize;
+                        let mut rendered = Vec::with_capacity(items.len());
+                        for item in items {
+                            let term = format!(
+                                "__graphlake_cypher_equals({left}, {})",
+                                self.comparison_value(item, aliases)?
+                            );
+                            total_bytes = total_bytes.saturating_add(term.len().saturating_add(6));
+                            ensure!(
+                                total_bytes <= MAX_EXPRESSION_SQL_BYTES,
+                                "Cypher expression exceeds the generated SQL size limit"
+                            );
+                            rendered.push(term);
+                        }
+                        return Ok(disjoin(&rendered));
+                    }
+                    Ok(format!(
+                        "__graphlake_cypher_in({left}, {})",
+                        self.comparison_value(rhs, aliases)?
+                    ))
+                }
+                _ => bail!("unsupported Cypher operator {}", op.as_str()),
+            },
+            ExprKind::Unary { op, operand } => match op {
+                UnaryOp::Minus => Ok(format!(
+                    "__graphlake_cypher_subtract(0, {})",
+                    render(operand)?
+                )),
+                UnaryOp::Plus => Ok(format!(
+                    "__graphlake_cypher_subtract({}, 0)",
+                    render(operand)?
+                )),
+                UnaryOp::Not => Ok(format!("(NOT {})", render(operand)?)),
+            },
             ExprKind::IsNull(expr) => Ok(format!("({} IS NULL)", render(expr)?)),
             ExprKind::IsNotNull(expr) => Ok(format!("({} IS NOT NULL)", render(expr)?)),
             ExprKind::CountStar => Ok("COUNT(*)".into()),
@@ -1297,15 +1384,24 @@ impl<'a> MatchPlan<'a> {
                 if function == "type"
                     && !distinct
                     && let [arg] = args.as_slice()
-                    && self
+                {
+                    if matches!(arg.kind, ExprKind::Null) {
+                        return Ok("NULL".into());
+                    }
+                    if self
                         .entity_type(arg, aliases)
                         .is_some_and(|binding| !binding.node)
-                {
-                    return Ok(entities::identity(&render(arg)?).0);
+                    {
+                        return Ok(entities::identity(&render(arg)?).0);
+                    }
                 }
                 if matches!(function.as_str(), "nodes" | "relationships")
+                    && !distinct
                     && let [arg] = args.as_slice()
                 {
+                    if matches!(arg.kind, ExprKind::Null) {
+                        return Ok("NULL".into());
+                    }
                     let values = if function == "nodes" {
                         &self.path_nodes
                     } else {
@@ -1325,6 +1421,13 @@ impl<'a> MatchPlan<'a> {
                         "{function} requires a path"
                     );
                     return Ok(format!("get_field({}, '{function}')", render(arg)?));
+                }
+                if function == "length"
+                    && !distinct
+                    && let [arg] = args.as_slice()
+                    && matches!(arg.kind, ExprKind::Null)
+                {
+                    return Ok("NULL".into());
                 }
                 if matches!(function.as_str(), "size" | "length")
                     && !distinct
@@ -1405,6 +1508,7 @@ impl<'a> MatchPlan<'a> {
                 let arg = if function == "count"
                     && !distinct
                     && let ExprKind::Variable(variable) = &arg.kind
+                    && !aliases.contains_key(&variable.0)
                     && let Some(binding) = self.bindings.get(&variable.0)
                 {
                     if binding.dynamic {
@@ -1509,7 +1613,7 @@ impl<'a> MatchPlan<'a> {
         let len = format!("CAST(array_length({list}) AS BIGINT)");
         let bound = |expr: &Expr| -> Result<(String, String)> {
             let value = self.expr_with_aliases(expr, aliases)?;
-            let index = format!("CAST({value} AS BIGINT)");
+            let index = format!("__graphlake_cypher_index({value})");
             let clamped = format!(
                 "CASE WHEN {index} < 0 THEN greatest(0, {len} + {index}) ELSE least({len}, {index}) END"
             );
@@ -1565,6 +1669,7 @@ impl<'a> MatchPlan<'a> {
     ) -> Result<(String, clauses::Scope, Vec<OrderKey>)> {
         let mut scope = clauses::Scope::default();
         let mut grouping = Vec::new();
+        let mut seen_grouping = BTreeSet::new();
         let mut projection = Vec::new();
         let mut aggregate_aliases = BTreeSet::new();
         let mut output_names = BTreeSet::new();
@@ -1592,15 +1697,38 @@ impl<'a> MatchPlan<'a> {
                 output_names.insert(name.clone()),
                 "duplicate RETURN column {name}"
             );
-            let expr = self.expr(&item.expr)?;
+            let mut aggregate = HasAggregate(false);
+            aggregate.visit_expr(&item.expr);
+            let expr = if aggregate.0 {
+                aggregate_aliases.insert(name.clone());
+                let mut parts = GroupKeyParts {
+                    plan: self,
+                    items: Vec::new(),
+                };
+                parts.visit_expr(&item.expr);
+                if parts.items.is_empty() {
+                    self.expr(&item.expr)?
+                } else {
+                    for (address, part) in parts.items {
+                        let raw = self.expr(&part)?;
+                        let key = format!("__graphlake_cypher_equivalence({raw})");
+                        if seen_grouping.insert(key.clone()) {
+                            grouping.push(key);
+                        }
+                        self.order_inputs
+                            .borrow_mut()
+                            .insert(address, format!("first_value({raw})"));
+                    }
+                    let rendered = self.expr(&item.expr);
+                    self.order_inputs.borrow_mut().clear();
+                    rendered?
+                }
+            } else {
+                self.expr(&item.expr)?
+            };
             scope
                 .columns
                 .insert(name.clone(), clauses::Value::projected(self, &item.expr));
-            let mut aggregate = HasAggregate(false);
-            aggregate.visit_expr(&item.expr);
-            if aggregate.0 {
-                aggregate_aliases.insert(name.clone());
-            }
             projection.push((name.clone(), expr.clone()));
             if sort_requested {
                 aliases.insert(name.clone(), (expr, scope.columns[&name].clone()));
@@ -1615,10 +1743,15 @@ impl<'a> MatchPlan<'a> {
             .into_iter()
             .map(|(name, expression)| {
                 let value = if aggregated && self.partition_column.as_ref() == Some(&name) {
-                    grouping.push(expression.clone());
+                    if seen_grouping.insert(expression.clone()) {
+                        grouping.push(expression.clone());
+                    }
                     expression
                 } else if aggregated && !aggregate_aliases.contains(&name) {
-                    grouping.push(format!("__graphlake_cypher_equivalence({expression})"));
+                    let key = format!("__graphlake_cypher_equivalence({expression})");
+                    if seen_grouping.insert(key.clone()) {
+                        grouping.push(key);
+                    }
                     format!("first_value({expression})")
                 } else {
                     expression
@@ -1639,6 +1772,7 @@ impl<'a> MatchPlan<'a> {
             let mut projected = MatchPlan {
                 catalog: self.catalog,
                 call_imports: self.call_imports.clone(),
+                shortest: self.shortest.clone(),
                 indexed_csr: self.indexed_csr,
                 partitioned_csr: self.partitioned_csr,
                 ..Default::default()
@@ -1662,7 +1796,7 @@ impl<'a> MatchPlan<'a> {
                 aggregate.visit_expr(&item.expr);
                 let spelling = expression_name(&item.expr);
                 let mut projected_expression = if !aggregate.0 {
-                    projected.expr(&item.expr).ok()
+                    projected.try_expr(&item.expr).ok()
                 } else {
                     None
                 };
@@ -1689,12 +1823,14 @@ impl<'a> MatchPlan<'a> {
                         };
                         projected
                             .order_inputs
+                            .borrow_mut()
                             .insert(address, qualified("d", &name));
                     }
-                    projected_expression = Some(projected.expr(&item.expr).context(
-                        "ORDER BY after aggregation requires grouped or aggregate values",
-                    )?);
-                    projected.order_inputs.clear();
+                    let rendered = projected
+                        .expr(&item.expr)
+                        .context("ORDER BY after aggregation requires grouped or aggregate values");
+                    projected.order_inputs.borrow_mut().clear();
+                    projected_expression = Some(rendered?);
                 }
                 if let Some(expression) = projected_expression {
                     hidden.push(format!("{expression} AS {}", ident(&column)));
@@ -1722,6 +1858,9 @@ impl<'a> MatchPlan<'a> {
             self.expression_expansions
                 .borrow_mut()
                 .append(&mut projected.expression_expansions.borrow_mut());
+            self.consumed_shortest
+                .borrow_mut()
+                .append(&mut projected.consumed_shortest.borrow_mut());
             projected_order = Some(projected);
         } else if !aggregated && !distinct {
             for (index, key) in self.input_order.iter().enumerate() {
@@ -1914,7 +2053,135 @@ pub(crate) fn literal(expr: &Expr) -> Result<String> {
             op: UnaryOp::Minus,
             operand,
         } => Ok(format!("(- {})", literal(operand)?)),
+        ExprKind::Unary {
+            op: UnaryOp::Plus,
+            operand,
+        } if matches!(
+            operand.kind,
+            ExprKind::Integer(_)
+                | ExprKind::Float(_)
+                | ExprKind::Unary {
+                    op: UnaryOp::Plus | UnaryOp::Minus,
+                    ..
+                }
+        ) =>
+        {
+            literal(operand)
+        }
         _ => bail!("unsupported Cypher expression at {:?}", expr.span),
+    }
+}
+
+impl MatchPlan<'_> {
+    fn has_outer_reference(&self, expr: &Expr) -> bool {
+        fn walk(plan: &MatchPlan<'_>, expr: &Expr, shadowed: &mut Vec<String>) -> bool {
+            match &expr.kind {
+                ExprKind::Variable(var) => {
+                    !shadowed.iter().any(|s| s == &var.0)
+                        && (plan.bindings.contains_key(&var.0)
+                            || plan.scalars.contains_key(&var.0)
+                            || plan.lists.contains_key(&var.0)
+                            || plan.paths.contains_key(&var.0))
+                }
+                ExprKind::Exists(_) | ExprKind::PatternComprehension { .. } => true,
+                ExprKind::ListComprehension {
+                    variable,
+                    list,
+                    predicate,
+                    projection,
+                } => {
+                    if walk(plan, list, shadowed) {
+                        return true;
+                    }
+                    shadowed.push(variable.0.clone());
+                    let hit = predicate
+                        .as_deref()
+                        .is_some_and(|p| walk(plan, p, shadowed))
+                        || projection
+                            .as_deref()
+                            .is_some_and(|p| walk(plan, p, shadowed));
+                    shadowed.pop();
+                    hit
+                }
+                ExprKind::Quantifier {
+                    variable,
+                    list,
+                    predicate,
+                    ..
+                } => {
+                    if walk(plan, list, shadowed) {
+                        return true;
+                    }
+                    shadowed.push(variable.0.clone());
+                    let hit = predicate
+                        .as_deref()
+                        .is_some_and(|p| walk(plan, p, shadowed));
+                    shadowed.pop();
+                    hit
+                }
+                ExprKind::FunctionCall { name, args, .. }
+                    if name.0.eq_ignore_ascii_case("reduce") && args.len() == 5 =>
+                {
+                    if walk(plan, &args[1], shadowed) || walk(plan, &args[3], shadowed) {
+                        return true;
+                    }
+                    let mut pushed = 0;
+                    for idx in [0, 2] {
+                        if let ExprKind::Variable(v) = &args[idx].kind {
+                            shadowed.push(v.0.clone());
+                            pushed += 1;
+                        }
+                    }
+                    let hit = walk(plan, &args[4], shadowed);
+                    shadowed.truncate(shadowed.len() - pushed);
+                    hit
+                }
+                _ => {
+                    struct ChildCheck<'a, 'b> {
+                        plan: &'a MatchPlan<'b>,
+                        shadowed: &'a mut Vec<String>,
+                        found: bool,
+                    }
+                    impl Visitor for ChildCheck<'_, '_> {
+                        fn visit_expr(&mut self, expr: &Expr) {
+                            if !self.found && walk(self.plan, expr, self.shadowed) {
+                                self.found = true;
+                            }
+                        }
+                    }
+                    let mut check = ChildCheck {
+                        plan,
+                        shadowed,
+                        found: false,
+                    };
+                    walk_cypher_expr(&mut check, expr);
+                    check.found
+                }
+            }
+        }
+        walk(self, expr, &mut Vec::new())
+    }
+}
+
+struct GroupKeyParts<'a, 'b> {
+    plan: &'a MatchPlan<'b>,
+    items: Vec<(usize, Expr)>,
+}
+
+impl Visitor for GroupKeyParts<'_, '_> {
+    fn visit_expr(&mut self, expr: &Expr) {
+        if aggregate_call(expr) {
+            return;
+        }
+        let mut agg = HasAggregate(false);
+        agg.visit_expr(expr);
+        if !agg.0 {
+            if self.plan.has_outer_reference(expr) {
+                self.items.push((expr_address(expr), expr.clone()));
+            }
+            return;
+        }
+        walk_expr(self, expr);
     }
 }
 
@@ -2180,4 +2447,218 @@ fn property_terms_with(
         _ => bail!("inline properties require a property map"),
     }
     Ok(terms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_catalog() -> Catalog {
+        Catalog::parse_at(
+            r#"
+graph: cypher_unit
+sources:
+  mem:
+    type: parquet
+    tables:
+      person: [person.parquet]
+      knows: [knows.parquet]
+nodes:
+  Person:
+    source: mem.person
+    key: [id]
+    properties: [name, age, opt]
+edges:
+  KNOWS:
+    source: mem.knows
+    key: [eid]
+    from:
+      node: Person
+      columns: [src]
+    to:
+      node: Person
+      columns: [dst]
+    properties: [since]
+"#,
+            std::path::Path::new("test.yaml"),
+        )
+        .expect("valid cypher test catalog")
+    }
+
+    #[test]
+    fn map_projection_variable_shorthand_preserves_properties_and_disables_fold_size() -> Result<()>
+    {
+        let catalog = test_catalog();
+        // prune_unused_properties must NOT strip `b`'s non-key properties when referenced via `a { .name, b }`.
+        let p = plan(
+            &catalog,
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) WITH a, b RETURN a { .name, b } AS m",
+            false,
+            false,
+        )?;
+        assert!(p.sql.contains("\"age\""), "b properties pruned: {}", p.sql);
+
+        // fold_sizes must NOT replace `names` with integer count when referenced via `({dummy: 1}) { .dummy, names }`.
+        let folded = plan(
+            &catalog,
+            "MATCH (a:Person) WITH collect(a.name) AS names RETURN size(names), ({dummy: 1}) { .dummy, names }",
+            false,
+            false,
+        )?;
+        assert!(
+            !folded.sql.contains(collect::COUNT_SIZE),
+            "names folded despite map projection variable: {}",
+            folded.sql
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn list_comprehension_where_subquery_and_count_alias_and_unary_and_with_hidden() -> Result<()> {
+        let catalog = test_catalog();
+
+        // ListComprehension with WHERE + COUNT {} subquery must use distinct filter vs projection items.
+        let lc = plan(
+            &catalog,
+            "MATCH (a:Person) RETURN [x IN [1, 2, 3] WHERE x > 1 | COUNT { MATCH (b:Person) WHERE b.id = x }] AS counts",
+            false,
+            false,
+        )?;
+        assert!(
+            lc.sql.contains("__graphlake_item_filter_"),
+            "missing distinct filter item: {}",
+            lc.sql
+        );
+
+        // count(var) must respect alias shadowing `a.opt AS a`.
+        let cnt = plan(
+            &catalog,
+            "MATCH (a:Person) RETURN a.opt AS a, count(*) AS c ORDER BY count(a) ASC",
+            false,
+            false,
+        )?;
+        assert!(
+            cnt.sql.contains("\"opt\"") && !cnt.sql.contains("count(g0.\"id\")"),
+            "{}",
+            cnt.sql
+        );
+
+        // Unary minus / plus use checked Cypher subtraction; literal +1 parses cleanly.
+        let unary = plan(
+            &catalog,
+            "MATCH (a:Person {id: +1}) RETURN -a.age AS neg, +a.age AS pos",
+            false,
+            false,
+        )?;
+        assert!(
+            unary.sql.contains("__graphlake_cypher_subtract(0,"),
+            "{}",
+            unary.sql
+        );
+        assert!(
+            unary.sql.contains("__graphlake_cypher_subtract(") && unary.sql.contains(", 0)"),
+            "{}",
+            unary.sql
+        );
+
+        // project_with drops hidden WHERE columns so UNWIND can reuse the variable name.
+        let with_hidden = plan(
+            &catalog,
+            "MATCH (a:Person) WITH a.name AS name WHERE a.age > 20 UNWIND [1, 2] AS a RETURN name, a",
+            false,
+            false,
+        )?;
+        assert!(
+            !with_hidden.sql.contains("SELECT projected.*"),
+            "{}",
+            with_hidden.sql
+        );
+
+        // Speculative projected.expr rollback must not duplicate expansions.
+        let spec = plan(
+            &catalog,
+            "MATCH (a:Person) RETURN a.name ORDER BY a.name, CASE WHEN EXISTS { MATCH (a)-[:KNOWS*1..2]->(b:Person) } THEN a.age ELSE 0 END",
+            false,
+            false,
+        )?;
+        assert_eq!(spec.expansions.len(), 1, "leaked duplicate expansions");
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_group_aggregate_slice_null_funcs_shortest_subquery_and_union_guard() -> Result<()> {
+        let catalog = test_catalog();
+
+        // Mixed grouping key + aggregate wraps grouping key in first_value() and adds GROUP BY.
+        let mixed = plan(
+            &catalog,
+            "MATCH (a:Person) RETURN a.age, a.age + count(*) AS total",
+            false,
+            false,
+        )?;
+        assert!(
+            mixed.sql.contains("first_value(\"g0\".\"age\")"),
+            "{}",
+            mixed.sql
+        );
+        assert!(
+            mixed
+                .sql
+                .contains("GROUP BY __graphlake_cypher_equivalence(\"g0\".\"age\")"),
+            "{}",
+            mixed.sql
+        );
+
+        // slice_list uses __graphlake_cypher_index instead of raw CAST(... AS BIGINT).
+        let sliced = plan(&catalog, "RETURN [1, 2, 3][1..2] AS s", false, false)?;
+        assert!(
+            sliced.sql.contains("__graphlake_cypher_index("),
+            "{}",
+            sliced.sql
+        );
+
+        // Literal NULL short-circuits for type/nodes/relationships/length/HasLabels.
+        let nulls = plan(
+            &catalog,
+            "RETURN type(NULL) AS t, nodes(NULL) AS n, relationships(NULL) AS r, length(NULL) AS l, NULL:Person AS h",
+            false,
+            false,
+        )?;
+        assert!(!nulls.sql.is_empty());
+
+        // Path list concatenation hydrates nodes(p).
+        let concat = plan(
+            &catalog,
+            "MATCH p=(a:Person)-[:KNOWS*1..2]->(b:Person) RETURN a IN (nodes(p) + [b]) AS ok",
+            false,
+            false,
+        )?;
+        assert!(
+            concat.sql.contains("__graphlake_path_result_")
+                && concat.sql.contains("__graphlake_cypher_entity(")
+                && concat.sql.contains("__graphlake_cypher_add("),
+            "{}",
+            concat.sql
+        );
+
+        // COUNT { p = shortestPath(...) } plans cleanly end-to-end.
+        let sp = plan(
+            &catalog,
+            "MATCH (a:Person), (b:Person) RETURN COUNT { p = shortestPath((a)-[:KNOWS*1..2]->(b)) } AS c",
+            false,
+            false,
+        )?;
+        assert_eq!(sp.expansions.len(), 1);
+
+        // Excessive UNION branches fail before allocating O(N^2 * M) SQL.
+        let branches = (0..120)
+            .map(|i| format!("RETURN {i} AS x"))
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
+        let err = plan(&catalog, &branches, false, false)
+            .err()
+            .expect("huge UNION must fail");
+        assert!(err.to_string().contains("size limit"), "{err}");
+        Ok(())
+    }
 }

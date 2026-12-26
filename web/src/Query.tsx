@@ -147,6 +147,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
   const [running, setRunning] = useState<'query' | 'export'>();
   const [stopping, setStopping] = useState(false);
   const active = useRef<{ id: string; controller: AbortController } | null>(null);
+  const snapshotRequest = useRef<AbortController | null>(null);
   const composer = useRef<HTMLDivElement>(null);
   const parameterInput = useRef<HTMLTextAreaElement>(null);
   const limitErrors = queryLimitErrors(timeout, freshness);
@@ -170,11 +171,14 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
   useEffect(() => {
     const controller = new AbortController();
     api<{ timeout_ms: number; query_recovery: boolean }>('/options', { signal: controller.signal }).then(value => {
+      if (controller.signal.aborted) return;
       setDefaultTimeout(value.timeout_ms);
       setRecoverable(value.query_recovery);
     }, () => {});
     return () => {
       controller.abort();
+      snapshotRequest.current?.abort();
+      snapshotRequest.current = null;
       if (active.current) {
         const { controller } = active.current;
         active.current = null;
@@ -183,11 +187,18 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
     };
   }, []);
 
+  useEffect(() => () => {
+    snapshotRequest.current?.abort();
+    snapshotRequest.current = null;
+  }, [id, revision]);
+
   useEffect(() => {
     if (!visible || schema?.revision === revision && schema.data) return;
     const controller = new AbortController();
     api<GraphSchema>('/models/' + id + '/schema/' + encodeURIComponent(revision), { signal: controller.signal })
-      .then(data => setSchema({ revision, data }), cause => {
+      .then(data => {
+        if (!controller.signal.aborted) setSchema({ revision, data });
+      }, cause => {
         if (!controller.signal.aborted) setSchema({ revision, error: errorText(cause), stale: cause instanceof ApiError && cause.code === 'active_revision_changed' });
       });
     return () => controller.abort();
@@ -309,14 +320,23 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
   }
 
   async function selectSnapshot() {
+    snapshotRequest.current?.abort();
+    const controller = new AbortController();
+    snapshotRequest.current = controller;
     try {
-      const info = await api<PublishedSnapshot>('/models/' + id + '/csr');
+      const info = await api<PublishedSnapshot>('/models/' + id + '/csr', { signal: controller.signal });
+      if (controller.signal.aborted) return;
       if (info.model_revision === revision) {
         setSnapshot({ generation: info.generation, revision });
         setError(undefined);
+      } else {
+        setError({ message: t('已发布的 CSR 代次与当前模型版本不一致，请重新加载模型后重试。'), stale: true });
       }
     } catch (cause) {
+      if (controller.signal.aborted) return;
       setError({ message: cause instanceof ApiError && cause.status === 404 ? t('当前模型没有已发布的 CSR 代次。') : errorText(cause) });
+    } finally {
+      if (snapshotRequest.current === controller) snapshotRequest.current = null;
     }
   }
 

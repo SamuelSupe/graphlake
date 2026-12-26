@@ -298,7 +298,7 @@ ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCoun
 
 通过服务管理器监督端口转发并校验 SSH 主机密钥。将安装包的 `graphlake-ingress-ready` 安装到 `/usr/local/libexec`。在每台入口创建 root 所有、权限 `0600` 的 `/etc/graphlake/ingress.env`，设定唯一的 `GRAPHLAKE_INGRESS_NODE`、`GRAPHLAKE_CLUSTER_CONFIG` 和可选的 `GRAPHLAKE_ADMIN_BIN`。探针使用集群配置中的 etcd 连接和 TLS 文件。保持该文件及集群配置目录仅可由可信管理员修改。
 
-Keepalived 探针要求本地 HTTPS、Bolt 转发均健康，并通过共享 etcd 为该入口取得或续期 6 秒租约。无法连通 etcd 时，健康探针失败并撤销 VIP。两个入口彼此隔离且都能访问 etcd 时，只允许一个入口通过探针。应使用默认 1 秒探测、连续两次失败撤销 VIP 的设置，避免旧入口的撤销时间超过租约。修改 VRRP 源地址、对端、网卡和虚拟 IP，让站点 DNS 指向 VIP。启用双向 IP 协议 112 并允许 ARP 更新。跨网段部署可使用具备健康检查和故障转移的托管负载均衡。若未启用 Bolt，同时移除 Bolt 前后端、入口健康检查中的 `/bolt` 路由及脚本中的 Bolt 检查。
+Keepalived 探针要求本地 HTTPS、Bolt 转发均健康，并通过共享 etcd 为该入口取得或续期 6 秒租约。无法连通 etcd 时，健康探针失败并撤销 VIP。两个入口彼此隔离且都能访问 etcd 时，只允许一个入口通过探针。应使用默认 2 秒探测、连续两次失败撤销 VIP 的设置，避免旧入口的撤销时间超过租约。修改 VRRP 源地址、对端、网卡和虚拟 IP，让站点 DNS 指向 VIP。启用双向 IP 协议 112 并允许 ARP 更新。跨网段部署可使用具备健康检查和故障转移的托管负载均衡。若未启用 Bolt，同时移除 Bolt 前后端及入口健康检查中的 Bolt 后端门禁规则。
 
 Bolt 客户端使用 `bolt+s://graphlake.example:7687`，Gremlin 使用 `wss://graphlake.example/gremlin`。已提交的分布式 HTTP 查询可按查询 ID 恢复，Bolt 事务与 Gremlin 遍历需要重新建立连接。
 

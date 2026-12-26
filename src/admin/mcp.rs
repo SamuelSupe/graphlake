@@ -136,9 +136,7 @@ pub(super) async fn handle(
             "MCP service is disabled",
         );
     }
-    if !service.allows(&app, &principal)
-        && (!matches!(service, Service::Combined) || matches!(principal, Principal::User { .. }))
-    {
+    if !service.allows(&app, &principal) {
         return access::forbidden().into_response();
     }
     // Both discovery and invocation use the endpoint's restricted policy.

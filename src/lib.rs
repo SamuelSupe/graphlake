@@ -20,8 +20,8 @@ pub use catalog::semantics::{
 pub use catalog::tasks::BusinessTask;
 pub use catalog::{
     Catalog, Comparison, ConflictPolicy, DeltaTable, Edge, Endpoint, Freshness, FreshnessPolicy,
-    GraphInput, MysqlConnection, Node, ObjectFormat, Predicate, Scd2, Source, StorageConfig,
-    TextColumn, TextTable, TrinoCatalog,
+    GraphInput, MysqlConnection, NativeSource, NativeTable, Node, ObjectFormat, Predicate, Scd2,
+    Source, StorageConfig, TextColumn, TextTable, TrinoCatalog,
 };
 pub use datafusion::{arrow, common::ScalarValue, execution::SendableRecordBatchStream};
 pub use engine::{Engine, EngineLimits, Language, QueryMetrics, QueryOptions, QueryResult};

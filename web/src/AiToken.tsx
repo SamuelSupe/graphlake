@@ -28,7 +28,11 @@ export default function AiToken({ locked, authEnabled, canIssue, token, issued }
     }
     if (!authEnabled) return;
     const controller = new AbortController();
-    api<TokenStatus>('/mcp/token', { signal: controller.signal }).then(value => { setStatus(value); setError(''); }, cause => {
+    api<TokenStatus>('/mcp/token', { signal: controller.signal }).then(value => {
+      if (controller.signal.aborted) return;
+      setStatus(value);
+      setError('');
+    }, cause => {
       if (!controller.signal.aborted) setError(errorText(cause));
     });
     return () => controller.abort();

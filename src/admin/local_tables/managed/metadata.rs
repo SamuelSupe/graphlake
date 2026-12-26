@@ -141,36 +141,53 @@ impl Managed {
         // All prefixes are ASCII and end in a slash.
         *end.last_mut().unwrap() += 1;
         let end = B64.encode(end);
-        let mut key = B64.encode(prefix);
+        let mut current_key = prefix.as_bytes().to_vec();
+        let mut key = B64.encode(&current_key);
         let mut at_revision = 0;
         let mut entries = Vec::new();
         loop {
-            let result = self
-                .meta
-                .call(
-                    "/v3/kv/range",
-                    json!({
-                        "key":key, "range_end":end, "limit":"128",
-                        "sort_order":"ASCEND", "revision":at_revision.to_string(),
-                        "min_mod_revision":since.to_string()
-                    }),
-                )
-                .await?;
+            // Never combine etcd `limit` with `min_mod_revision`: etcd truncates raw
+            // keys to `limit` before applying `min_mod_revision`, which can return empty
+            // `kvs` with `more: true`. Omit `limit` for incremental `since > 0` ranges
+            // (bounded by <= 256 table records) and paginate unfiltered ranges with `limit`.
+            let request = if since > 0 {
+                json!({
+                    "key": key,
+                    "range_end": end,
+                    "sort_order": "ASCEND",
+                    "revision": at_revision.to_string(),
+                    "min_mod_revision": since.to_string(),
+                })
+            } else {
+                json!({
+                    "key": key,
+                    "range_end": end,
+                    "limit": "128",
+                    "sort_order": "ASCEND",
+                    "revision": at_revision.to_string(),
+                })
+            };
+            let result = self.meta.call("/v3/kv/range", request).await?;
             if at_revision == 0 {
                 at_revision = result["header"]["revision"]
                     .as_str()
                     .context("missing metadata list revision")?
                     .parse()?;
             }
-            let page = result["kvs"].as_array();
-            entries.extend(page.into_iter().flatten().cloned());
+            let page = result["kvs"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            entries.extend(page.iter().cloned());
             if result["more"].as_bool() != Some(true) {
                 return Ok((at_revision, entries));
             }
-            let last = entries.last().context("empty managed metadata page")?;
+            let last = page.last().context("empty managed metadata page")?;
             let mut after = B64.decode(last["key"].as_str().context("missing metadata key")?)?;
             after.push(0);
-            key = B64.encode(after);
+            ensure!(
+                after > current_key,
+                "managed metadata pagination did not advance"
+            );
+            key = B64.encode(&after);
+            current_key = after;
         }
     }
 
@@ -413,5 +430,129 @@ impl Managed {
                 Ok(pin.head.generation)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::admin::cluster::store::{Metadata, Objects};
+    use axum::{Json, Router, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[tokio::test]
+    async fn list_since_handles_over_128_keys_with_sparse_modifications() -> Result<()> {
+        // Simulate real etcd v3 `/v3/kv/range` semantics: apply `limit` and compute
+        // `more` BEFORE filtering `min_mod_revision`, so combining both fails/loops.
+        let prefix = "test/local-table/state/";
+        let kvs: Arc<Vec<(Vec<u8>, i64)>> = Arc::new(
+            (0..150usize)
+                .map(|i| {
+                    let mod_rev = match i {
+                        10 | 145 => 50,
+                        140 => 60,
+                        _ => 5,
+                    };
+                    (format!("{prefix}{i:03}").into_bytes(), mod_rev)
+                })
+                .collect(),
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let server_kvs = Arc::clone(&kvs);
+        let server_calls = Arc::clone(&calls);
+        let router = Router::new().route(
+            "/v3/kv/range",
+            post(move |Json(body): Json<Value>| {
+                let kvs = Arc::clone(&server_kvs);
+                let calls = Arc::clone(&server_calls);
+                async move {
+                    let n = calls.fetch_add(1, Ordering::Relaxed);
+                    assert!(n < 16, "pagination looped unexpectedly");
+                    let start = B64.decode(body["key"].as_str().unwrap()).unwrap();
+                    let end = B64.decode(body["range_end"].as_str().unwrap()).unwrap();
+                    let limit: usize = body["limit"]
+                        .as_str()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    let min_mod: i64 = body["min_mod_revision"]
+                        .as_str()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    let in_range: Vec<_> = kvs
+                        .iter()
+                        .filter(|(k, _)| *k >= start && *k < end)
+                        .collect();
+                    let more = limit > 0 && in_range.len() > limit;
+                    let window = if limit > 0 {
+                        &in_range[..in_range.len().min(limit)]
+                    } else {
+                        &in_range[..]
+                    };
+                    let filtered: Vec<Value> = window
+                        .iter()
+                        .filter(|(_, rev)| *rev >= min_mod)
+                        .map(|(k, rev)| {
+                            json!({
+                                "key": B64.encode(k),
+                                "mod_revision": rev.to_string(),
+                                "value": B64.encode(b"{}"),
+                            })
+                        })
+                        .collect();
+                    Json(json!({
+                        "header": {"revision": "60"},
+                        "kvs": filtered,
+                        "more": more,
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?).parse()?;
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let scratch = tempfile::tempdir()?;
+        let managed = Managed::new(
+            Metadata::new(reqwest::Client::new(), vec![endpoint], "test"),
+            Objects::open(scratch.path().to_str().unwrap(), "test")?,
+            60,
+            60,
+        );
+
+        let (rev_all, all) = managed.list_since(prefix, 0).await?;
+        assert_eq!(rev_all, 60);
+        assert_eq!(all.len(), 150);
+
+        let (rev_50, since_50) = managed.list_since(prefix, 50).await?;
+        assert_eq!(rev_50, 60);
+        let keys_50: Vec<String> = since_50
+            .iter()
+            .map(|e| String::from_utf8(B64.decode(e["key"].as_str().unwrap()).unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            keys_50,
+            vec![
+                format!("{prefix}010"),
+                format!("{prefix}140"),
+                format!("{prefix}145"),
+            ]
+        );
+
+        // Only a key past the 128th entry changed (0 matches in first 128).
+        let (_, since_60) = managed.list_since(prefix, 60).await?;
+        assert_eq!(since_60.len(), 1);
+        assert_eq!(
+            String::from_utf8(B64.decode(since_60[0]["key"].as_str().unwrap()).unwrap())?,
+            format!("{prefix}140")
+        );
+
+        // Zero keys changed across 150 entries.
+        let (_, since_61) = managed.list_since(prefix, 61).await?;
+        assert!(since_61.is_empty());
+
+        server.abort();
+        Ok(())
     }
 }

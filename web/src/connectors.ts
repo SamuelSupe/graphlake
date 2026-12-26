@@ -25,6 +25,8 @@ const trinoCatalog = [address, { key: 'catalog', label: t('Trino 目录') }, use
 const asOf = { key: 'as_of', label: t('读取时间'), optional: true, advanced: true };
 
 export const connectorFields: Readonly<Record<string, readonly ConnectorField[]>> = {
+  guance: [{ key: 'connection', label: t('服务端连接配置名'), placeholder: 'PROD' }],
+  scopedb: [{ key: 'connection', label: t('服务端连接配置名'), placeholder: 'PROD' }],
   duckdb: [{ key: 'path', label: t('数据库文件路径'), placeholder: '/data/analytics.duckdb', hint: t('只读打开服务端的 DuckDB 文件。相对路径从当前模型目录解析。') }],
   doris: [dsn, ...tls],
   starrocks: [dsn, ...tls],
@@ -69,6 +71,8 @@ export const connectorFields: Readonly<Record<string, readonly ConnectorField[]>
 export const connectorChoices: [string, string][] = Object.keys(connectorFields).map(type => [type, sourceLabel(type)]);
 
 export const connectorDetails: Readonly<Record<string, { group: string; description: string }>> = {
+  guance: { group: t('数仓与分析'), description: t('读取观测云资源清单，使用 DQL 查询工作空间数据。') },
+  scopedb: { group: t('数仓与分析'), description: t('浏览 ScopeDB 表和视图，运行只读 ScopeQL 查询。') },
   duckdb: { group: t('数据库'), description: t('直接读取本地 DuckDB 分析数据库，保持只读事务。') },
   doris: { group: t('数仓与分析'), description: t('直接连接 Apache Doris，读取分析表与视图。') },
   starrocks: { group: t('数仓与分析'), description: t('直接连接 StarRocks，读取分析表与视图。') },
@@ -110,7 +114,7 @@ export function newConnector(type: string) {
     ...Object.fromEntries(fields.filter(field => !field.optional && field.kind !== 'toggle').map(
       field => [field.key, field.kind === 'integer' ? 0n : ''],
     )),
-    ...(['parquet', 'delta', 'csv', 'jsonl'].includes(type) ? { tables: {} } : {}),
+    ...(['parquet', 'delta', 'csv', 'jsonl', 'guance', 'scopedb'].includes(type) ? { tables: {} } : {}),
     ...(type === 'sqlserver_native' ? { port: 1433n } : {}),
   };
 }

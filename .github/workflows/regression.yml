@@ -42,6 +42,7 @@ jobs:
         run: |
           export PYTHONDONTWRITEBYTECODE=1
           {
+            python3 tests/observability_sources.py target/debug
             python3 tests/monitoring_test.py
             promtool check rules deploy/prometheus-rules.yaml
             promtool test rules tests/prometheus-rules-test.yml

@@ -89,7 +89,7 @@ impl Visitor for References<'_> {
         if let ExprKind::Variable(name) = &expr.kind {
             self.names.insert(name.0.clone());
         }
-        opencypher::walk_expr(self, expr);
+        crate::cypher::walk_cypher_expr(self, expr);
     }
 
     fn visit_node_pattern(&mut self, node: &opencypher::NodePattern) {
@@ -311,6 +311,8 @@ fn compile(
     let mut extensions = Extensions {
         partitioned_csr: outer.partitioned_csr,
         indexed_csr: outer.indexed_csr,
+        shortest: (*outer.shortest).clone(),
+        all_shortest: outer.shortest.clone(),
         call_imports: outer.call_imports.clone(),
         ..Default::default()
     };
@@ -370,6 +372,7 @@ fn compile(
                     Clause::Unwind(unwind) => {
                         let mut scope = MatchPlan::new(catalog);
                         scope.call_imports = extensions.call_imports.clone();
+                        scope.shortest = extensions.all_shortest.clone();
                         stage.bind(&mut scope);
                         unwind_stage(catalog, unwind, Some(stage), scope, &mut plan, None, None)?.0
                     }
@@ -456,6 +459,15 @@ fn compile(
             .expression_expansions
             .borrow_mut()
             .append(&mut plan.expansions);
+        for &span_start in outer.shortest.keys() {
+            if !extensions.shortest.contains_key(&span_start) {
+                outer.consumed_shortest.borrow_mut().insert(span_start);
+            }
+        }
+        outer
+            .consumed_shortest
+            .borrow_mut()
+            .append(&mut plan.consumed_shortest);
     }
     let (aggregate, fallback, kind) = match mode {
         RowExpression::Exists => ("TRUE".to_owned(), "FALSE", Value::Scalar),

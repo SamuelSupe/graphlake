@@ -6,16 +6,22 @@ use std::{
 
 use datafusion::{
     arrow::{
-        array::{Array, ArrayRef, AsArray},
+        array::{Array, ArrayRef, AsArray, LargeListArray, ListArray},
+        compute::take_arrays,
         datatypes::{
             DataType, FieldRef, Int8Type, Int16Type, Int32Type, Int64Type,
             IntervalMonthDayNanoType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
         },
     },
-    common::{Result, ScalarValue, exec_err},
+    common::{
+        Result, ScalarValue, exec_err, plan_err,
+        utils::{adjust_offsets_for_slice, list_values, list_values_row_number},
+    },
     execution::{memory_pool::MemoryConsumer, runtime_env::RuntimeEnv},
     logical_expr::{
-        ColumnarValue, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
+        ColumnarValue, Documentation, HigherOrderFunctionArgs, HigherOrderReturnFieldArgs,
+        HigherOrderSignature, HigherOrderUDF, HigherOrderUDFImpl, LambdaParametersProgress,
+        ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, ValueOrLambda,
         Volatility,
     },
     prelude::SessionContext,
@@ -38,6 +44,16 @@ pub(super) const BUILT_INS: &[&str] = &[
     "array_cat",
     "list_concat",
     "list_cat",
+    "array_to_string",
+    "list_to_string",
+    "array_join",
+    "list_join",
+    "array_replace_all",
+    "list_replace_all",
+    "array_replace_n",
+    "list_replace_n",
+    "make_array",
+    "make_list",
     "range",
     "generate_series",
 ];
@@ -57,6 +73,246 @@ pub(super) fn register(context: &SessionContext, scope: &QueryScope, names: &[&s
                 deadline: scope.deadline,
             }));
         }
+    }
+}
+
+pub(super) fn register_higher_order(context: &SessionContext, scope: &QueryScope) {
+    let state = context.state();
+    if let Some(function) = state.higher_order_functions().get("array_transform") {
+        let mut signature = function.signature().clone();
+        // Prevent constant-folding from bypassing memory pool reservations.
+        signature.volatility = Volatility::Volatile;
+        context.register_higher_order_function(Arc::new(HigherOrderUDF::from(
+            CheckedArrayTransform {
+                function: Arc::clone(function),
+                signature,
+                runtime: Arc::clone(&scope.runtime),
+                cancelled: scope.options.cancellation.clone(),
+                deadline: scope.deadline,
+            },
+        )));
+    }
+}
+
+#[derive(Debug)]
+struct CheckedArrayTransform {
+    function: Arc<HigherOrderUDF>,
+    signature: HigherOrderSignature,
+    runtime: Arc<RuntimeEnv>,
+    cancelled: crate::CancellationToken,
+    deadline: Instant,
+}
+
+impl PartialEq for CheckedArrayTransform {
+    fn eq(&self, other: &Self) -> bool {
+        self.function == other.function
+            && self.deadline == other.deadline
+            && Arc::ptr_eq(&self.runtime, &other.runtime)
+    }
+}
+
+impl Eq for CheckedArrayTransform {}
+
+impl Hash for CheckedArrayTransform {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.function.hash(state);
+        self.deadline.hash(state);
+        Arc::as_ptr(&self.runtime).hash(state);
+    }
+}
+
+impl CheckedArrayTransform {
+    fn check(&self) -> Result<()> {
+        if self.cancelled.is_cancelled() {
+            return exec_err!("query cancelled");
+        }
+        if Instant::now() >= self.deadline {
+            return exec_err!("query deadline exceeded");
+        }
+        Ok(())
+    }
+}
+
+impl HigherOrderUDFImpl for CheckedArrayTransform {
+    fn name(&self) -> &str {
+        self.function.name()
+    }
+
+    fn aliases(&self) -> &[String] {
+        self.function.aliases()
+    }
+
+    fn signature(&self) -> &HigherOrderSignature {
+        &self.signature
+    }
+
+    fn coerce_value_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        self.function.coerce_value_types(arg_types)
+    }
+
+    fn lambda_parameters(
+        &self,
+        step: usize,
+        fields: &[ValueOrLambda<FieldRef, Option<FieldRef>>],
+    ) -> Result<LambdaParametersProgress> {
+        self.function.lambda_parameters(step, fields)
+    }
+
+    fn coerce_values_for_lambdas(
+        &self,
+        fields: &[ValueOrLambda<DataType, DataType>],
+    ) -> Result<Option<Vec<DataType>>> {
+        self.function.coerce_values_for_lambdas(fields)
+    }
+
+    fn return_field_from_args(&self, args: HigherOrderReturnFieldArgs) -> Result<FieldRef> {
+        self.function.return_field_from_args(args)
+    }
+
+    fn documentation(&self) -> Option<&Documentation> {
+        self.function.documentation()
+    }
+
+    fn invoke_with_args(&self, args: HigherOrderFunctionArgs) -> Result<ColumnarValue> {
+        self.check()?;
+        let [ValueOrLambda::Value(list), ValueOrLambda::Lambda(lambda)] = args.args.as_slice()
+        else {
+            return plan_err!("{} expects a value followed by a lambda", self.name());
+        };
+        let memory = MemoryConsumer::new(format!("{} scalar allocation", self.name()))
+            .register(&self.runtime.memory_pool);
+        if matches!(list, ColumnarValue::Scalar(_)) {
+            let broadcast = value_bytes(list, 0)?.saturating_mul(args.number_rows.max(1));
+            memory.try_grow(broadcast.saturating_mul(2))?;
+        }
+        let list_array = list.to_array(args.number_rows)?;
+        if list_array.null_count() == list_array.len() {
+            return Ok(ColumnarValue::Scalar(ScalarValue::try_new_null(
+                args.return_type(),
+            )?));
+        }
+        let values = list_values(list_array.as_ref())?;
+        if values.is_empty()
+            && list_array.null_count() == 0
+            && matches!(
+                args.return_type(),
+                DataType::List(_) | DataType::LargeList(_)
+            )
+        {
+            return Ok(ColumnarValue::Scalar(ScalarValue::new_default(
+                args.return_type(),
+            )?));
+        }
+        let values_param = || Ok(Arc::clone(&values));
+        let evaluated = lambda.evaluate(&[&values_param], |arrays| {
+            self.check()?;
+            let indices = list_values_row_number(list_array.as_ref())?;
+            let mut counts = vec![0usize; list_array.len()];
+            match indices.data_type() {
+                DataType::Int32 => {
+                    for &row in indices.as_primitive::<Int32Type>().values() {
+                        if let Ok(row) = usize::try_from(row)
+                            && let Some(slot) = counts.get_mut(row)
+                        {
+                            *slot += 1;
+                        }
+                    }
+                }
+                DataType::Int64 => {
+                    for &row in indices.as_primitive::<Int64Type>().values() {
+                        if let Ok(row) = usize::try_from(row)
+                            && let Some(slot) = counts.get_mut(row)
+                        {
+                            *slot += 1;
+                        }
+                    }
+                }
+                DataType::UInt32 => {
+                    for &row in indices.as_primitive::<UInt32Type>().values() {
+                        if let Some(slot) = counts.get_mut(row as usize) {
+                            *slot += 1;
+                        }
+                    }
+                }
+                DataType::UInt64 => {
+                    for &row in indices.as_primitive::<UInt64Type>().values() {
+                        if let Ok(row) = usize::try_from(row)
+                            && let Some(slot) = counts.get_mut(row)
+                        {
+                            *slot += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let mut capture_bytes = 0usize;
+            for array in arrays {
+                if let Some(width) = array.data_type().primitive_width() {
+                    capture_bytes =
+                        capture_bytes.saturating_add(indices.len().saturating_mul(width));
+                } else {
+                    for (row, &count) in counts.iter().enumerate() {
+                        if count == 0 {
+                            continue;
+                        }
+                        if row.is_multiple_of(256) {
+                            self.check()?;
+                        }
+                        capture_bytes = capture_bytes.saturating_add(
+                            slice_bytes(array.slice(row, 1).as_ref())?.saturating_mul(count),
+                        );
+                    }
+                }
+            }
+            memory.try_grow(capture_bytes.saturating_mul(3))?;
+            Ok(take_arrays(arrays, indices.as_ref(), None)?)
+        })?;
+        self.check()?;
+        let output_bytes = match &evaluated {
+            ColumnarValue::Scalar(_) => value_bytes(&evaluated, 0)?.saturating_mul(values.len()),
+            ColumnarValue::Array(array) => slice_bytes(array.as_ref())?,
+        };
+        memory.try_grow(
+            output_bytes
+                .saturating_add(list_array.len().saturating_mul(16))
+                .saturating_mul(2),
+        )?;
+        let transformed_values = evaluated.into_array(values.len())?;
+        let field = match args.return_field.data_type() {
+            DataType::List(field) | DataType::LargeList(field) => Arc::clone(field),
+            _ => {
+                return exec_err!(
+                    "{} expected return_field to be a list, got {}",
+                    self.name(),
+                    args.return_field
+                );
+            }
+        };
+        let transformed_list = match list_array.data_type() {
+            DataType::List(_) => {
+                let list = list_array.as_list::<i32>();
+                let adjusted_offsets = adjust_offsets_for_slice(list);
+                Arc::new(ListArray::new(
+                    field,
+                    adjusted_offsets,
+                    transformed_values,
+                    list.nulls().cloned(),
+                )) as ArrayRef
+            }
+            DataType::LargeList(_) => {
+                let large_list = list_array.as_list::<i64>();
+                let adjusted_offsets = adjust_offsets_for_slice(large_list);
+                Arc::new(LargeListArray::new(
+                    field,
+                    adjusted_offsets,
+                    transformed_values,
+                    large_list.nulls().cloned(),
+                )) as ArrayRef
+            }
+            other => return exec_err!("expected list, got {other}"),
+        };
+        self.check()?;
+        Ok(ColumnarValue::Array(transformed_list))
     }
 }
 
@@ -141,7 +397,7 @@ impl ScalarUDFImpl for CheckedFunction {
             .collect::<Result<_>>()?;
         let (bytes, reserve_bytes) = if matches!(
             self.name(),
-            "array_concat" | "array_cat" | "list_concat" | "list_cat"
+            "array_concat" | "array_cat" | "list_concat" | "list_cat" | "make_array" | "make_list"
         ) {
             let mut single_or_total = 0usize;
             for (arg, cached) in args.args.iter().zip(&scalar_sizes) {
@@ -210,13 +466,144 @@ fn text(value: &ColumnarValue, row: usize) -> Option<&str> {
         ColumnarValue::Scalar(
             ScalarValue::Utf8(text) | ScalarValue::Utf8View(text) | ScalarValue::LargeUtf8(text),
         ) => text.as_deref(),
-        ColumnarValue::Array(array) if array.is_valid(row) => match array.data_type() {
-            DataType::Utf8 => Some(array.as_string::<i32>().value(row)),
-            DataType::LargeUtf8 => Some(array.as_string::<i64>().value(row)),
-            DataType::Utf8View => Some(array.as_string_view().value(row)),
-            _ => None,
-        },
+        ColumnarValue::Array(array) if row < array.len() && array.is_valid(row) => {
+            match array.data_type() {
+                DataType::Utf8 => Some(array.as_string::<i32>().value(row)),
+                DataType::LargeUtf8 => Some(array.as_string::<i64>().value(row)),
+                DataType::Utf8View => Some(array.as_string_view().value(row)),
+                _ => None,
+            }
+        }
         _ => None,
+    }
+}
+
+fn byte_len(value: &ColumnarValue, row: usize) -> usize {
+    if let Some(value) = text(value, row) {
+        return value.len();
+    }
+    match value {
+        ColumnarValue::Scalar(
+            ScalarValue::Binary(bytes)
+            | ScalarValue::LargeBinary(bytes)
+            | ScalarValue::BinaryView(bytes)
+            | ScalarValue::FixedSizeBinary(_, bytes),
+        ) => bytes.as_ref().map_or(0, Vec::len),
+        ColumnarValue::Scalar(ScalarValue::Dictionary(_, inner)) => {
+            byte_len(&ColumnarValue::Scalar(inner.as_ref().clone()), 0)
+        }
+        ColumnarValue::Array(array) if row < array.len() && array.is_valid(row) => {
+            match array.data_type() {
+                DataType::Binary => array.as_binary::<i32>().value(row).len(),
+                DataType::LargeBinary => array.as_binary::<i64>().value(row).len(),
+                DataType::BinaryView => array.as_binary_view().value(row).len(),
+                DataType::FixedSizeBinary(size) => usize::try_from(*size).unwrap_or(0),
+                DataType::Dictionary(_, _) => {
+                    let dict = array.as_any_dictionary();
+                    dict_key(dict.keys(), row)
+                        .filter(|&index| index < dict.values().len())
+                        .map_or(0, |index| {
+                            byte_len(&ColumnarValue::Array(Arc::clone(dict.values())), index)
+                        })
+                }
+                _ => 0,
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn list_row_slice(value: &ColumnarValue, row: usize) -> Option<ArrayRef> {
+    let (array, row): (&dyn Array, usize) = match value {
+        ColumnarValue::Scalar(ScalarValue::List(array)) => (array.as_ref(), 0),
+        ColumnarValue::Scalar(ScalarValue::LargeList(array)) => (array.as_ref(), 0),
+        ColumnarValue::Scalar(ScalarValue::FixedSizeList(array)) => (array.as_ref(), 0),
+        ColumnarValue::Scalar(ScalarValue::ListView(array)) => (array.as_ref(), 0),
+        ColumnarValue::Scalar(ScalarValue::LargeListView(array)) => (array.as_ref(), 0),
+        ColumnarValue::Array(array) => (array.as_ref(), row),
+        _ => return None,
+    };
+    if row >= array.len() || !array.is_valid(row) {
+        return None;
+    }
+    match array.data_type() {
+        DataType::List(_) => Some(array.as_list::<i32>().value(row)),
+        DataType::LargeList(_) => Some(array.as_list::<i64>().value(row)),
+        DataType::FixedSizeList(_, _) => Some(array.as_fixed_size_list().value(row)),
+        DataType::ListView(_) => Some(array.as_list_view::<i32>().value(row)),
+        DataType::LargeListView(_) => Some(array.as_list_view::<i64>().value(row)),
+        _ => None,
+    }
+}
+
+fn array_leaf_count(array: &dyn Array) -> usize {
+    match array.data_type() {
+        DataType::List(_) => {
+            let list = array.as_list::<i32>();
+            if array.is_empty() {
+                0
+            } else if array.null_count() == 0 {
+                let offsets = list.value_offsets();
+                let start = offsets[0] as usize;
+                let end = offsets[list.len()] as usize;
+                array_leaf_count(list.values().slice(start, end - start).as_ref())
+            } else {
+                (0..list.len())
+                    .filter(|&i| list.is_valid(i))
+                    .fold(0usize, |n, i| {
+                        n.saturating_add(array_leaf_count(list.value(i).as_ref()))
+                    })
+            }
+        }
+        DataType::LargeList(_) => {
+            let list = array.as_list::<i64>();
+            if array.is_empty() {
+                0
+            } else if array.null_count() == 0 {
+                let offsets = list.value_offsets();
+                let start = offsets[0] as usize;
+                let end = offsets[list.len()] as usize;
+                array_leaf_count(list.values().slice(start, end - start).as_ref())
+            } else {
+                (0..list.len())
+                    .filter(|&i| list.is_valid(i))
+                    .fold(0usize, |n, i| {
+                        n.saturating_add(array_leaf_count(list.value(i).as_ref()))
+                    })
+            }
+        }
+        DataType::FixedSizeList(_, size) => {
+            let list = array.as_fixed_size_list();
+            if array.is_empty() {
+                0
+            } else if array.null_count() == 0 {
+                let total = array.len().saturating_mul(*size as usize);
+                array_leaf_count(list.values().slice(0, total).as_ref())
+            } else {
+                (0..list.len())
+                    .filter(|&i| list.is_valid(i))
+                    .fold(0usize, |n, i| {
+                        n.saturating_add(array_leaf_count(list.value(i).as_ref()))
+                    })
+            }
+        }
+        DataType::ListView(_) => {
+            let list = array.as_list_view::<i32>();
+            (0..list.len())
+                .filter(|&i| list.is_valid(i))
+                .fold(0usize, |n, i| {
+                    n.saturating_add(array_leaf_count(list.value(i).as_ref()))
+                })
+        }
+        DataType::LargeListView(_) => {
+            let list = array.as_list_view::<i64>();
+            (0..list.len())
+                .filter(|&i| list.is_valid(i))
+                .fold(0usize, |n, i| {
+                    n.saturating_add(array_leaf_count(list.value(i).as_ref()))
+                })
+        }
+        _ => array.len(),
     }
 }
 
@@ -567,10 +954,15 @@ fn row_bytes(
                     input.saturating_mul(replacement.bytes().filter(|&b| b == b'$').count()),
                 )
         }
-        "concat" | "concat_ws" => {
-            let separator = if name == "concat_ws" { len(0) } else { 0 };
-            args.iter().enumerate().fold(0usize, |total, (i, _)| {
-                total.saturating_add(len(i)).saturating_add(separator)
+        "concat" => args.iter().fold(0usize, |total, arg| {
+            total.saturating_add(byte_len(arg, row))
+        }),
+        "concat_ws" => {
+            let separator = args.first().map_or(0, |arg| byte_len(arg, row));
+            args.iter().skip(1).fold(0usize, |total, arg| {
+                total
+                    .saturating_add(byte_len(arg, row))
+                    .saturating_add(separator)
             })
         }
         "array_repeat" => count().saturating_mul(item_bytes(0)?.saturating_add(8)),
@@ -581,6 +973,35 @@ fn row_bytes(
                 8
             };
             item_bytes(0)?.saturating_add(count().saturating_mul(fill))
+        }
+        "array_to_string" | "list_to_string" | "array_join" | "list_join" => {
+            let leaves =
+                list_row_slice(&args[0], row).map_or(0, |slice| array_leaf_count(slice.as_ref()));
+            let delimiter = args.get(1).map_or(0, |arg| byte_len(arg, row));
+            let null_text = args.get(2).map_or(0, |arg| byte_len(arg, row));
+            item_bytes(0)?
+                .saturating_add(leaves.saturating_mul(16))
+                .saturating_add(leaves.saturating_sub(1).saturating_mul(delimiter))
+                .saturating_add(leaves.saturating_mul(null_text))
+        }
+        "array_replace_all" | "list_replace_all" | "array_replace_n" | "list_replace_n" => {
+            let elements = list_row_slice(&args[0], row).map_or(0, |slice| slice.len());
+            let replacements = if matches!(name, "array_replace_n" | "list_replace_n") {
+                let limit = args
+                    .get(3)
+                    .and_then(|arg| integer(arg, row))
+                    .unwrap_or_default()
+                    .max(0);
+                elements.min(usize::try_from(limit).unwrap_or(usize::MAX))
+            } else {
+                elements
+            };
+            let replacement = if args.len() > 2 {
+                item_bytes(2)?.saturating_add(8)
+            } else {
+                0
+            };
+            item_bytes(0)?.saturating_add(replacements.saturating_mul(replacement))
         }
         "range" | "generate_series" | "__graphlake_cypher_range" => {
             range_bytes(args, row, name != "range")?
@@ -638,6 +1059,86 @@ mod tests {
         ];
         let bytes = range_bytes(&args, 0, true)?;
         assert!(bytes > 0 && bytes < 10_000, "unexpected bytes: {bytes}");
+        Ok(())
+    }
+
+    #[test]
+    fn binary_concat_and_array_expanders_account_for_output_bytes() -> Result<()> {
+        use datafusion::arrow::array::{BinaryArray, Int64Array, ListArray};
+        use datafusion::arrow::buffer::OffsetBuffer;
+        use datafusion::arrow::datatypes::Field;
+
+        let bin = Arc::new(BinaryArray::from(vec![vec![0u8; 4096].as_slice()]));
+        let concat_args = [
+            ColumnarValue::Array(bin.clone()),
+            ColumnarValue::Array(bin.clone()),
+        ];
+        let concat_bytes = row_bytes("concat", &concat_args, &[None, None], 0)?;
+        assert!(concat_bytes >= 8192, "expected >= 8192, got {concat_bytes}");
+
+        let ws_args = [
+            ColumnarValue::Scalar(ScalarValue::Binary(Some(vec![1u8; 1024]))),
+            ColumnarValue::Array(bin.clone()),
+            ColumnarValue::Array(bin),
+        ];
+        let ws_bytes = row_bytes("concat_ws", &ws_args, &[Some(1024), None, None], 0)?;
+        assert!(ws_bytes >= 10240, "expected >= 10240, got {ws_bytes}");
+
+        let elems = Arc::new(Int64Array::from((0..1000).collect::<Vec<i64>>()));
+        let list = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::Int64, true)),
+            OffsetBuffer::from_lengths([1000]),
+            elems,
+            None,
+        ));
+        let sep = ColumnarValue::Scalar(ScalarValue::Utf8(Some("x".repeat(500))));
+        let join_args = [ColumnarValue::Array(list.clone()), sep];
+        let join_bytes = row_bytes("array_to_string", &join_args, &[None, Some(516)], 0)?;
+        assert!(
+            join_bytes >= 999 * 500,
+            "unexpected join bytes: {join_bytes}"
+        );
+
+        let rep_args = [
+            ColumnarValue::Array(list),
+            ColumnarValue::Scalar(ScalarValue::Int64(Some(1))),
+            ColumnarValue::Scalar(ScalarValue::Utf8(Some("y".repeat(500)))),
+        ];
+        let rep_bytes = row_bytes(
+            "array_replace_all",
+            &rep_args,
+            &[None, Some(8), Some(516)],
+            0,
+        )?;
+        assert!(
+            rep_bytes >= 1000 * 500,
+            "unexpected replace bytes: {rep_bytes}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn array_transform_enforces_memory_budget() -> anyhow::Result<()> {
+        use crate::engine::query::{Admission, EngineLimits, QueryOptions};
+        let admission = Arc::new(Admission::new(EngineLimits::default())?);
+        let options = QueryOptions {
+            memory_bytes: 1024 * 1024,
+            spill_bytes: 0,
+            ..Default::default()
+        };
+        let scope = Arc::new(QueryScope::new(options, &admission).await?);
+        let ctx = scope.graph_session();
+        let df = ctx
+            .sql("SELECT array_transform(range(1, 50000), x -> s) FROM (SELECT repeat('a', 10000) AS s)")
+            .await?;
+        let err = df
+            .collect()
+            .await
+            .expect_err("over-budget array_transform must fail");
+        assert!(
+            format!("{err:#}").contains("scalar allocation"),
+            "unexpected error: {err:#}"
+        );
         Ok(())
     }
 }

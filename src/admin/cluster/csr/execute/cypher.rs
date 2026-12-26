@@ -1014,41 +1014,138 @@ fn record_csr_cycle(
     }
 }
 
-fn collect_csr_paths(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CsrRootInfo {
+    Single(u64),
+    Multiple,
+}
+
+fn compute_csr_root_info(
     start: Vertex,
+    depths: &BTreeMap<Vertex, usize>,
     parents: &BTreeMap<Vertex, Vec<(Vertex, u64)>>,
-    target: Vertex,
-    depth: usize,
-    all: bool,
-    scope: &QueryScope,
-) -> Result<Vec<Path>> {
-    let mut results = Vec::new();
-    let mut stack = vec![(target, 0usize)];
-    let mut edges = Vec::with_capacity(depth);
-    while let Some((vertex, choice)) = stack.last_mut() {
-        scope.check()?;
-        if *vertex == start && edges.len() == depth {
-            results.push((
-                stack.iter().rev().map(|(v, _)| *v).collect(),
-                edges.iter().rev().copied().collect(),
-            ));
-            if !all {
-                break;
-            }
-            stack.pop();
-            edges.pop();
-            continue;
-        }
-        if let Some(&(parent, edge)) = parents.get(vertex).and_then(|p| p.get(*choice)) {
-            *choice += 1;
-            stack.push((parent, 0));
-            edges.push(edge);
-        } else {
-            stack.pop();
-            edges.pop();
+    max_depth: usize,
+    budget: &datafusion::execution::memory_pool::MemoryReservation,
+) -> Result<BTreeMap<Vertex, CsrRootInfo>> {
+    let mut by_depth: Vec<Vec<Vertex>> = vec![Vec::new(); max_depth + 1];
+    for (&vertex, &depth) in depths {
+        if depth > 0 && depth <= max_depth {
+            by_depth[depth].push(vertex);
         }
     }
-    Ok(results)
+    let mut info = BTreeMap::new();
+    for (depth, layer) in by_depth.iter().enumerate().skip(1) {
+        for &vertex in layer {
+            let Some(entries) = parents.get(&vertex) else {
+                continue;
+            };
+            let mut state: Option<CsrRootInfo> = None;
+            for &(parent, edge) in entries {
+                let branch = if parent == start && depth == 1 {
+                    CsrRootInfo::Single(edge)
+                } else {
+                    match info.get(&parent).copied() {
+                        Some(branch) => branch,
+                        None => continue,
+                    }
+                };
+                state = Some(match (state, branch) {
+                    (None, branch) => branch,
+                    (Some(CsrRootInfo::Single(a)), CsrRootInfo::Single(b)) if a == b => {
+                        CsrRootInfo::Single(a)
+                    }
+                    _ => CsrRootInfo::Multiple,
+                });
+                if matches!(state, Some(CsrRootInfo::Multiple)) {
+                    break;
+                }
+            }
+            if let Some(state) = state {
+                budget.try_grow(48)?;
+                info.insert(vertex, state);
+            }
+        }
+    }
+    Ok(info)
+}
+
+struct CsrPathIter<'a> {
+    start: Vertex,
+    parents: &'a BTreeMap<Vertex, Vec<(Vertex, u64)>>,
+    root_info: Option<&'a BTreeMap<Vertex, CsrRootInfo>>,
+    exclude_root: Option<u64>,
+    depth: usize,
+    stack: Vec<(Vertex, usize)>,
+    edges: Vec<u64>,
+}
+
+impl<'a> CsrPathIter<'a> {
+    fn new(
+        start: Vertex,
+        parents: &'a BTreeMap<Vertex, Vec<(Vertex, u64)>>,
+        root_info: Option<&'a BTreeMap<Vertex, CsrRootInfo>>,
+        target: Vertex,
+        depth: usize,
+        exclude_root: Option<u64>,
+    ) -> Self {
+        let pruned = depth > 0
+            && exclude_root.is_some_and(|bad| {
+                root_info
+                    .and_then(|info| info.get(&target))
+                    .is_some_and(|r| *r == CsrRootInfo::Single(bad))
+            });
+        let stack = if pruned {
+            Vec::new()
+        } else {
+            vec![(target, 0usize)]
+        };
+        Self {
+            start,
+            parents,
+            root_info,
+            exclude_root,
+            depth,
+            stack,
+            edges: Vec::with_capacity(depth),
+        }
+    }
+
+    fn next(&mut self, scope: &QueryScope) -> Result<Option<Path>> {
+        while let Some((vertex, choice)) = self.stack.last_mut() {
+            scope.check()?;
+            if *vertex == self.start && self.edges.len() == self.depth {
+                let path = (
+                    self.stack.iter().rev().map(|(v, _)| *v).collect(),
+                    self.edges.iter().rev().copied().collect(),
+                );
+                self.stack.pop();
+                self.edges.pop();
+                return Ok(Some(path));
+            }
+            if let Some(&(parent, edge)) = self.parents.get(vertex).and_then(|p| p.get(*choice)) {
+                *choice += 1;
+                if let Some(bad) = self.exclude_root {
+                    if parent == self.start && self.edges.len() + 1 == self.depth {
+                        if edge == bad {
+                            continue;
+                        }
+                    } else if self
+                        .root_info
+                        .and_then(|info| info.get(&parent))
+                        .is_some_and(|r| *r == CsrRootInfo::Single(bad))
+                    {
+                        continue;
+                    }
+                }
+                self.stack.push((parent, 0));
+                self.edges.push(edge);
+            } else {
+                self.stack.pop();
+                self.edges.pop();
+            }
+        }
+        Ok(None)
+    }
 }
 
 fn walks<'a>(
@@ -1224,42 +1321,76 @@ fn walks<'a>(
                 frontier = next;
             }
             if track_undirected_cycle && let Some(best_len) = best_cycle_len {
+                let root_info =
+                    compute_csr_root_info(start, &depths, &parents, best_len / 2, &budget)?;
                 let mut seen_edges = BTreeSet::<Vec<u64>>::new();
                 let mut seen_meets = BTreeSet::<Vertex>::new();
                 let mut emitted = false;
+                let mut steps = 0usize;
                 for witness in cycle_witnesses {
                     match witness {
                         CsrCycleWitness::SelfLoop(edge) => {
                             let edges = vec![edge];
-                            if !keep_all || seen_edges.insert(edges.clone()) {
+                            if !keep_all {
                                 yield (vec![start, start], edges);
-                                emitted = true;
-                                if !keep_all {
-                                    break;
-                                }
+                                break;
+                            }
+                            if !seen_edges.contains(&edges) {
+                                budget.try_grow(std::mem::size_of::<u64>() + 64)?;
+                                seen_edges.insert(edges.clone());
+                                yield (vec![start, start], edges);
                             }
                         }
                         CsrCycleWitness::Odd { u, w, edge, depth } => {
-                            let left_paths = collect_csr_paths(start, &parents, u, depth, keep_all, graph.scope)?;
-                            let right_paths = collect_csr_paths(start, &parents, w, depth, keep_all, graph.scope)?;
-                            for (lv, le) in &left_paths {
-                                for (rv, re) in &right_paths {
-                                    if le.first() == re.first() || le.iter().any(|e| re.contains(e)) {
+                            let mut left_iter = CsrPathIter::new(
+                                start,
+                                &parents,
+                                Some(&root_info),
+                                u,
+                                depth,
+                                None,
+                            );
+                            while let Some((lv, le)) = left_iter.next(graph.scope)? {
+                                let mut right_iter = CsrPathIter::new(
+                                    start,
+                                    &parents,
+                                    Some(&root_info),
+                                    w,
+                                    depth,
+                                    le.first().copied(),
+                                );
+                                while let Some((rv, re)) = right_iter.next(graph.scope)? {
+                                    steps += 1;
+                                    if steps.is_multiple_of(256) {
+                                        graph.scope.check()?;
+                                        tokio::task::consume_budget().await;
+                                    }
+                                    if le.first() == re.first()
+                                        || le.iter().any(|e| re.contains(e))
+                                    {
                                         continue;
                                     }
                                     let mut edges = Vec::with_capacity(best_len);
-                                    edges.extend_from_slice(le);
+                                    edges.extend_from_slice(&le);
                                     edges.push(edge);
                                     edges.extend(re.iter().rev().copied());
-                                    if !keep_all || seen_edges.insert(edges.clone()) {
+                                    if !keep_all {
                                         let mut nodes = Vec::with_capacity(best_len + 1);
-                                        nodes.extend_from_slice(lv);
+                                        nodes.extend_from_slice(&lv);
                                         nodes.extend(rv.iter().rev().copied());
                                         yield (nodes, edges);
                                         emitted = true;
-                                        if !keep_all {
-                                            break;
-                                        }
+                                        break;
+                                    }
+                                    if !seen_edges.contains(&edges) {
+                                        budget.try_grow(
+                                            edges.len() * std::mem::size_of::<u64>() + 64,
+                                        )?;
+                                        seen_edges.insert(edges.clone());
+                                        let mut nodes = Vec::with_capacity(best_len + 1);
+                                        nodes.extend_from_slice(&lv);
+                                        nodes.extend(rv.iter().rev().copied());
+                                        yield (nodes, edges);
                                     }
                                 }
                                 if !keep_all && emitted {
@@ -1272,15 +1403,25 @@ fn walks<'a>(
                         }
                         CsrCycleWitness::Even { meet, u, edge, depth } => {
                             if !keep_all {
-                                let left_paths = collect_csr_paths(start, &parents, meet, depth, false, graph.scope)?;
-                                let right_paths = collect_csr_paths(start, &parents, u, depth - 1, false, graph.scope)?;
-                                if let (Some((lv, le)), Some((rv, re))) = (left_paths.first(), right_paths.first()) {
+                                let mut left_iter =
+                                    CsrPathIter::new(start, &parents, None, meet, depth, None);
+                                let mut right_iter = CsrPathIter::new(
+                                    start,
+                                    &parents,
+                                    None,
+                                    u,
+                                    depth - 1,
+                                    None,
+                                );
+                                if let (Some((lv, le)), Some((rv, re))) =
+                                    (left_iter.next(graph.scope)?, right_iter.next(graph.scope)?)
+                                {
                                     let mut edges = Vec::with_capacity(best_len);
-                                    edges.extend_from_slice(le);
+                                    edges.extend_from_slice(&le);
                                     edges.push(edge);
                                     edges.extend(re.iter().rev().copied());
                                     let mut nodes = Vec::with_capacity(best_len + 1);
-                                    nodes.extend_from_slice(lv);
+                                    nodes.extend_from_slice(&lv);
                                     nodes.extend(rv.iter().rev().copied());
                                     yield (nodes, edges);
                                     break;
@@ -1290,21 +1431,44 @@ fn walks<'a>(
                             if !seen_meets.insert(meet) {
                                 continue;
                             }
-                            let paths = collect_csr_paths(start, &parents, meet, depth, true, graph.scope)?;
-                            for (i, (lv, le)) in paths.iter().enumerate() {
-                                for (j, (rv, re)) in paths.iter().enumerate() {
-                                    if i == j
-                                        || le.first() == re.first()
+                            let mut left_iter = CsrPathIter::new(
+                                start,
+                                &parents,
+                                Some(&root_info),
+                                meet,
+                                depth,
+                                None,
+                            );
+                            while let Some((lv, le)) = left_iter.next(graph.scope)? {
+                                let mut right_iter = CsrPathIter::new(
+                                    start,
+                                    &parents,
+                                    Some(&root_info),
+                                    meet,
+                                    depth,
+                                    le.first().copied(),
+                                );
+                                while let Some((rv, re)) = right_iter.next(graph.scope)? {
+                                    steps += 1;
+                                    if steps.is_multiple_of(256) {
+                                        graph.scope.check()?;
+                                        tokio::task::consume_budget().await;
+                                    }
+                                    if le.first() == re.first()
                                         || le.iter().any(|e| re.contains(e))
                                     {
                                         continue;
                                     }
                                     let mut edges = Vec::with_capacity(best_len);
-                                    edges.extend_from_slice(le);
+                                    edges.extend_from_slice(&le);
                                     edges.extend(re.iter().rev().copied());
-                                    if seen_edges.insert(edges.clone()) {
+                                    if !seen_edges.contains(&edges) {
+                                        budget.try_grow(
+                                            edges.len() * std::mem::size_of::<u64>() + 64,
+                                        )?;
+                                        seen_edges.insert(edges.clone());
                                         let mut nodes = Vec::with_capacity(best_len + 1);
-                                        nodes.extend_from_slice(lv);
+                                        nodes.extend_from_slice(&lv);
                                         nodes.extend(rv.iter().rev().skip(1).copied());
                                         yield (nodes, edges);
                                     }
@@ -1462,4 +1626,80 @@ fn adjacency<'a>(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn csr_path_iter_prunes_exponential_same_root_diamond_branch() -> Result<()> {
+        let admission = Arc::new(crate::engine::Admission::new(
+            crate::EngineLimits::default(),
+        )?);
+        let scope = QueryScope::new(crate::QueryOptions::default(), &admission).await?;
+        let budget = datafusion::execution::memory_pool::MemoryConsumer::new("test")
+            .register(&scope.runtime.memory_pool);
+
+        // Build a parent DAG for start = 0 -> meet:
+        // Branch 1 (root edge 1): 20 consecutive diamonds = 2^20 paths of length 41.
+        // Branch 2 (root edge 2): single path of length 41.
+        let start: Vertex = 0;
+        let mut depths = BTreeMap::from([(start, 0usize)]);
+        let mut parents = BTreeMap::<Vertex, Vec<(Vertex, u64)>>::new();
+        let mut next_v: Vertex = 1;
+        let mut next_e: u64 = 10;
+
+        // First hop of branch 1 (edge 1)
+        let mut prev_b1 = next_v;
+        next_v += 1;
+        depths.insert(prev_b1, 1);
+        parents.insert(prev_b1, vec![(start, 1)]);
+        for d in 0..20usize {
+            let left = next_v;
+            let right = next_v + 1;
+            let join = next_v + 2;
+            next_v += 3;
+            depths.insert(left, 2 + d * 2);
+            depths.insert(right, 2 + d * 2);
+            depths.insert(join, 3 + d * 2);
+            parents.insert(left, vec![(prev_b1, next_e)]);
+            parents.insert(right, vec![(prev_b1, next_e + 1)]);
+            parents.insert(join, vec![(left, next_e + 2), (right, next_e + 3)]);
+            next_e += 4;
+            prev_b1 = join;
+        }
+        // Depth of prev_b1 is 41. Build branch 2 (root edge 2) to depth 40, then join into prev_b1.
+        let meet = prev_b1;
+        let mut prev_b2 = next_v;
+        next_v += 1;
+        depths.insert(prev_b2, 1);
+        parents.insert(prev_b2, vec![(start, 2)]);
+        for depth in 2..=40usize {
+            let v = next_v;
+            next_v += 1;
+            depths.insert(v, depth);
+            parents.insert(v, vec![(prev_b2, next_e)]);
+            next_e += 1;
+            prev_b2 = v;
+        }
+        let closing_b2 = next_e;
+        parents.get_mut(&meet).unwrap().push((prev_b2, closing_b2));
+
+        let root_info = compute_csr_root_info(start, &depths, &parents, 41, &budget)?;
+        assert_eq!(root_info.get(&meet), Some(&CsrRootInfo::Multiple));
+        assert_eq!(root_info.get(&prev_b2), Some(&CsrRootInfo::Single(2)));
+
+        // Excluding root edge 1 must prune the entire 2^20 diamond branch in O(depth)
+        // and yield only the 1 path starting with root edge 2.
+        let mut iter = CsrPathIter::new(start, &parents, Some(&root_info), meet, 41, Some(1));
+        let mut found = Vec::new();
+        while let Some(path) = iter.next(&scope)? {
+            found.push(path);
+        }
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.first(), Some(&2));
+        assert_eq!(found[0].1.last(), Some(&closing_b2));
+        Ok(())
+    }
 }

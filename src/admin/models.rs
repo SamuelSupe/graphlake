@@ -638,9 +638,6 @@ impl Models {
             None => return Err(Error::not_found()),
         };
         let (yaml, engine) = self.cached_engine(id, &active, &app.admission)?;
-        if self.active_revision(id)?.as_deref() != Some(&active) {
-            return Err(versions::active_conflict());
-        }
         Ok((active, yaml, engine))
     }
 
@@ -960,6 +957,7 @@ pub(super) async fn create(
     Json(draft): Json<Draft>,
 ) -> ApiResult<axum::response::Response> {
     use axum::response::IntoResponse;
+    super::users::check(&app, &principal, &draft.id, super::users::Role::Modeler)?;
     if app.ha.is_some() {
         return super::ha::mutate(
             &app,
@@ -1042,6 +1040,12 @@ pub(super) async fn validate(
 ) -> ApiResult<impl axum::response::IntoResponse> {
     let _permit = app.metadata_work.try_acquire().map_err(|_| Error::busy())?;
     super::users::check(&app, &principal, &draft.id, super::users::Role::Modeler)?;
+    if draft.check_data {
+        super::access::check_query(&app, &principal, &draft.id)?;
+        if super::access::partition(&app, &principal, &draft.id)?.is_some() {
+            return Err(super::access::forbidden());
+        }
+    }
     let files = app.models.lock().unwrap().read_files();
     let draft_id = draft.id.clone();
     let draft_yaml = draft.yaml.clone();

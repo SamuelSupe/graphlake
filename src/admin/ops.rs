@@ -359,6 +359,79 @@ pub(super) async fn health() -> Json<serde_json::Value> {
     }))
 }
 
+pub(super) struct ReadinessProbe {
+    next_id: AtomicU64,
+    in_flight: Mutex<Option<InFlightReadiness>>,
+}
+
+struct InFlightReadiness {
+    id: u64,
+    rx: tokio::sync::watch::Receiver<Option<ReadyResponse>>,
+}
+
+type ReadyResponse = (StatusCode, serde_json::Value);
+
+impl ReadinessProbe {
+    pub(super) fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            in_flight: Mutex::new(None),
+        }
+    }
+
+    async fn run<F, Fut>(self: &Arc<Self>, timeout: Duration, probe: F) -> ReadyResponse
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ReadyResponse> + Send + 'static,
+    {
+        let mut rx = {
+            let mut state = self.in_flight.lock().unwrap();
+            if let Some(active) = state.as_ref() {
+                active.rx.clone()
+            } else {
+                let id = self.next_id.fetch_add(1, Relaxed);
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                *state = Some(InFlightReadiness { id, rx: rx.clone() });
+                let owner = Arc::clone(self);
+                let future = probe();
+                tokio::spawn(async move {
+                    struct ClearGuard {
+                        owner: Arc<ReadinessProbe>,
+                        id: u64,
+                    }
+                    impl Drop for ClearGuard {
+                        fn drop(&mut self) {
+                            let mut state = self.owner.in_flight.lock().unwrap();
+                            if state.as_ref().is_some_and(|active| active.id == self.id) {
+                                *state = None;
+                            }
+                        }
+                    }
+                    let _guard = ClearGuard { owner, id };
+                    let result = future.await;
+                    drop(_guard);
+                    let _ = tx.send(Some(result));
+                });
+                rx
+            }
+        };
+        match tokio::time::timeout(timeout, rx.wait_for(Option::is_some)).await {
+            Ok(Ok(value)) => value
+                .as_ref()
+                .expect("readiness watch resolved with result")
+                .clone(),
+            Ok(Err(_)) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"status":"catalog_unavailable"}),
+            ),
+            Err(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"status":"probe_in_progress"}),
+            ),
+        }
+    }
+}
+
 pub(super) async fn ready(State(app): State<Arc<App>>) -> impl IntoResponse {
     if app.shutdown.is_cancelled() {
         return (
@@ -381,51 +454,38 @@ pub(super) async fn ready(State(app): State<Arc<App>>) -> impl IntoResponse {
             );
         }
     }
-    let Ok(Ok(slot)) = tokio::time::timeout(
-        Duration::from_millis(850),
-        app.readiness.clone().acquire_owned(),
-    )
-    .await
-    else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"status":"probe_in_progress"})),
-        );
-    };
-    if let Some(cluster) = &app.cluster {
-        if let Some(status) = cluster.readiness_failure().await {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"status":status})),
-            );
-        }
-    }
-    let files = app.models.lock().unwrap().read_files();
-    let checked = tokio::task::spawn_blocking(move || {
-        let _slot = slot;
-        files.check_published()
-    })
-    .await;
-    match checked {
-        Ok(Ok((count, failures))) if failures.is_empty() => (
-            StatusCode::OK,
-            Json(json!({"status":"ready","published_models":count})),
-        ),
-        Ok(Ok((count, failures))) => (
-            if count > 0 {
-                StatusCode::OK
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE
-            },
-            Json(
-                json!({"status":"degraded","published_models":count,"unavailable_models":failures.len()}),
-            ),
-        ),
-        _ => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"status":"catalog_unavailable"})),
-        ),
-    }
+    let check_app = Arc::clone(&app);
+    let (status, body) = app
+        .readiness
+        .run(Duration::from_millis(850), || async move {
+            if let Some(cluster) = &check_app.cluster
+                && let Some(status) = cluster.readiness_failure().await
+            {
+                return (StatusCode::SERVICE_UNAVAILABLE, json!({"status":status}));
+            }
+            let files = check_app.models.lock().unwrap().read_files();
+            let checked = tokio::task::spawn_blocking(move || files.check_published()).await;
+            match checked {
+                Ok(Ok((count, failures))) if failures.is_empty() => (
+                    StatusCode::OK,
+                    json!({"status":"ready","published_models":count}),
+                ),
+                Ok(Ok((count, failures))) => (
+                    if count > 0 {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    },
+                    json!({"status":"degraded","published_models":count,"unavailable_models":failures.len()}),
+                ),
+                _ => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({"status":"catalog_unavailable"}),
+                ),
+            }
+        })
+        .await;
+    (status, Json(body))
 }
 
 pub(super) async fn model_ready(
@@ -665,4 +725,59 @@ pub(super) async fn shutdown_signal(shutdown: CancellationToken) {
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
     shutdown.cancel();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn readiness_probe_coalesces_concurrent_requests_without_stale_cache() {
+        let probe = Arc::new(ReadinessProbe::new());
+        let executions = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+
+        let calls = futures::future::join_all((0..24).map(|_| {
+            let probe = Arc::clone(&probe);
+            let executions = Arc::clone(&executions);
+            let started = Arc::clone(&started);
+            let mut release_rx = release_rx.clone();
+            async move {
+                probe
+                    .run(Duration::from_millis(850), || async move {
+                        let run = executions.fetch_add(1, Relaxed) + 1;
+                        started.notify_one();
+                        let _ = release_rx.wait_for(|ready| *ready).await;
+                        (StatusCode::OK, json!({"status":"ready","run":run}))
+                    })
+                    .await
+            }
+        }));
+        let releaser = async {
+            started.notified().await;
+            let _ = release_tx.send(true);
+        };
+        let (results, ()) = tokio::join!(calls, releaser);
+
+        assert_eq!(results.len(), 24);
+        for (status, body) in results {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["run"], 1);
+        }
+        assert_eq!(executions.load(Relaxed), 1);
+
+        // Next sequential call runs a fresh probe immediately (no stale TTL window).
+        let (status, body) = probe
+            .run(Duration::from_millis(850), || async {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({"status":"degraded"}),
+                )
+            })
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["status"], "degraded");
+    }
 }

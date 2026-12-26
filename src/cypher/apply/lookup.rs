@@ -57,6 +57,17 @@ pub(in crate::cypher) fn scalar_projection(
         }
     }
     impl Visitor for Fields {
+        fn visit_clause(&mut self, clause: &opencypher::Clause) {
+            if let opencypher::Clause::Call(call) = clause
+                && matches!(call.kind, opencypher::CallKind::Procedure(_))
+            {
+                self.full = true;
+            }
+            if !self.full {
+                opencypher::walk_clause(self, clause);
+            }
+        }
+
         fn visit_node_pattern(&mut self, node: &opencypher::NodePattern) {
             self.properties(node.properties.as_ref());
             opencypher::walk_node_pattern(self, node);

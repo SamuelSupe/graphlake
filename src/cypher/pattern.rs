@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, bail, ensure};
 use opencypher::{
     BinaryOp, CallKind, Clause, ComparisonOp, Direction, Expr, ExprKind, LabelExpr, NodePattern,
-    Properties, QuantifierKind, Query, UnaryOp, Variable, Visitor, walk_expr,
+    Properties, QuantifierKind, Query, UnaryOp, Variable, Visitor,
 };
 
 use super::{
@@ -362,7 +362,6 @@ pub(super) fn bind_pattern(
                     );
                 }
                 let anchored = node_mapping.key.iter().all(|key| bound_keys.contains(key));
-                #[cfg(feature = "admin")]
                 let finishes = {
                     let mapped = &catalog.nodes[&right_type];
                     let fields = columns([&mapped.key, &mapped.properties]);
@@ -412,7 +411,6 @@ pub(super) fn bind_pattern(
                         .as_ref()
                         .map(|variable| variable.0.clone()),
                     start_seed: None,
-                    #[cfg(feature = "admin")]
                     finishes,
                 });
                 builder.edge_uniqueness(edge_type, edge, &alias, true);
@@ -1023,7 +1021,7 @@ impl Visitor for FindVariable<'_> {
         if let ExprKind::Variable(variable) = &expr.kind {
             self.found |= self.names.iter().flatten().any(|name| name.0 == variable.0);
         } else if !self.found {
-            walk_expr(self, expr);
+            super::walk_cypher_expr(self, expr);
         }
     }
 }

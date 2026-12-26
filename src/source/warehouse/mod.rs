@@ -4,6 +4,7 @@ mod bigquery;
 pub(crate) mod clickhouse;
 pub(crate) mod databricks;
 pub(crate) mod hana;
+pub(crate) mod observability;
 mod snowflake;
 pub(crate) mod spanner;
 pub(crate) mod trino;
@@ -465,6 +466,15 @@ impl Http {
         &self,
         request: RequestBuilder,
     ) -> Result<(StatusCode, T, MemoryReservation)> {
+        let (status, body, budget) = self.bytes(request).await?;
+        let decoded = serde_json::from_slice(&body).context("invalid warehouse response JSON")?;
+        Ok((status, decoded, budget))
+    }
+
+    async fn bytes(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<(StatusCode, Vec<u8>, MemoryReservation)> {
         self.stats.request();
         let mut response = request.send().await?;
         let status = response.status();
@@ -479,8 +489,7 @@ impl Http {
             budget.try_grow(chunk.len().saturating_mul(4))?;
             body.extend_from_slice(&chunk);
         }
-        let decoded = serde_json::from_slice(&body).context("invalid warehouse response JSON")?;
-        Ok((status, decoded, budget))
+        Ok((status, body, budget))
     }
 }
 

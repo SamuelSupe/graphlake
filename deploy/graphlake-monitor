@@ -217,7 +217,12 @@ class Monitor:
 
     def https(self):
         status, body = self.json(self.base + "/healthz")
-        return status == 200 and body["status"] == "alive"
+        if status == 200 and isinstance(body, dict) and body.get("status") == "alive":
+            return True
+        if status in (403, 404):
+            status, body = self.json(self.base + "/readyz")
+            return status == 200 and isinstance(body, dict) and body.get("status") in ("ready", "degraded")
+        return False
 
     def model(self, name, revision):
         prefix = self.base + "/api/v1/models/" + name
@@ -280,7 +285,7 @@ class Monitor:
         def expired(timestamp, key):
             limit = check.get(key)
             return limit is not None and (type(timestamp) is not int or timestamp <= 0
-                                          or timestamp > now or now - timestamp > limit * 1000)
+                                          or timestamp > now + 60_000 or now - timestamp > limit * 1000)
 
         result = set()
         copies = body.get("local_tables")

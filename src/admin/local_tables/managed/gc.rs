@@ -50,6 +50,15 @@ impl ManifestFiles {
     }
 }
 
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<object_store::Error>(),
+            Some(object_store::Error::NotFound { .. })
+        )
+    })
+}
+
 impl Managed {
     async fn collect(
         &self,
@@ -74,12 +83,8 @@ impl Managed {
                 && !pinned.contains(&item.head.generation)
         };
         let mut keep = BTreeSet::new();
-        for head in state.head.iter().chain(
-            retired
-                .iter()
-                .filter(|item| !due(item))
-                .map(|item| &item.head),
-        ) {
+        let mut missing_marked = BTreeSet::new();
+        if let Some(head) = &state.head {
             let key = self.manifest_key(table, head);
             if let Some(files) = cache.get(&key, &head.sha256) {
                 keep.insert(key);
@@ -93,6 +98,39 @@ impl Managed {
                 keep.insert(key.clone());
                 keep.extend(keys.iter().cloned());
                 cache.insert(key, head.sha256.clone(), keys);
+            }
+        }
+        for item in retired.iter().filter(|item| !due(item)) {
+            let head = &item.head;
+            let key = self.manifest_key(table, head);
+            if let Some(files) = cache.get(&key, &head.sha256) {
+                keep.insert(key);
+                keep.extend(files.iter().cloned());
+            } else {
+                match self.snapshot(table, head).await {
+                    Ok(snapshot) => {
+                        let keys = snapshot
+                            .files
+                            .values()
+                            .map(|file| self.objects.local_key(table, &file.location))
+                            .collect::<Result<Vec<_>>>()?;
+                        keep.insert(key.clone());
+                        keep.extend(keys.iter().cloned());
+                        cache.insert(key, head.sha256.clone(), keys);
+                    }
+                    Err(error)
+                        if item.marked_ms.is_some()
+                            && !pinned.contains(&head.generation)
+                            && is_not_found(&error) =>
+                    {
+                        // A prior leader deleted this marked manifest from S3 before
+                        // crashing prior to deleting its etcd retirement entry; under
+                        // backward clock skew or an increased grace window, treat it as
+                        // already reclaimed so GC cannot wedge on 404.
+                        missing_marked.insert(head.generation);
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         let pending = state
@@ -123,7 +161,7 @@ impl Managed {
         let mut reclaimed = Vec::new();
         let mut mark = Vec::new();
         for item in retired {
-            if due(&item) {
+            if due(&item) || missing_marked.contains(&item.head.generation) {
                 reclaimed.push(item);
             } else if item.marked_ms.is_none()
                 && !pinned.contains(&item.head.generation)
@@ -197,6 +235,211 @@ mod tests {
     };
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn collect_reclaims_marked_retirement_whose_manifest_is_missing_from_s3() -> Result<()> {
+        use axum::{Json, Router, routing::post};
+        use std::sync::{Arc, Mutex};
+
+        let directory = tempfile::tempdir()?;
+        let name = "gc-missing-manifest";
+        let objects = Objects::open(directory.path().to_str().unwrap(), name)?;
+        let table = Uuid::new_v4();
+        let live_head = super::super::metadata::Head {
+            generation: Uuid::new_v4(),
+            upload: Uuid::new_v4(),
+            sha256: String::new(),
+            watermark: None,
+        };
+        let live_manifest_path = objects
+            .local_table(table)
+            .join(live_head.upload.to_string())
+            .join("manifest.json");
+        let live_file_key = objects
+            .local_table(table)
+            .join(live_head.upload.to_string())
+            .join(format!("{}.parquet", Uuid::nil()));
+        let live_url = format!("s3://test-bucket/{live_file_key}");
+        let live_snapshot = crate::source::parquet_snapshot::RemoteSnapshot {
+            generation: live_head.generation,
+            snapshot: None,
+            files: std::collections::BTreeMap::from([(
+                Uuid::nil(),
+                crate::source::parquet_snapshot::RemoteFile {
+                    location: live_url,
+                    size: 12,
+                    version: "v1".into(),
+                    sha256: "0".repeat(64),
+                },
+            )]),
+        };
+        let live_bytes = serde_json::to_vec(&live_snapshot)?;
+        use sha2::{Digest, Sha256};
+        let live_sha: String = Sha256::digest(&live_bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let live_head = super::super::metadata::Head {
+            sha256: live_sha,
+            ..live_head
+        };
+        objects.put_bytes(&live_manifest_path, live_bytes).await?;
+
+        let missing_marked_head = super::super::metadata::Head {
+            generation: Uuid::new_v4(),
+            upload: Uuid::new_v4(),
+            sha256: "1".repeat(64),
+            watermark: None,
+        };
+        let missing_unmarked_head = super::super::metadata::Head {
+            generation: Uuid::new_v4(),
+            upload: Uuid::new_v4(),
+            sha256: "2".repeat(64),
+            watermark: None,
+        };
+        let record = Record {
+            table: serde_json::from_value(json!({
+                "model":"model", "data_id":table, "revision":Uuid::new_v4(), "managed":true,
+                "source":{"type":"sqlite","path":"unused"},
+                "config":{"name":"test","source_table":"db.rows","columns":["id"],"mode":"full"},
+                "history":[]
+            }))?,
+            head: Some(live_head.clone()),
+            retired: Retirements::Separate {
+                remaining: Vec::new(),
+            },
+            pending: None,
+        };
+        let prefix = format!("/graphlake/v1/{name}");
+        let state_key = format!("{prefix}/local-table/state/{table}");
+        let retired_prefix = format!("{prefix}/local-table/retired/{table}/");
+        // Marked in the future (backward clock skew after failover) so `due(item)` is false.
+        let marked_item = Historical {
+            head: missing_marked_head.clone(),
+            retired_ms: now().saturating_sub(10_000),
+            marked_ms: Some(now().saturating_add(60_000)),
+        };
+        let unmarked_item = Historical {
+            head: missing_unmarked_head.clone(),
+            retired_ms: now().saturating_sub(10_000),
+            marked_ms: None,
+        };
+        let retired_items = Arc::new(Mutex::new(vec![marked_item]));
+        let deleted_keys = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let state_val = STANDARD.encode(serde_json::to_vec(&record)?);
+        let state_key_b64 = STANDARD.encode(&state_key);
+        let range_retired = Arc::clone(&retired_items);
+        let txn_deleted = Arc::clone(&deleted_keys);
+        let router = Router::new()
+            .route(
+                "/v3/lease/grant",
+                post(|| async { Json(json!({"ID": "42", "TTL": "6"})) }),
+            )
+            .route(
+                "/v3/lease/keepalive",
+                post(|| async { Json(json!({"result": {"ID": "42", "TTL": "6"}})) }),
+            )
+            .route(
+                "/v3/lease/revoke",
+                post(|| async { Json(json!({})) }),
+            )
+            .route(
+                "/v3/kv/range",
+                post({
+                    let retired_prefix = retired_prefix.clone();
+                    let state_key = state_key.clone();
+                    move |Json(body): Json<serde_json::Value>| {
+                        let range_retired = Arc::clone(&range_retired);
+                        let state_key = state_key.clone();
+                        let state_key_b64 = state_key_b64.clone();
+                        let state_val = state_val.clone();
+                        let retired_prefix = retired_prefix.clone();
+                        async move {
+                            let req_key = String::from_utf8(
+                                STANDARD.decode(body["key"].as_str().unwrap()).unwrap(),
+                            )
+                            .unwrap();
+                            if req_key == state_key {
+                                Json(json!({
+                                    "header": {"revision": "5"},
+                                    "kvs": [{"key": state_key_b64, "mod_revision": "5", "value": state_val}]
+                                }))
+                            } else if req_key == retired_prefix {
+                                let kvs: Vec<_> = range_retired
+                                    .lock()
+                                    .unwrap()
+                                    .iter()
+                                    .map(|item| {
+                                        json!({
+                                            "key": STANDARD.encode(format!("{retired_prefix}{}", item.head.generation)),
+                                            "mod_revision": "5",
+                                            "value": STANDARD.encode(serde_json::to_vec(item).unwrap())
+                                        })
+                                    })
+                                    .collect();
+                                Json(json!({"header": {"revision": "5"}, "kvs": kvs}))
+                            } else {
+                                Json(json!({"header": {"revision": "5"}, "kvs": []}))
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v3/kv/txn",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let txn_deleted = Arc::clone(&txn_deleted);
+                    async move {
+                        if let Some(ops) = body["success"].as_array() {
+                            for op in ops {
+                                if let Some(key) = op["request_delete_range"]["key"].as_str() {
+                                    let decoded =
+                                        String::from_utf8(STANDARD.decode(key).unwrap()).unwrap();
+                                    txn_deleted.lock().unwrap().push(decoded);
+                                }
+                            }
+                        }
+                        Json(json!({"succeeded": true, "header": {"revision": "6"}}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?).parse()?;
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let meta = Metadata::new(reqwest::Client::new(), vec![endpoint], name);
+        let leader = Control::new(meta.clone(), objects.clone())
+            .acquire(&crate::CancellationToken::new())
+            .await?;
+        let managed = Managed::new(meta, objects, 60, 60);
+        // Pre-populate live manifest in cache so local non-S3 Objects doesn't need bucket prefix.
+        let mut cache = ManifestFiles::new();
+        cache.insert(
+            managed.manifest_key(table, &live_head),
+            live_head.sha256.clone(),
+            vec![live_file_key],
+        );
+
+        managed
+            .collect(table, &leader, &Metrics::new(1), &mut cache)
+            .await?;
+        let expected_deleted = format!("{retired_prefix}{}", missing_marked_head.generation);
+        assert_eq!(*deleted_keys.lock().unwrap(), vec![expected_deleted]);
+
+        // Unmarked retirements missing from S3 must still fail closed.
+        *retired_items.lock().unwrap() = vec![unmarked_item];
+        assert!(
+            managed
+                .collect(table, &leader, &Metrics::new(1), &mut cache)
+                .await
+                .is_err()
+        );
+
+        leader.release().await;
+        server.abort();
+        Ok(())
+    }
 
     #[tokio::test]
     #[ignore = "requires disposable etcd"]

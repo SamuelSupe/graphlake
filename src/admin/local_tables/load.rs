@@ -407,6 +407,7 @@ async fn load(
             return Ok((loaded, total));
         }
         if let Some(mark) = &deleted
+            && sql_comparable_schema(incoming.schema().as_arrow())
             && candidate
                 .as_ref()
                 .is_some_and(|(_, high)| Some(high) == watermark)
@@ -641,16 +642,10 @@ pub(super) fn staging_file(root: &Path) -> std::io::Result<tempfile::NamedTempFi
         .tempfile_in(root)
 }
 
-async fn unchanged(
-    context: &SessionContext,
-    incoming: &DataFrame,
-    column: &str,
-    watermark: &ScalarValue,
-    loaded: usize,
-) -> Result<bool> {
+fn sql_comparable_schema(schema: &datafusion::arrow::datatypes::Schema) -> bool {
     // Only use SQL equality for types whose equal values are interchangeable.
     // Other types (e.g. floats and nested values) use the normal merge path.
-    if !incoming.schema().fields().iter().all(|field| {
+    schema.fields().iter().all(|field| {
         matches!(
             field.data_type(),
             DataType::Boolean
@@ -672,7 +667,17 @@ async fn unchanged(
                 | DataType::LargeBinary
                 | DataType::BinaryView
         )
-    }) {
+    })
+}
+
+async fn unchanged(
+    context: &SessionContext,
+    incoming: &DataFrame,
+    column: &str,
+    watermark: &ScalarValue,
+    loaded: usize,
+) -> Result<bool> {
+    if !sql_comparable_schema(incoming.schema().as_arrow()) {
         return Ok(false);
     }
     let boundary = context

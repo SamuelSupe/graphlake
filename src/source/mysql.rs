@@ -1,4 +1,13 @@
-use std::{collections::BTreeMap, mem::size_of, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    mem::size_of,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime};
@@ -328,6 +337,7 @@ impl Snapshot {
             let conn = OwnedConnection {
                 conn: self.conn.take(),
                 server_uuid: self.server_uuid.clone(),
+                finished: Arc::new(AtomicBool::new(true)),
             };
             let provider = super::snapshot::stream_once(schema, move |context| {
                 let schema = query.schema.clone();
@@ -335,14 +345,17 @@ impl Snapshot {
                     schema,
                     async_stream::try_stream! {
                         let mut conn = conn;
+                        let finished = Arc::clone(&conn.finished);
                         let mut batches = query.batches(
                             conn.conn.as_mut().expect("owned read connection"),
                             context.runtime_env().memory_pool.clone(),
+                            finished,
                         );
                         while let Some(batch) = batches.try_next().await.map_err(external)? {
                             yield batch;
                         }
                         drop(batches);
+                        conn.finished.store(true, Ordering::Release);
                         conn.conn.take().expect("owned read connection").disconnect().await
                             .map_err(|error| DataFusionError::External(error.into()))?;
                     },
@@ -359,15 +372,19 @@ impl Snapshot {
         let mut owned = OwnedConnection {
             conn: self.conn.take(),
             server_uuid: self.server_uuid.clone(),
+            finished: Arc::new(AtomicBool::new(true)),
         };
+        let finished = Arc::clone(&owned.finished);
         let mut batches = query.batches(
             owned.conn.as_mut().expect("owned read connection"),
             runtime.memory_pool.clone(),
+            finished,
         );
         while let Some(batch) = batches.try_next().await? {
             snapshot.push(batch)?;
         }
         drop(batches);
+        owned.finished.store(true, Ordering::Release);
         self.conn = owned.conn.take();
         let (table, budget) = snapshot.finish(schema, &self.stats)?;
         Ok((table, budget, proven))
@@ -393,6 +410,7 @@ impl Drop for Snapshot {
             drop(OwnedConnection {
                 conn: Some(conn),
                 server_uuid: self.server_uuid.take(),
+                finished: Arc::new(AtomicBool::new(true)),
             });
         }
     }
@@ -411,12 +429,14 @@ impl Scan {
         self,
         conn: &mut Conn,
         pool: Arc<dyn datafusion::execution::memory_pool::MemoryPool>,
+        finished: Arc<AtomicBool>,
     ) -> BoxStream<'_, Result<RecordBatch>> {
         Box::pin(async_stream::try_stream! {
             let raw = MemoryConsumer::new("GraphLake MySQL batch rows").register(&pool);
             let output = MemoryConsumer::new("GraphLake MySQL batch output").register(&pool);
             let mut rows = Vec::new();
             self.stats.request();
+            finished.store(false, Ordering::Release);
             let mut stream: BoxStream<'_, mysql_async::Result<Row>> = if self.params.is_empty() {
                 Box::pin(conn.query_stream::<Row, _>(self.sql).await?)
             } else {
@@ -425,6 +445,9 @@ impl Scan {
             loop {
                 let row = stream.try_next().await?;
                 let done = row.is_none();
+                if done {
+                    finished.store(true, Ordering::Release);
+                }
                 if let Some(row) = row {
                     let payload = (0..row.len())
                         .map(|i| match row.as_ref(i) {
@@ -453,16 +476,20 @@ impl Scan {
 struct OwnedConnection {
     conn: Option<Conn>,
     server_uuid: Option<String>,
+    finished: Arc<AtomicBool>,
 }
 
 impl Drop for OwnedConnection {
     fn drop(&mut self) {
         let Some(conn) = self.conn.take() else { return };
-        let expected_uuid = self.server_uuid.take();
-        // mysql_async normally drains unread rows on drop. Terminate this
-        // dedicated connection through the same account before closing it,
-        // only after confirming server identity, since connection IDs are local
-        // to a backend. Without it, rely on disconnect and the statement timeout.
+        let expected_uuid = if self.finished.load(Ordering::Acquire) {
+            None
+        } else {
+            self.server_uuid.take()
+        };
+        // mysql_async normally drains unread rows on drop. Only terminate an
+        // unfinished stream via KILL CONNECTION (after confirming server identity),
+        // avoiding a second control connection on normal completion.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 if let Some(expected) = expected_uuid {

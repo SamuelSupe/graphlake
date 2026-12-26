@@ -15,6 +15,7 @@ pub(crate) const ROW_ID: &str = "__graphlake_edge_id";
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ValidationSite {
+    #[cfg(feature = "admin")]
     Table {
         table: String,
         column: Option<String>,
@@ -64,6 +65,7 @@ impl std::fmt::Display for MappedTable {
 impl std::fmt::Display for ValidationSite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(feature = "admin")]
             Self::Table { table, .. } => write!(f, "reading mapped table {table}"),
             Self::Column { column } => write!(f, "missing column {column}"),
             Self::Field { label, .. } | Self::InputColumn { label, .. } => {
@@ -171,6 +173,8 @@ pub enum Source {
         #[serde(default = "default_schema_sample_size")]
         schema_sample_size: u32,
     },
+    Guance(NativeSource),
+    Scopedb(NativeSource),
     Databricks {
         uri: String,
         token_env: String,
@@ -256,6 +260,25 @@ pub enum Source {
     },
 }
 
+/// Server-side connection profile and stable names for native query results.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeSource {
+    pub connection: String,
+    #[serde(default)]
+    pub tables: BTreeMap<String, NativeTable>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeTable {
+    pub query: String,
+    pub columns: Vec<TextColumn>,
+    /// Absolute inclusive millisecond timestamps for Guance DQL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_range: Option<[i64; 2]>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MysqlConnection {
@@ -334,63 +357,79 @@ fn default_nullable() -> bool {
 
 impl TextTable {
     pub(crate) fn schema(&self) -> Result<datafusion::arrow::datatypes::SchemaRef> {
-        use datafusion::arrow::datatypes::{DataType, Field, Schema};
         ensure!(
             !self.files.is_empty() && self.files.iter().all(|file| !file.trim().is_empty()),
             "text table needs an explicit file list"
         );
-        ensure!(
-            !self.columns.is_empty(),
-            "text table needs an explicit column schema"
-        );
-        let mut names = BTreeSet::new();
-        let fields = self
-            .columns
-            .iter()
-            .map(|column| {
-                validate_name(&column.name)?;
-                ensure!(
-                    names.insert(&column.name),
-                    "duplicate text column {}",
-                    column.name
-                );
-                let kind: DataType = column
-                    .data_type
-                    .parse()
-                    .context("invalid text column Arrow type")?;
-                ensure!(
-                    matches!(
-                        kind,
-                        DataType::Boolean
-                            | DataType::Int8
-                            | DataType::Int16
-                            | DataType::Int32
-                            | DataType::Int64
-                            | DataType::UInt8
-                            | DataType::UInt16
-                            | DataType::UInt32
-                            | DataType::UInt64
-                            | DataType::Float32
-                            | DataType::Float64
-                            | DataType::Utf8
-                            | DataType::Date32
-                            | DataType::Timestamp(_, _)
-                            | DataType::Decimal128(_, _)
-                    ),
-                    "unsupported text column type {}",
-                    column.data_type
-                );
-                if let DataType::Decimal128(precision, scale) = kind {
-                    ensure!(
-                        precision > 0 && precision <= 38 && scale >= 0 && scale as u8 <= precision,
-                        "text decimal requires 0 <= scale <= precision <= 38"
-                    );
-                }
-                Ok(Field::new(&column.name, kind, column.nullable))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(std::sync::Arc::new(Schema::new(fields)))
+        column_schema(&self.columns)
     }
+}
+
+pub(crate) fn column_schema(
+    columns: &[TextColumn],
+) -> Result<datafusion::arrow::datatypes::SchemaRef> {
+    column_schema_for(columns, false)
+}
+
+pub(crate) fn column_schema_for(
+    columns: &[TextColumn],
+    allow_binary: bool,
+) -> Result<datafusion::arrow::datatypes::SchemaRef> {
+    use datafusion::arrow::{
+        array::timezone::Tz,
+        datatypes::{DataType, Field, Schema},
+    };
+    ensure!(!columns.is_empty(), "table needs an explicit column schema");
+    let mut names = BTreeSet::new();
+    let fields = columns
+        .iter()
+        .map(|column| {
+            validate_name(&column.name)?;
+            ensure!(
+                names.insert(&column.name),
+                "duplicate column {}",
+                column.name
+            );
+            let kind: DataType = column
+                .data_type
+                .parse()
+                .context("invalid column Arrow type")?;
+            ensure!(
+                matches!(
+                    kind,
+                    DataType::Boolean
+                        | DataType::Int8
+                        | DataType::Int16
+                        | DataType::Int32
+                        | DataType::Int64
+                        | DataType::UInt8
+                        | DataType::UInt16
+                        | DataType::UInt32
+                        | DataType::UInt64
+                        | DataType::Float32
+                        | DataType::Float64
+                        | DataType::Utf8
+                        | DataType::Date32
+                        | DataType::Timestamp(_, _)
+                        | DataType::Decimal128(_, _)
+                ) || (allow_binary && matches!(kind, DataType::Binary)),
+                "unsupported column type {}",
+                column.data_type
+            );
+            if let DataType::Timestamp(_, Some(tz)) = &kind {
+                tz.parse::<Tz>()
+                    .with_context(|| format!("invalid column timezone {tz}"))?;
+            }
+            if let DataType::Decimal128(precision, scale) = kind {
+                ensure!(
+                    precision > 0 && precision <= 38 && scale >= 0 && scale as u8 <= precision,
+                    "decimal requires 0 <= scale <= precision <= 38"
+                );
+            }
+            Ok(Field::new(&column.name, kind, column.nullable))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(std::sync::Arc::new(Schema::new(fields)))
 }
 
 fn default_tls() -> bool {
@@ -556,6 +595,15 @@ impl Catalog {
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(!self.graph.trim().is_empty(), "graph name is required");
         self.freshness.policy.validate()?;
+        for (name, source) in &self.sources {
+            if let Source::Guance(config) | Source::Scopedb(config) = source {
+                crate::source::warehouse::observability::validate_config(
+                    config,
+                    matches!(source, Source::Guance(_)),
+                )
+                .with_context(|| format!("invalid source {name}"))?;
+            }
+        }
         ensure!(!self.nodes.is_empty(), "at least one node type is required");
         for (name, node) in &self.nodes {
             validate_name(name)?;
@@ -744,6 +792,13 @@ impl Catalog {
             .get(name)
             .with_context(|| format!("unknown source {name}"))?;
         match source {
+            Source::Guance(config) | Source::Scopedb(config) => {
+                crate::source::warehouse::observability::validate_reference(
+                    config,
+                    matches!(source, Source::Guance(_)),
+                    table,
+                )?;
+            }
             Source::Sqlite { path } => {
                 ensure!(
                     !path.trim().is_empty() && !path.contains("://") && path != ":memory:",
@@ -989,34 +1044,31 @@ impl Catalog {
                 );
             }
             Source::Iceberg { uri, .. } => {
-                let url = url::Url::parse(uri).context("invalid Iceberg REST catalog URI")?;
-                ensure!(
-                    matches!(url.scheme(), "http" | "https")
-                        && url.host_str().is_some()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                        && url.query().is_none()
-                        && url.fragment().is_none(),
-                    "Iceberg REST catalog URI must be HTTP(S) without credentials, query or fragment"
-                );
+                http_endpoint_url(uri, "Iceberg REST catalog URI")?;
                 ensure!(
                     table.contains('.') && table.split('.').all(|part| !part.trim().is_empty()),
                     "expected Iceberg source.namespace.table, got {reference}"
                 );
             }
             Source::Parquet { tables } => {
-                ensure!(
-                    tables.get(table).is_some_and(
-                        |files| !files.is_empty() && files.iter().all(|file| !file.is_empty())
-                    ),
-                    "Parquet table {reference} needs an explicit file list"
-                );
+                let files = tables
+                    .get(table)
+                    .filter(|files| !files.is_empty() && files.iter().all(|file| !file.is_empty()))
+                    .with_context(|| {
+                        format!("Parquet table {reference} needs an explicit file list")
+                    })?;
+                for file in files {
+                    validate_object_location_url(file)?;
+                }
             }
             Source::Csv { tables } | Source::Jsonl { tables } => {
-                tables
+                let mapping = tables
                     .get(table)
-                    .with_context(|| format!("unknown text table {reference}"))?
-                    .schema()?;
+                    .with_context(|| format!("unknown text table {reference}"))?;
+                mapping.schema()?;
+                for file in &mapping.files {
+                    validate_object_location_url(file)?;
+                }
             }
         }
         Ok((name, table, source))
@@ -1068,11 +1120,48 @@ pub(crate) fn warehouse_endpoint(uri: &str) -> Result<url::Url> {
     Ok(url)
 }
 
-fn host_is_loopback<T: AsRef<str>>(host: &url::Host<T>) -> bool {
+pub(crate) fn http_endpoint_url(uri: &str, label: &str) -> Result<url::Url> {
+    let url = url::Url::parse(uri).with_context(|| format!("invalid {label}"))?;
+    let loopback = url.host().is_some_and(|host| host_is_loopback(&host));
+    ensure!(
+        (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "{label} must be an HTTPS URL or a loopback HTTP URL without credentials, query or fragment"
+    );
+    Ok(url)
+}
+
+fn validate_object_location_url(location: &str) -> Result<()> {
+    if !location.contains("://")
+        || location.starts_with(crate::source::parquet_snapshot::LOCAL_TABLE_SCHEME)
+    {
+        return Ok(());
+    }
+    let url = url::Url::parse(location).context("invalid object URL")?;
+    if matches!(url.scheme(), "http" | "https") {
+        let loopback = url.host().is_some_and(|host| host_is_loopback(&host));
+        ensure!(
+            (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "HTTP object URLs must use HTTPS (or loopback HTTP) without credentials, query or fragment"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn host_is_loopback<T: AsRef<str>>(host: &url::Host<T>) -> bool {
     match host {
         url::Host::Ipv4(ip) => ip.is_loopback(),
         url::Host::Ipv6(ip) => ip.is_loopback(),
-        url::Host::Domain(name) => name.as_ref() == "localhost",
+        url::Host::Domain(name) => name.as_ref().eq_ignore_ascii_case("localhost"),
     }
 }
 
@@ -1265,4 +1354,63 @@ pub(crate) fn equal_keys(
         .map(|(l, r)| format!("{} = {}", qualified(left, l), qualified(right, r)))
         .collect::<Vec<_>>()
         .join(" AND ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_schema_validates_timezones_and_optional_binary() -> Result<()> {
+        let valid_tz = vec![TextColumn {
+            name: "ts".into(),
+            data_type: "Timestamp(Nanosecond, Some(\"Asia/Shanghai\"))".into(),
+            nullable: false,
+        }];
+        assert!(column_schema(&valid_tz).is_ok());
+
+        let valid_offset = vec![TextColumn {
+            name: "ts".into(),
+            data_type: "Timestamp(Nanosecond, Some(\"+08:00\"))".into(),
+            nullable: false,
+        }];
+        assert!(column_schema(&valid_offset).is_ok());
+
+        let invalid_tz = vec![TextColumn {
+            name: "ts".into(),
+            data_type: "Timestamp(Nanosecond, Some(\"Not/A_Real_Zone\"))".into(),
+            nullable: false,
+        }];
+        assert!(column_schema(&invalid_tz).is_err());
+
+        let binary = vec![TextColumn {
+            name: "raw".into(),
+            data_type: "Binary".into(),
+            nullable: true,
+        }];
+        assert!(column_schema(&binary).is_err());
+        assert!(column_schema_for(&binary, true).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn parquet_and_iceberg_reject_non_loopback_http_urls() -> Result<()> {
+        assert!(http_endpoint_url("https://catalog.example.com/v1", "test").is_ok());
+        assert!(http_endpoint_url("http://127.0.0.1:8181/v1", "test").is_ok());
+        assert!(http_endpoint_url("http://localhost:8181", "test").is_ok());
+        assert!(http_endpoint_url("http://catalog.example.com/v1", "test").is_err());
+        assert!(http_endpoint_url("https://user:pass@catalog.example.com", "test").is_err());
+
+        assert!(validate_object_location_url("https://cdn.example.com/a.parquet").is_ok());
+        assert!(validate_object_location_url("http://127.0.0.1:8080/a.parquet").is_ok());
+        assert!(validate_object_location_url("http://localhost:8080/a.parquet").is_ok());
+        assert!(validate_object_location_url("s3://bucket/a.parquet").is_ok());
+        assert!(
+            validate_object_location_url("local-table://00000000-0000-0000-0000-000000000001")
+                .is_ok()
+        );
+        assert!(validate_object_location_url("/tmp/a.parquet").is_ok());
+        assert!(validate_object_location_url("http://cdn.example.com/a.parquet").is_err());
+        Ok(())
+    }
 }

@@ -14,7 +14,7 @@ use object_store::{
 use opendal::{
     Buffer, BytesRange, ErrorKind, HttpTransporter, Metadata, Operator,
     options::{ListOptions, ReaderOptions, StatOptions, WriteOptions},
-    raw::{OpDelete, OpWrite, Service, oio},
+    raw::{OpDelete, OpStat, OpWrite, Service, oio},
     services::S3,
 };
 use tokio::sync::Mutex;
@@ -62,6 +62,94 @@ impl HttpConnector for ArrowDownloadConnector {
         // Arrow downloads use idle deadlines and can stay active under backpressure.
         ReqwestConnector::default().connect(&options.clone().with_timeout_disabled())
     }
+}
+
+const MAX_RETRY_ATTEMPTS: usize = 4;
+const INITIAL_RETRY_BACKOFF: Duration = Duration::from_millis(50);
+const MAX_RETRY_BACKOFF: Duration = Duration::from_millis(800);
+
+async fn retry_temporary<T, F, Fut>(mut op: F) -> std::result::Result<T, opendal::Error>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<T, opendal::Error>>,
+{
+    let mut backoff = INITIAL_RETRY_BACKOFF;
+    for attempt in 0..MAX_RETRY_ATTEMPTS {
+        match op().await {
+            Ok(value) => return Ok(value),
+            Err(error) if error.is_temporary() && attempt + 1 < MAX_RETRY_ATTEMPTS => {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("retry loop always returns on final attempt")
+}
+
+async fn list_next(
+    lister: &mut oio::Lister,
+) -> std::result::Result<Option<oio::Entry>, opendal::Error> {
+    let mut backoff = INITIAL_RETRY_BACKOFF;
+    for attempt in 0..MAX_RETRY_ATTEMPTS {
+        match oio::List::next(lister).await {
+            Ok(entry) => return Ok(entry),
+            Err(error) if error.is_temporary() && attempt + 1 < MAX_RETRY_ATTEMPTS => {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("retry loop always returns on final attempt")
+}
+
+async fn write_retry(
+    writer: &mut oio::Writer,
+    buffer: Buffer,
+) -> std::result::Result<(), opendal::Error> {
+    let mut backoff = INITIAL_RETRY_BACKOFF;
+    for attempt in 0..MAX_RETRY_ATTEMPTS {
+        match oio::Write::write(writer, buffer.clone()).await {
+            Ok(()) => return Ok(()),
+            Err(error) if error.is_temporary() && attempt + 1 < MAX_RETRY_ATTEMPTS => {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("retry loop always returns on final attempt")
+}
+
+async fn close_retry(writer: &mut oio::Writer) -> std::result::Result<Metadata, opendal::Error> {
+    let mut backoff = INITIAL_RETRY_BACKOFF;
+    for attempt in 0..MAX_RETRY_ATTEMPTS {
+        match oio::Write::close(writer).await {
+            Ok(meta) => return Ok(meta),
+            Err(error) if error.is_temporary() && attempt + 1 < MAX_RETRY_ATTEMPTS => {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("retry loop always returns on final attempt")
+}
+
+async fn abort_retry(writer: &mut oio::Writer) -> std::result::Result<(), opendal::Error> {
+    let mut backoff = INITIAL_RETRY_BACKOFF;
+    for attempt in 0..MAX_RETRY_ATTEMPTS {
+        match oio::Write::abort(writer).await {
+            Ok(()) => return Ok(()),
+            Err(error) if error.is_temporary() && attempt + 1 < MAX_RETRY_ATTEMPTS => {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("retry loop always returns on final attempt")
 }
 
 #[derive(Debug)]
@@ -187,20 +275,26 @@ impl OpenDalS3 {
         Ok(Self(op.with_context(ctx)))
     }
 
-    fn writer(&self, key: &Path, if_not_exists: bool) -> Result<oio::Writer> {
+    fn open_writer(
+        &self,
+        key: &Path,
+        if_not_exists: bool,
+    ) -> std::result::Result<oio::Writer, opendal::Error> {
         let options = WriteOptions {
             if_not_exists,
             concurrent: 1,
             ..Default::default()
         };
         let service = self.0.service();
-        let (args, _) = OpWrite::from_options(&service.capability(), options)
-            .map_err(|error| store_error(key, error, false))?;
+        let (args, _) = OpWrite::from_options(&service.capability(), options)?;
         // ObjectStore paths are already S3 keys. Operator path normalization
         // would trim edge whitespace, and percent decoding would change literal keys.
-        service
-            .write(self.0.context(), key.as_ref(), args)
-            .map_err(|error| store_error(key, error, false))
+        service.write(self.0.context(), key.as_ref(), args)
+    }
+
+    fn writer(&self, key: &Path, if_not_exists: bool) -> Result<oio::Writer> {
+        self.open_writer(key, if_not_exists)
+            .map_err(|error| store_error(key, error, if_not_exists))
     }
 
     fn lister(&self, prefix: &Path, recursive: bool) -> Result<oio::Lister> {
@@ -235,13 +329,17 @@ impl ObjectStore for OpenDalS3 {
             PutMode::Overwrite => false,
             PutMode::Update(_) => return Err(unsupported("conditional update")),
         };
-        let mut writer = self.writer(key, create)?;
-        oio::Write::write(&mut writer, Buffer::from_iter(payload))
-            .await
-            .map_err(|error| store_error(key, error, create))?;
-        let meta = oio::Write::close(&mut writer)
-            .await
-            .map_err(|error| store_error(key, error, create))?;
+        let buffer = Buffer::from_iter(payload);
+        let meta = retry_temporary(|| {
+            let buffer = buffer.clone();
+            async move {
+                let mut writer = self.open_writer(key, create)?;
+                oio::Write::write(&mut writer, buffer).await?;
+                oio::Write::close(&mut writer).await
+            }
+        })
+        .await
+        .map_err(|error| store_error(key, error, create))?;
         Ok(put_result(&meta))
     }
 
@@ -266,19 +364,22 @@ impl ObjectStore for OpenDalS3 {
             .if_unmodified_since
             .and_then(|date| date.to_rfc3339().parse().ok());
         let (metadata, payload) = if options.head {
-            let stat = StatOptions {
+            let stat: OpStat = StatOptions {
                 version: options.version,
                 if_match: options.if_match,
                 if_none_match: options.if_none_match,
                 if_modified_since,
                 if_unmodified_since,
                 ..Default::default()
-            };
-            let meta = service
-                .stat(ctx, key.as_ref(), stat.into())
-                .await
-                .map_err(|error| store_error(key, error, false))?
-                .into_metadata();
+            }
+            .into();
+            let meta = retry_temporary(|| {
+                let args = stat.clone();
+                async move { service.stat(ctx, key.as_ref(), args).await }
+            })
+            .await
+            .map_err(|error| store_error(key, error, false))?
+            .into_metadata();
             (
                 meta,
                 GetResultPayload::Stream(futures::stream::empty().boxed()),
@@ -307,9 +408,12 @@ impl ObjectStore for OpenDalS3 {
             let reader = service
                 .read(ctx, key.as_ref(), args)
                 .map_err(|error| store_error(key, error, false))?;
-            let (reply, stream) = oio::Read::open(&reader, range)
-                .await
-                .map_err(|error| store_error(key, error, false))?;
+            let (reply, stream) = retry_temporary(|| {
+                let reader = &reader;
+                async move { oio::Read::open(reader, range).await }
+            })
+            .await
+            .map_err(|error| store_error(key, error, false))?;
             let meta = reply.into_metadata().ok_or_else(|| {
                 generic(io::Error::other("S3 GET did not return object metadata"))
             })?;
@@ -345,7 +449,7 @@ impl ObjectStore for OpenDalS3 {
         let lister = self.lister(&prefix, true);
         async_stream::try_stream! {
             let mut lister = lister?;
-            while let Some(entry) = oio::List::next(&mut lister)
+            while let Some(entry) = list_next(&mut lister)
                 .await.map_err(|error| store_error(&prefix, error, false))?
             {
                 let (path, meta) = entry.into_parts();
@@ -362,7 +466,7 @@ impl ObjectStore for OpenDalS3 {
         let mut lister = self.lister(&prefix, false)?;
         let mut common_prefixes = Vec::new();
         let mut objects = Vec::new();
-        while let Some(entry) = oio::List::next(&mut lister)
+        while let Some(entry) = list_next(&mut lister)
             .await
             .map_err(|error| store_error(&prefix, error, false))?
         {
@@ -389,16 +493,24 @@ impl ObjectStore for OpenDalS3 {
             .then(move |keys| {
                 let op = op.clone();
                 async move {
-                    let result = async {
-                        let mut deleter = op.service().delete(op.context())?;
-                        for key in keys.iter().filter_map(|key| key.as_ref().ok()) {
-                            // Preserve the literal object key, including encoded slashes.
-                            oio::Delete::delete(&mut deleter, key.as_ref(), OpDelete::default())
+                    let result = {
+                        let op = &op;
+                        let keys = &keys;
+                        retry_temporary(|| async move {
+                            let mut deleter = op.service().delete(op.context())?;
+                            for key in keys.iter().filter_map(|key| key.as_ref().ok()) {
+                                // Preserve the literal object key, including encoded slashes.
+                                oio::Delete::delete(
+                                    &mut deleter,
+                                    key.as_ref(),
+                                    OpDelete::default(),
+                                )
                                 .await?;
-                        }
-                        oio::Delete::close(&mut deleter).await
-                    }
-                    .await;
+                            }
+                            oio::Delete::close(&mut deleter).await
+                        })
+                        .await
+                    };
                     let failure = result.err().map(Arc::new);
                     futures::stream::iter(keys.into_iter().map(move |key| {
                         let key = key?;
@@ -440,21 +552,24 @@ impl MultipartUpload for Upload {
         let key = self.key.clone();
         // Objects::put_file awaits each part before it feeds the next one.
         Box::pin(async move {
-            oio::Write::write(&mut *writer.lock().await, Buffer::from_iter(data))
+            let mut guard = writer.lock().await;
+            write_retry(&mut guard, Buffer::from_iter(data))
                 .await
                 .map_err(|error| store_error(&key, error, false))
         })
     }
 
     async fn complete(&mut self) -> Result<PutResult> {
-        let meta = oio::Write::close(&mut *self.writer.lock().await)
+        let mut guard = self.writer.lock().await;
+        let meta = close_retry(&mut guard)
             .await
             .map_err(|error| store_error(&self.key, error, false))?;
         Ok(put_result(&meta))
     }
 
     async fn abort(&mut self) -> Result<()> {
-        oio::Write::abort(&mut *self.writer.lock().await)
+        let mut guard = self.writer.lock().await;
+        abort_retry(&mut guard)
             .await
             .map_err(|error| store_error(&self.key, error, false))
     }

@@ -111,7 +111,9 @@ function App({ logout, locked, identity }: { logout?: () => Promise<void>; locke
     Promise.all([listing, roles]).then(() => {
       if (!controller.signal.aborted) setRefreshingModels(false);
     });
-    api<{ mutation_receipts: boolean }>('/options', options).then(value => setReceipts(value.mutation_receipts), () => {});
+    api<{ mutation_receipts: boolean }>('/options', options).then(value => {
+      if (!controller.signal.aborted) setReceipts(value.mutation_receipts);
+    }, () => {});
     return () => controller.abort();
   }, [administrator, locked, attempt]);
 
@@ -262,7 +264,7 @@ function App({ logout, locked, identity }: { logout?: () => Promise<void>; locke
     {openModels.map(model => {
       const modelers = administrator || grantFor(model).includes('modeler');
       const publishers = administrator || grantFor(model).includes('publisher');
-      const page = !canReadModel(model) || workspace === 'query' && canQuery(model) ? 'query' : administrator && workspace === 'catalogs' ? 'catalogs' : 'graph';
+      const page = !canReadModel(model) || workspace === 'query' && canQuery(model) ? 'query' : (administrator || modelers) && workspace === 'catalogs' ? 'catalogs' : 'graph';
       const show = model === id;
       const summary = availableModels?.find(entry => entry.id === model);
       if (!canReadModel(model) && !canQuery(model)) return null;

@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use bigdecimal::{BigDecimal, Zero};
+use bigdecimal::{BigDecimal, RoundingMode, Zero, num_bigint::BigInt};
 use datafusion::execution::memory_pool::MemoryReservation;
 
 use crate::engine::QueryScope;
@@ -69,7 +69,7 @@ fn find_i128(
             let all: Vec<usize> = (0..n).collect();
             spfa_i128(graph, weights, &all, &mut distance, &mut parent, scope)?;
             let potentials: Vec<i128> = distance.into_iter().map(|d| d.unwrap()).collect();
-            let mut ws = FastWorkspace::new(n, weights.len(), budget)?;
+            let mut ws = FastWorkspace::new(n, budget)?;
             let path = ws
                 .shortest_i128(
                     graph,
@@ -100,7 +100,8 @@ fn find_i128(
                 target,
                 &mut distance,
                 &mut parent,
-                scope,
+                &|| scope.check(),
+                budget,
             )?;
             "delta_stepping"
         }
@@ -210,6 +211,7 @@ fn dag_i128(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn delta_stepping_i128(
     graph: &Graph,
     weights: &[i128],
@@ -217,7 +219,8 @@ fn delta_stepping_i128(
     target: usize,
     distance: &mut [Option<i128>],
     parent: &mut [Option<(usize, usize)>],
-    scope: &QueryScope,
+    check: &impl Fn() -> Result<()>,
+    budget: &MemoryReservation,
 ) -> Result<()> {
     // Choose an adaptive integer delta based on average positive edge weight.
     let mut sum = 0u128;
@@ -234,6 +237,9 @@ fn delta_stepping_i128(
         1
     };
     let n = distance.len();
+    let entry_bytes = size_of::<usize>().saturating_mul(2);
+    let buckets_budget = budget.new_empty();
+    buckets_budget.try_grow(entry_bytes)?;
     let mut settled_mark = vec![0u32; n];
     let mut mark = 0u32;
     let mut settled_list = Vec::new();
@@ -250,9 +256,10 @@ fn delta_stepping_i128(
         // Light phase
         loop {
             for from in pending.drain(..) {
+                buckets_budget.shrink(entry_bytes);
                 work += 1;
                 if work.is_multiple_of(8192) {
-                    scope.check()?;
+                    check()?;
                 }
                 let cost = distance[from].unwrap();
                 if cost / delta != bucket {
@@ -269,6 +276,7 @@ fn delta_stepping_i128(
                     }
                     let next = cost + w;
                     if distance[nb.vertex].is_none_or(|old| next < old) {
+                        buckets_budget.try_grow(entry_bytes)?;
                         distance[nb.vertex] = Some(next);
                         parent[nb.vertex] = Some((from, nb.edge));
                         buckets.entry(next / delta).or_default().push(nb.vertex);
@@ -284,7 +292,7 @@ fn delta_stepping_i128(
         for &from in &settled_list {
             work += 1;
             if work.is_multiple_of(8192) {
-                scope.check()?;
+                check()?;
             }
             let cost = distance[from].unwrap();
             if cost / delta != bucket {
@@ -297,6 +305,7 @@ fn delta_stepping_i128(
                 }
                 let next = cost + w;
                 if distance[nb.vertex].is_none_or(|old| next < old) {
+                    buckets_budget.try_grow(entry_bytes)?;
                     distance[nb.vertex] = Some(next);
                     parent[nb.vertex] = Some((from, nb.edge));
                     buckets.entry(next / delta).or_default().push(nb.vertex);
@@ -362,7 +371,7 @@ fn find_decimal(
                 target,
                 &mut distance,
                 &mut parent,
-                scope,
+                &|| scope.check(),
                 budget,
             )?;
             "delta_stepping"
@@ -465,6 +474,38 @@ fn dag_decimal(
     Ok(())
 }
 
+fn adaptive_decimal_bucket_scale(weights: &[BigDecimal]) -> i64 {
+    let mut exp_sum: i128 = 0;
+    let mut pos_count: i128 = 0;
+    for w in weights {
+        if !w.is_zero() {
+            // floor(log10(w)) = (digits - 1) - fractional_digit_count, invariant to trailing zeros.
+            let exp = (i128::from(w.digits()) - 1) - i128::from(w.fractional_digit_count());
+            exp_sum = exp_sum.saturating_add(exp);
+            pos_count += 1;
+        }
+    }
+    if pos_count > 0 {
+        let avg_exp = exp_sum.div_euclid(pos_count);
+        (-avg_exp).clamp(-308, 308) as i64
+    } else {
+        0
+    }
+}
+
+/// Floor-quantize a non-negative `BigDecimal` cost to the bucket lower bound
+/// `floor(cost / 10^{-bucket_scale}) * 10^{-bucket_scale}`.
+/// Only truncates digits (never multiplies by `10^k`), preserving exact
+/// half-open buckets `[k * delta, (k + 1) * delta)` with `delta = 10^{-bucket_scale}`.
+#[inline]
+fn decimal_bucket(cost: &BigDecimal, bucket_scale: i64) -> BigDecimal {
+    if cost.fractional_digit_count() > bucket_scale {
+        cost.with_scale_round(bucket_scale, RoundingMode::Down)
+    } else {
+        cost.clone()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn delta_stepping_decimal(
     graph: &Graph,
@@ -473,10 +514,11 @@ fn delta_stepping_decimal(
     target: usize,
     distance: &mut [Option<BigDecimal>],
     parent: &mut [Option<(usize, usize)>],
-    scope: &QueryScope,
+    check: &impl Fn() -> Result<()>,
     budget: &MemoryReservation,
 ) -> Result<()> {
-    let delta = BigDecimal::from(1);
+    let bucket_scale = adaptive_decimal_bucket_scale(weights);
+    let delta = BigDecimal::new(BigInt::from(1), bucket_scale);
     let entry_bytes = graph.route_cost_bytes + size_of::<[usize; 8]>();
     let buckets_budget = budget.new_empty();
     buckets_budget.try_grow(entry_bytes)?;
@@ -504,10 +546,10 @@ fn delta_stepping_decimal(
                     }
                     work += 1;
                     if work.is_multiple_of(4096) {
-                        scope.check()?;
+                        check()?;
                     }
                     let cost = distance[from].as_ref().expect("queued distance").clone();
-                    if cost.with_scale(0) != bucket {
+                    if decimal_bucket(&cost, bucket_scale) != bucket {
                         continue;
                     }
                     if light && settled_mark[from] != mark {
@@ -526,7 +568,7 @@ fn delta_stepping_decimal(
                         {
                             buckets_budget.try_grow(entry_bytes)?;
                             buckets
-                                .entry(next.with_scale(0))
+                                .entry(decimal_bucket(&next, bucket_scale))
                                 .or_default()
                                 .push(neighbor.vertex);
                             distance[neighbor.vertex] = Some(next);
@@ -548,4 +590,118 @@ fn delta_stepping_decimal(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn adaptive_decimal_scale_and_bucket_invariants() {
+        let tiny: Vec<BigDecimal> = ["0.001", "0.005", "0.0099", "0.01"]
+            .into_iter()
+            .map(|s| BigDecimal::from_str(s).unwrap())
+            .collect();
+        let scale = adaptive_decimal_bucket_scale(&tiny);
+        assert_eq!(scale, 3);
+        let delta = BigDecimal::new(BigInt::from(1), scale);
+        assert_eq!(delta, BigDecimal::from_str("0.001").unwrap());
+
+        let c = BigDecimal::from_str("0.0057").unwrap();
+        let b = decimal_bucket(&c, scale);
+        assert_eq!(b, BigDecimal::from_str("0.005").unwrap());
+        // Heavy edge strictly escapes bucket: c + w >= b + delta
+        let heavy = BigDecimal::from_str("0.0010001").unwrap();
+        assert!(decimal_bucket(&(&c + &heavy), scale) > b);
+
+        // Large integer weights use negative scale (delta = 1000).
+        let large: Vec<BigDecimal> = ["1000", "2500", "9000"]
+            .into_iter()
+            .map(|s| BigDecimal::from_str(s).unwrap())
+            .collect();
+        let large_scale = adaptive_decimal_bucket_scale(&large);
+        assert_eq!(large_scale, -3);
+        assert_eq!(
+            decimal_bucket(&BigDecimal::from_str("2999.9").unwrap(), large_scale),
+            BigDecimal::from(2000)
+        );
+        assert_eq!(
+            decimal_bucket(&BigDecimal::from_str("999.9").unwrap(), large_scale),
+            BigDecimal::zero()
+        );
+        // All-zero weights fall back cleanly to scale 0 (delta = 1).
+        assert_eq!(adaptive_decimal_bucket_scale(&[BigDecimal::zero()]), 0);
+    }
+
+    #[test]
+    fn delta_stepping_decimal_fractional_weights_and_i128_budget_enforcement() -> Result<()> {
+        use crate::traversal::{projected::graph::Identity, topology::Neighbor};
+        use datafusion::execution::memory_pool::{FairSpillPool, MemoryConsumer, MemoryPool};
+        use std::sync::Arc;
+
+        // 0 --0.005--> 1 --0.004--> 3 (cost 0.009)
+        // 0 --0.002--> 2 --0.000--> 1 --0.004--> 3 (cost 0.006, optimal!)
+        // 0 --0.015--> 3 (heavy edge)
+        let mut graph = Graph::default();
+        for i in 0..4 {
+            graph.vertices.push(Identity {
+                label: "N".into(),
+                key: vec![i.to_string()],
+            });
+        }
+        graph.adj_offsets = vec![0, 3, 4, 5, 5];
+        graph.adj_neighbors = vec![
+            Neighbor { vertex: 1, edge: 0 },
+            Neighbor { vertex: 2, edge: 1 },
+            Neighbor { vertex: 3, edge: 2 },
+            Neighbor { vertex: 3, edge: 3 },
+            Neighbor { vertex: 1, edge: 4 },
+        ];
+        graph.route_cost_bytes = 64;
+        let weights: Vec<BigDecimal> = ["0.005", "0.002", "0.015", "0.004", "0"]
+            .into_iter()
+            .map(|s| BigDecimal::from_str(s).unwrap())
+            .collect();
+        let pool: Arc<dyn MemoryPool> = Arc::new(FairSpillPool::new(1024 * 1024));
+        let budget = MemoryConsumer::new("test").register(&pool);
+        let mut dist = vec![None; 4];
+        let mut parent = vec![None; 4];
+        dist[0] = Some(BigDecimal::zero());
+        delta_stepping_decimal(
+            &graph,
+            &weights,
+            0,
+            3,
+            &mut dist,
+            &mut parent,
+            &|| Ok(()),
+            &budget,
+        )?;
+        assert_eq!(dist[3], Some(BigDecimal::from_str("0.006").unwrap()));
+        let path = routes::path_to(3, dist[3].clone().unwrap(), &parent)?;
+        assert_eq!(path.vertices, vec![0, 2, 1, 3]);
+
+        // delta_stepping_i128 enforces memory budget on bucket growth.
+        let tiny_pool: Arc<dyn MemoryPool> = Arc::new(FairSpillPool::new(16));
+        let tiny_budget = MemoryConsumer::new("tiny").register(&tiny_pool);
+        let i_weights = vec![5i128, 2, 15, 4, 0];
+        let mut i_dist = vec![None; 4];
+        let mut i_parent = vec![None; 4];
+        i_dist[0] = Some(0);
+        assert!(
+            delta_stepping_i128(
+                &graph,
+                &i_weights,
+                0,
+                3,
+                &mut i_dist,
+                &mut i_parent,
+                &|| Ok(()),
+                &tiny_budget,
+            )
+            .is_err()
+        );
+        Ok(())
+    }
 }

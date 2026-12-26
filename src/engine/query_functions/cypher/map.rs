@@ -319,7 +319,7 @@ fn keys(
     {
         let names: Vec<&str> = record.fields().iter().map(|f| f.name().as_str()).collect();
         let cols = record.columns();
-        let all_non_null = !omit_null || cols.iter().all(|c| c.null_count() == 0);
+        let all_non_null = !omit_null || cols.iter().all(|c| c.logical_null_count() == 0);
         let mut out_keys = StringViewBuilder::with_capacity(n.saturating_mul(names.len()));
         let mut lengths = Vec::with_capacity(n);
         let mut total_items = 0usize;
@@ -370,6 +370,8 @@ fn keys(
                 }
             }
         } else {
+            let col_nulls: Vec<Option<NullBuffer>> =
+                cols.iter().map(|c| c.logical_nulls()).collect();
             for row in 0..n {
                 if row.is_multiple_of(1024)
                     && let Some(guard) = guard
@@ -381,8 +383,8 @@ fn keys(
                     continue;
                 }
                 let start = out_keys.len();
-                for (name, col) in names.iter().zip(cols) {
-                    if col.is_valid(row) {
+                for (name, nulls) in names.iter().zip(&col_nulls) {
+                    if nulls.as_ref().is_none_or(|n| n.is_valid(row)) {
                         total_items = total_items
                             .checked_add(1)
                             .filter(|&k| k <= i32::MAX as usize)
@@ -435,7 +437,12 @@ fn keys(
             && !value.is_null()
         {
             for (field, column) in record.fields().iter().zip(record.columns()) {
-                if !omit_null || column.is_valid(0) {
+                if !omit_null
+                    || column
+                        .logical_nulls()
+                        .as_ref()
+                        .is_none_or(|n| n.is_valid(0))
+                {
                     total_items = total_items
                         .checked_add(1)
                         .filter(|&k| k <= i32::MAX as usize)
@@ -453,8 +460,9 @@ fn keys(
             && !value.is_null()
         {
             let offset = map.value_offsets();
+            let value_nulls = omit_null.then(|| map.values().logical_nulls()).flatten();
             for index in offset[0] as usize..offset[1] as usize {
-                if omit_null && map.values().is_null(index) {
+                if omit_null && value_nulls.as_ref().is_some_and(|n| n.is_null(index)) {
                     continue;
                 }
                 let key_scalar = ScalarValue::try_from_array(map.keys(), index)?;

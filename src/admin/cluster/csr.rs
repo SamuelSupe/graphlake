@@ -323,6 +323,9 @@ pub(in crate::admin) async fn current(
 ) -> ApiResult<Json<serde_json::Value>> {
     let cluster = app.cluster.as_ref().ok_or_else(Error::not_found)?;
     crate::admin::access::check_query(&app, &principal, &model)?;
+    if crate::admin::access::partition(&app, &principal, &model)?.is_some() {
+        return Err(crate::admin::access::forbidden());
+    }
     let revision = app.published_model_revision(&model).await?;
     let (generation, _) = cluster
         .shared
@@ -417,7 +420,11 @@ async fn build_and_publish(
             return Err(query::query_error(error));
         }
     };
-    let active = app.models.lock().unwrap().active_revision(model)?;
+    let files = app.models.lock().unwrap().read_files();
+    let model_id = model.to_owned();
+    let active = tokio::task::spawn_blocking(move || files.active_revision(&model_id))
+        .await
+        .map_err(|_| Error::storage())??;
     if active.as_deref() != Some(request.model_revision.as_str()) {
         cluster.shared.objects.clean_prefix(&prefix).await;
         return Err(Error::new(
@@ -440,6 +447,9 @@ async fn build_and_publish(
         .map_err(storage)?
     {
         cluster.shared.objects.clean_prefix(&prefix).await;
+        if let Some(ha) = &app.ha {
+            ha.leader.confirm().await?;
+        }
         return Err(Error::new(
             StatusCode::CONFLICT,
             "csr_refresh_conflict",

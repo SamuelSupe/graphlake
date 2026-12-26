@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { api, errorText } from './api';
 import { ConnectorIcon } from './ConnectorIcon';
 import { setOptional } from './connectors';
+import { switchStorageProvider } from './formCleanup';
 import type { Edit } from './Inspector';
 import { documentOf, record, strings, text } from './model';
 import { TextTables } from './TextTables';
@@ -27,10 +28,7 @@ export function StorageConfig({ item, path, edit, form, modelId }: {
     <label htmlFor={id + '-provider'}>{t('存储服务')}
       <span className="storage-provider-select">
         <ConnectorIcon type="object_storage" provider={provider} />
-        <select id={id + '-provider'} form={form} value={provider} onChange={event => edit(doc => {
-          doc.setIn([...path, 'storage', 'provider'], event.target.value);
-          if (event.target.value === 'gcs' && doc.hasIn([...path, 'storage', 'endpoint'])) doc.deleteIn([...path, 'storage', 'endpoint']);
-        })}>{Object.entries(providers).map(([value, name]) => <option value={value} key={value}>{name}</option>)}</select>
+        <select id={id + '-provider'} form={form} value={provider} onChange={event => edit(doc => switchStorageProvider(doc, path, event.target.value))}>{Object.entries(providers).map(([value, name]) => <option value={value} key={value}>{name}</option>)}</select>
       </span>
     </label>
     <p className="muted small">{t('对象路径相对于所配置的桶或容器。凭据填写服务端环境变量名，留空时使用服务端默认身份。')}</p>

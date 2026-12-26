@@ -20,6 +20,8 @@ export default function RecoveryConsole() {
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState('');
   const [checkedIngress, setCheckedIngress] = useState<Gate>();
+  const [ingressTimedOut, setIngressTimedOut] = useState(false);
+  const [ingressAttempt, setIngressAttempt] = useState(0);
   const canCutOver = Boolean(gate?.ready && checkedIngress === gate);
   const running = !!restore?.job?.running;
   const applyStatus = useCallback((state: RecoveryStatus) => {
@@ -66,28 +68,38 @@ export default function RecoveryConsole() {
   }
 
   useEffect(() => {
-    if (!gate?.ready) return;
+    if (!gate?.ready) {
+      setIngressTimedOut(false);
+      return;
+    }
+    setIngressTimedOut(false);
     const controller = new AbortController();
     let retry: number | undefined;
+    let active = true;
     const stop = () => {
+      active = false;
       controller.abort();
       window.clearTimeout(retry);
     };
-    const deadline = window.setTimeout(stop, 10_000);
+    const deadline = window.setTimeout(() => {
+      stop();
+      setIngressTimedOut(true);
+    }, 10_000);
     async function probeIngress() {
       try {
         const response = await fetch('/readyz', { cache: 'no-store', credentials: 'omit', signal: controller.signal });
-        if (response.ok && (await response.json()).status === 'ready' && !controller.signal.aborted) {
+        if (response.ok && (await response.json()).status === 'ready' && active && !controller.signal.aborted) {
           window.clearTimeout(deadline);
           setCheckedIngress(gate);
+          setIngressTimedOut(false);
           return;
         }
       } catch { /* The proxy may still be waiting for its first successful check. */ }
-      if (!controller.signal.aborted) retry = window.setTimeout(() => void probeIngress(), 500);
+      if (active && !controller.signal.aborted) retry = window.setTimeout(() => void probeIngress(), 500);
     }
     void probeIngress();
     return () => { window.clearTimeout(deadline); stop(); };
-  }, [gate]);
+  }, [gate, ingressAttempt]);
 
   async function perform(action: Action) {
     if (busy) return;
@@ -152,7 +164,13 @@ export default function RecoveryConsole() {
       {gate && <p className={'recovery-verdict ' + (canCutOver ? 'ready' : '')} role="status">
         <strong>{canCutOver ? t('允许切流') : t('暂不可切流')}</strong>
         <span>{canCutOver ? t('恢复验收已通过，目标站业务入口就绪。')
-          : gate.approved ? t('验收已通过，等待目标站业务入口就绪。') : t('等待恢复验收通过。')}</span>
+          : gate.approved
+            ? (ingressTimedOut ? t('检测目标站业务入口就绪超时，请检查代理或服务状态后重试。') : t('验收已通过，等待目标站业务入口就绪。'))
+            : t('等待恢复验收通过。')}</span>
+      </p>}
+      {gate?.ready && !canCutOver && ingressTimedOut && <p className="notice error" role="alert">
+        {t('目标站业务入口在 10 秒内未返回就绪状态。')}{' '}
+        <button type="button" className="text-button" onClick={() => setIngressAttempt(value => value + 1)}>{t('重试检查入口')}</button>
       </p>}
       {!gate && error && <p className="notice error" role="alert">{error}</p>}
     </section>

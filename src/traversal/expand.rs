@@ -37,7 +37,6 @@ pub(crate) struct Expansion {
     pub anchored: bool,
     pub start_variable: Option<String>,
     pub start_seed: Option<StartSeed>,
-    #[cfg(feature = "admin")]
     pub finishes: BTreeMap<String, Vec<String>>,
 }
 
@@ -259,6 +258,17 @@ impl Expansion {
                     .await?
             });
         }
+        if self.mixed.is_none()
+            && self.finishes.values().any(|filters| !filters.is_empty())
+            && let Some((label, filters)) = self.finishes.iter().next()
+        {
+            let edge = &catalog.edges[&self.edge];
+            inputs.finishes = Some(if edge.from.node == edge.to.node {
+                node_plan(context, label, &catalog.nodes[label].key, filters).await?
+            } else {
+                super::heterogeneous::starts(context, catalog, edge, label, filters).await?
+            });
+        }
         let remote = if self.mixed.is_none()
             && self.anchored
             && self.filters.is_empty()
@@ -297,7 +307,7 @@ impl Expansion {
                 super::where_clause(filters)
             )
         };
-        let nodes = mixed
+        let node_labels = mixed
             .edges
             .keys()
             .flat_map(|name| {
@@ -305,8 +315,9 @@ impl Expansion {
                 [&edge.from.node, &edge.to.node]
             })
             .chain(mixed.starts.keys())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        let nodes = node_labels
+            .iter()
             .map(|name| vertex(name, &[]))
             .collect::<Vec<_>>();
         let nodes = graph_frame(context, &union_all(&nodes))
@@ -322,6 +333,25 @@ impl Expansion {
             .await?
             .create_physical_plan()
             .await?;
+        let narrows_finish = self.finishes.values().any(|filters| !filters.is_empty())
+            || node_labels
+                .iter()
+                .any(|label| !self.finishes.contains_key(*label));
+        let finishes = if !self.finishes.is_empty() && narrows_finish {
+            let finishes_sql = self
+                .finishes
+                .iter()
+                .map(|(label, filters)| vertex(label, filters))
+                .collect::<Vec<_>>();
+            Some(
+                graph_frame(context, &union_all(&finishes_sql))
+                    .await?
+                    .create_physical_plan()
+                    .await?,
+            )
+        } else {
+            None
+        };
         let mut reads = Vec::new();
         for (name, filters) in &mixed.edges {
             let edge = &catalog.edges[name];
@@ -405,6 +435,7 @@ impl Expansion {
             identity: Arc::new(identity),
             undirected: self.direction == Direction::Undirected,
             starts: Some(starts),
+            finishes,
         })
     }
 }

@@ -10,6 +10,7 @@ mod ha;
 mod local_tables;
 mod mcp;
 mod models;
+mod native_preview;
 mod ops;
 mod query;
 mod recovery;
@@ -88,7 +89,7 @@ struct App {
     origin: String,
     shutdown: CancellationToken,
     metrics: ops::Metrics,
-    readiness: Arc<Semaphore>,
+    readiness: Arc<ops::ReadinessProbe>,
     manual_backup_dir: Option<PathBuf>,
     backup_work: Arc<Semaphore>,
     wire: Option<wire::Access>,
@@ -472,7 +473,7 @@ pub async fn serve_clustered_with_status(
                     .as_ref()
                     .map_or(query_slots, |cluster| cluster.dispatch_slots()),
             ),
-            readiness: Arc::new(Semaphore::new(1)),
+            readiness: Arc::new(ops::ReadinessProbe::new()),
             manual_backup_dir: ha
                 .as_ref()
                 .and_then(|_| std::env::var_os("GRAPHLAKE_MANUAL_BACKUP_DIR").map(PathBuf::from)),
@@ -548,6 +549,7 @@ pub async fn serve_clustered_with_status(
         .route("/v1/models/{id}/unpublish", post(models::unpublish))
         .route("/v1/models/{id}/readiness", get(ops::model_ready))
         .route("/v1/models/{id}/browse", post(browse::browse))
+        .route("/v1/models/{id}/native-preview", post(native_preview::run))
         .route("/v1/backups/status", get(backup::overview))
         .route("/v1/backups/export", post(backup::export))
         .route("/v1/mcp/access", get(mcp::settings::access))
@@ -759,6 +761,7 @@ async fn guard_request(
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        apply_security_headers(response.headers_mut());
         return response;
     }
     let credential = (valid_host && (is_api || is_mcp) && basic)
@@ -943,13 +946,20 @@ async fn guard_request(
             );
         }
     }
+    apply_security_headers(response.headers_mut());
     response
-        .headers_mut()
-        .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    response
-        .headers_mut()
-        .insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
-    response
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
 }
 
 fn parse_public_url(value: &str) -> Result<url::Url> {

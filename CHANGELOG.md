@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.12
+
+- Browse Guance OpenAPI resources and ScopeDB tables and views, preview named DQL and ScopeQL queries, and map their results into cross-source graphs. See the [service release example](docs/observability-sources.zh-CN.md).
+- Harden authorization, transport, and browser boundaries: require HTTPS (or loopback HTTP) and block redirects for HTTP object and Iceberg REST endpoints; enforce model-creation, data-validation, CSR/freshness tenant-partition, and MCP service-account checks; add Content-Security-Policy and security headers to console and recovery responses; and tighten HAProxy and monitor readiness probes.
+- Speed up `allShortestPaths` with target-predicate pushdown, extend SQLite native streaming to `FLOAT` and eligible non-`STRICT` tables, eliminate the PageRank parallel threshold regression, adapt decimal Delta-stepping buckets, and compact active rows in skewed Cypher `reduce()` evaluations.
+- Fix Cypher, Gremlin, and graph-analytics edge cases, including dictionary-null Arrow casts, path hydration, subquery and union guards, shortest-cycle pruning, Leiden builder safety, and bounded query allocations.
+- Improve cluster, local-table, connector, binding, and console reliability: widen CSR spill run headers for high-degree hubs, fix etcd incremental range pagination and marked-retirement GC recovery, preserve committed Worker claims across caller disconnects, coalesce concurrent `/readyz` probes, retry transient OpenDAL S3 failures, harden PostgreSQL/MySQL/MongoDB/SQL Server/BigQuery reads, support >2 GiB memory budgets and safer teardown in C/Python bindings, and preserve exact 64-bit integer tenant partitions and native query forms in the console.
+
 ## v1.1.11
 
 - Navigate the console from a shared top bar. Switch between table and card views, filter by publication status, and search the model directory by name or ID.

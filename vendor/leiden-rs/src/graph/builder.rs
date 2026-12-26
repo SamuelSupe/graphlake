@@ -131,6 +131,11 @@ fn build_undirected_csr(
             false
         }
     });
+    for &(_, _, w) in &edges {
+        if !w.is_finite() || w < 0.0 {
+            return Err(LeidenError::InvalidEdgeWeight { weight: w });
+        }
+    }
     let mut neighbor_count: Vec<usize> = vec![0; n];
     for &(u, v, _) in &edges {
         neighbor_count[u] += 1;
@@ -181,8 +186,23 @@ fn build_undirected_csr(
 
     validate_csr(n, &out_offsets, &out_targets, &out_weights, &node_weights)?;
 
+    for &d in &degree {
+        if !d.is_finite() {
+            return Err(LeidenError::InvalidEdgeWeight { weight: d });
+        }
+    }
     let total_weight = degree.iter().sum::<f64>() / 2.0;
+    if !total_weight.is_finite() {
+        return Err(LeidenError::InvalidEdgeWeight {
+            weight: total_weight,
+        });
+    }
     let total_node_weight: f64 = node_weights.iter().sum();
+    if !total_node_weight.is_finite() {
+        return Err(LeidenError::InvalidEdgeWeight {
+            weight: total_node_weight,
+        });
+    }
 
     Ok(GraphData {
         n,
@@ -228,6 +248,11 @@ fn build_directed_csr(
         }
         merged
     };
+    for &(_, _, w) in &edges {
+        if !w.is_finite() || w < 0.0 {
+            return Err(LeidenError::InvalidEdgeWeight { weight: w });
+        }
+    }
     // ── Out-edge CSR ──
     let mut out_neighbor_count: Vec<usize> = vec![0; n];
     for &(u, _v, _) in &edges {
@@ -297,8 +322,23 @@ fn build_directed_csr(
     validate_csr(n, &out_offsets, &out_targets, &out_weights, &node_weights)?;
     validate_csr(n, &in_offsets, &in_targets, &in_weights, &node_weights)?;
 
+    for &d in out_degree.iter().chain(&in_degree) {
+        if !d.is_finite() {
+            return Err(LeidenError::InvalidEdgeWeight { weight: d });
+        }
+    }
     let total_weight: f64 = edges.iter().map(|&(_, _, w)| w).sum();
+    if !total_weight.is_finite() {
+        return Err(LeidenError::InvalidEdgeWeight {
+            weight: total_weight,
+        });
+    }
     let total_node_weight: f64 = node_weights.iter().sum();
+    if !total_node_weight.is_finite() {
+        return Err(LeidenError::InvalidEdgeWeight {
+            weight: total_node_weight,
+        });
+    }
 
     Ok(GraphData {
         n,

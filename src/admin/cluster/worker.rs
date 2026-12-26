@@ -313,44 +313,59 @@ async fn accept(
     job.worker = Some(worker.id);
     job.worker_claim = Some(Uuid::new_v4());
     job.worker_seen_ms = now_ms();
-    let claimed = match metadata.replace(id, saved.revision, &job).await {
-        Ok(claimed) => claimed,
-        Err(error) => {
-            // An etcd transaction can commit even if its response is lost.
-            // Confirm this exact claim before starting any work.
-            let current = tokio::time::timeout_at(deadline, metadata.get(id))
-                .await
-                .map_err(|_| timeout())?
-                .map_err(|_| storage(error))?;
-            current.is_some_and(|current| {
-                current.job.attempt == job.attempt
-                    && current.job.worker == job.worker
-                    && current.job.worker_claim == job.worker_claim
-                    && matches!(current.job.state, JobState::Running)
-            })
-        }
-    };
-    if !claimed {
-        return Err(Error::not_found());
-    }
-    let span = telemetry::start_span("query", "worker", None);
+    // Run the etcd claim and subsequent job execution in a detached task so an
+    // HTTP client disconnect (e.g. Coordinator dispatch timeout) cannot cancel
+    // spawning `worker.run` after etcd commits our claim.
+    let (claimed_tx, claimed_rx) = tokio::sync::oneshot::channel();
     worker.active_jobs.fetch_add(1, Ordering::AcqRel);
     let active_guard = ActiveJobGuard {
         active_jobs: Arc::clone(&worker.active_jobs),
         drained: Arc::clone(&worker.drained),
     };
+    let saved_revision = saved.revision;
+    let claim_worker = Arc::clone(&worker);
     tokio::spawn(async move {
         let _active_guard = active_guard;
-        if let Some(span) = span {
-            worker
-                .run(dispatch, job, slot, deadline, Some(&span))
-                .with_context(span.clone())
-                .await;
-        } else {
-            worker.run(dispatch, job, slot, deadline, None).await;
+        let metadata = &claim_worker.shared.metadata;
+        let outcome = match metadata.replace(id, saved_revision, &job).await {
+            Ok(claimed) => Ok(claimed),
+            Err(error) => {
+                // An etcd transaction can commit even if its response is lost.
+                // Confirm this exact claim before starting any work.
+                match tokio::time::timeout_at(deadline, metadata.get(id)).await {
+                    Ok(Ok(current)) => Ok(current.is_some_and(|current| {
+                        current.job.attempt == job.attempt
+                            && current.job.worker == job.worker
+                            && current.job.worker_claim == job.worker_claim
+                            && matches!(current.job.state, JobState::Running)
+                    })),
+                    Ok(Err(_)) => Err(storage(error)),
+                    Err(_) => Err(timeout()),
+                }
+            }
+        };
+        match outcome {
+            Ok(true) => {
+                let _ = claimed_tx.send(Ok(StatusCode::ACCEPTED));
+                let span = telemetry::start_span("query", "worker", None);
+                if let Some(span) = span {
+                    claim_worker
+                        .run(dispatch, job, slot, deadline, Some(&span))
+                        .with_context(span.clone())
+                        .await;
+                } else {
+                    claim_worker.run(dispatch, job, slot, deadline, None).await;
+                }
+            }
+            Ok(false) => {
+                let _ = claimed_tx.send(Err(Error::not_found()));
+            }
+            Err(error) => {
+                let _ = claimed_tx.send(Err(error));
+            }
         }
     });
-    Ok(StatusCode::ACCEPTED)
+    claimed_rx.await.map_err(|_| Error::storage())?
 }
 
 impl Worker {
@@ -898,6 +913,158 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), reading.notified()).await?;
         token.cancel();
         tokio::time::timeout(Duration::from_millis(500), monitor).await??;
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn accept_completes_committed_claim_after_caller_disconnects() -> anyhow::Result<()> {
+        let worker_id = Uuid::new_v4();
+        let job_id = Uuid::new_v4();
+        let attempt = Uuid::new_v4();
+        let request: query::Request = serde_json::from_value(serde_json::json!({
+            "request_id": job_id.to_string(),
+            "model_revision": "revision",
+            "language": "sql",
+            "query": "SELECT 1",
+        }))?;
+        let dispatch = Dispatch {
+            id: job_id,
+            attempt,
+            request,
+            managed: Vec::new(),
+        };
+        let initial_job = Job {
+            model: "test".into(),
+            revision: "revision".into(),
+            owner: super::super::Principal::Admin,
+            attempt,
+            worker: None,
+            worker_claim: None,
+            worker_seen_ms: now_ms(),
+            retried: false,
+            managed_only: false,
+            fingerprint: fingerprint(&dispatch).map_err(|e| anyhow::anyhow!(e.message))?,
+            export: false,
+            csr_generation: None,
+            freshness: None,
+            deadline_ms: now_ms() + 10_000,
+            state: JobState::Running,
+        };
+        let state = Arc::new(std::sync::Mutex::new((7i64, initial_job)));
+        let claim_entered = Arc::new(tokio::sync::Notify::new());
+        let claim_release = Arc::new(tokio::sync::Notify::new());
+        let terminal_written = Arc::new(tokio::sync::Notify::new());
+        let claim_seen = Arc::new(AtomicBool::new(false));
+        let router = Router::new()
+            .route(
+                "/v3/kv/range",
+                post({
+                    let state = Arc::clone(&state);
+                    move || {
+                        let state = Arc::clone(&state);
+                        async move {
+                            let (rev, job) = state.lock().unwrap().clone();
+                            let encoded = STANDARD.encode(serde_json::to_vec(&job).unwrap());
+                            Json(serde_json::json!({
+                                "kvs": [{ "value": encoded, "mod_revision": rev.to_string() }]
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v3/kv/txn",
+                post({
+                    let state = Arc::clone(&state);
+                    let claim_entered = Arc::clone(&claim_entered);
+                    let claim_release = Arc::clone(&claim_release);
+                    let terminal_written = Arc::clone(&terminal_written);
+                    let claim_seen = Arc::clone(&claim_seen);
+                    move |Json(body): Json<serde_json::Value>| {
+                        let state = Arc::clone(&state);
+                        let claim_entered = Arc::clone(&claim_entered);
+                        let claim_release = Arc::clone(&claim_release);
+                        let terminal_written = Arc::clone(&terminal_written);
+                        let claim_seen = Arc::clone(&claim_seen);
+                        async move {
+                            let value =
+                                body["success"][0]["request_put"]["value"].as_str().unwrap();
+                            let next_job: Job =
+                                serde_json::from_slice(&STANDARD.decode(value).unwrap()).unwrap();
+                            let is_claim = !claim_seen.swap(true, Ordering::AcqRel);
+                            if is_claim {
+                                claim_entered.notify_one();
+                                claim_release.notified().await;
+                            }
+                            let next_rev = {
+                                let mut guard = state.lock().unwrap();
+                                guard.0 += 1;
+                                guard.1 = next_job.clone();
+                                guard.0
+                            };
+                            if !matches!(next_job.state, JobState::Running) {
+                                terminal_written.notify_one();
+                            }
+                            Json(serde_json::json!({
+                                "succeeded": true,
+                                "header": { "revision": next_rev.to_string() }
+                            }))
+                        }
+                    }
+                }),
+            );
+        let address = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", address.local_addr()?).parse()?;
+        let server = tokio::spawn(async move { axum::serve(address, router).await });
+        let dir = tempfile::tempdir()?;
+        let client = reqwest::Client::new();
+        let worker = Arc::new(Worker {
+            id: worker_id,
+            shared: Shared {
+                client: client.clone(),
+                metadata: Metadata::new(client, vec![endpoint], "accept-cancel-test"),
+                objects: Objects::open(dir.path().to_str().unwrap(), "accept-cancel-test")?,
+                token: String::new(),
+            },
+            workers: Vec::new(),
+            partitions: 0,
+            memory_bytes: 256 * 1024 * 1024,
+            distributed_min_rows: 0,
+            source_dir: dir.path().to_owned(),
+            models: Default::default(),
+            token_hash: [0; 32],
+            slots: Arc::new(Semaphore::new(1)),
+            probes: Semaphore::new(0),
+            stage_slots: Arc::new(Semaphore::new(0)),
+            admission: Arc::new(crate::engine::Admission::new(
+                crate::EngineLimits::default(),
+            )?),
+            probe_admission: Arc::new(crate::engine::Admission::new(
+                crate::EngineLimits::default(),
+            )?),
+            shutdown: CancellationToken::new(),
+            arc_cache: Default::default(),
+            active_jobs: Default::default(),
+            drained: Default::default(),
+            metrics: Metrics::new(1),
+        });
+
+        let mut headers = HeaderMap::new();
+        headers.insert(WORK_BUDGET_HEADER, "10000".parse()?);
+        let caller = tokio::spawn(accept(State(Arc::clone(&worker)), headers, Json(dispatch)));
+        // Wait until etcd claim txn is in-flight, then cancel the HTTP handler future.
+        tokio::time::timeout(Duration::from_secs(3), claim_entered.notified()).await?;
+        caller.abort();
+        let _ = caller.await;
+        // Let the in-flight etcd claim finish committing.
+        claim_release.notify_one();
+        // Even though the HTTP caller disconnected, `worker.run` must execute and
+        // persist a terminal state instead of orphaning the claimed job.
+        tokio::time::timeout(Duration::from_secs(5), terminal_written.notified()).await?;
+        let (_, final_job) = state.lock().unwrap().clone();
+        assert_eq!(final_job.worker, Some(worker_id));
+        assert!(!matches!(final_job.state, JobState::Running));
         server.abort();
         Ok(())
     }

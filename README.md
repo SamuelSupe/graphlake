@@ -71,6 +71,7 @@ The GitHub release ships **ARM64 (`aarch64`)** and **AMD64 (`x86_64`)** packages
 
 - **Direct connectors** — PostgreSQL, MySQL, SQLite, CSV, JSON Lines, Parquet, Iceberg, Delta Lake, Snowflake, BigQuery, ClickHouse, Trino, Spanner, and SAP HANA.
 - **Additional direct connectors** — SQL Server (TDS), Oracle (Oracle Instant Client required), MongoDB, DuckDB, Databricks SQL, Apache Doris, StarRocks, TiDB, OceanBase MySQL mode, and MariaDB.
+- **Observability** — Read Guance service, monitor, and measurement resources. Map DQL and ScopeDB ScopeQL results to graph nodes and relationships. [Service release troubleshooting example](docs/observability-sources.zh-CN.md)
 - **Per-connection object storage** — S3, MinIO, OSS (S3-compatible authentication), TOS (S3 endpoint), COS, Azure Blob Storage, and GCS. Browse object keys and map Parquet, CSV, or JSON Lines files; credentials remain server-side environment references.
 - **Through Trino** — SQL Server, Oracle, Hive, Hudi, MongoDB, Elasticsearch, and Redshift. The corresponding Trino catalog supplies access to the source. Use `sqlserver`, `oracle` or `mongodb` for their named Trino connectors and the corresponding `*_native` type for direct access.
 - **Clients** — Browser, HTTP API and MCP, Bolt and Gremlin WebSocket, command line, embedded Rust, and source-built Python and C bindings. Explicit read-only Bolt transactions support PostgreSQL and Parquet sources.

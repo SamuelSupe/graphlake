@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
+
+thread_local! {
+    static REDUCE_ACC_STACK: RefCell<Vec<DataType>> = const { RefCell::new(Vec::new()) };
+}
 
 use datafusion::{
     arrow::{
@@ -95,16 +99,60 @@ impl HigherOrderUDFImpl for Reduce {
             DataType::Null => Arc::new(Field::new("", DataType::Null, true)),
             _ => return plan_err!("reduce() expects a list"),
         };
-        let data_type = body.as_ref().map_or_else(
-            || initial.data_type().clone(),
-            |body| accumulator(initial.data_type(), body.data_type()),
-        );
-        let params = vec![Arc::new(Field::new("", data_type, true)), element];
-        Ok(if step == 0 && body.is_none() {
-            LambdaParametersProgress::Partial(vec![Some(params)])
+        if step == 0 {
+            if let Some(body) = body {
+                let data_type = accumulator(initial.data_type(), body.data_type());
+                return Ok(LambdaParametersProgress::Complete(vec![vec![
+                    Arc::new(Field::new("", data_type, true)),
+                    element,
+                ]]));
+            }
+            let data_type = initial.data_type().clone();
+            REDUCE_ACC_STACK.with(|stack| {
+                let mut stack = stack.borrow_mut();
+                if stack.len() >= 64 {
+                    let drop_count = stack.len() - 63;
+                    stack.drain(..drop_count);
+                }
+                stack.push(data_type.clone());
+            });
+            return Ok(LambdaParametersProgress::Partial(vec![Some(vec![
+                Arc::new(Field::new("", data_type, true)),
+                element,
+            ])]));
+        }
+        let Some(body) = body else {
+            let data_type = initial.data_type().clone();
+            return Ok(LambdaParametersProgress::Complete(vec![vec![
+                Arc::new(Field::new("", data_type, true)),
+                element,
+            ]]));
+        };
+        let next_type = accumulator(initial.data_type(), body.data_type());
+        let converged = REDUCE_ACC_STACK.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            if stack.last() == Some(&next_type) {
+                stack.pop();
+                true
+            } else {
+                if step >= self.signature.lambda_parameters_max_iterations {
+                    stack.pop();
+                } else if let Some(last) = stack.last_mut() {
+                    *last = next_type.clone();
+                } else {
+                    stack.push(next_type.clone());
+                }
+                false
+            }
+        });
+        let params = vec![Arc::new(Field::new("", next_type.clone(), true)), element];
+        if converged {
+            Ok(LambdaParametersProgress::Complete(vec![params]))
+        } else if step >= self.signature.lambda_parameters_max_iterations {
+            plan_err!("reduce() accumulator type did not converge (reached {next_type})")
         } else {
-            LambdaParametersProgress::Complete(vec![params])
-        })
+            Ok(LambdaParametersProgress::Partial(vec![Some(params)]))
+        }
     }
 
     fn return_field_from_args(&self, args: HigherOrderReturnFieldArgs) -> Result<FieldRef> {
@@ -226,22 +274,36 @@ impl HigherOrderUDFImpl for Reduce {
             return Ok(ColumnarValue::Array(acc));
         }
 
-        // Variable-length lists: step k evaluates only currently active rows, then interleaves back.
+        // Variable-length lists: compact active rows as shorter lists complete so total
+        // work is O(sum(len_i)) instead of O(n * max_len), with a single interleave at the end.
         let mut active: Vec<u32> = (0..n as u32)
             .filter(|&r| lists.is_valid(r as usize) && lens[r as usize] > 0)
             .collect();
+        if active.is_empty() {
+            return Ok(ColumnarValue::Array(acc));
+        }
+        let mut finished_chunks: Vec<ArrayRef> = Vec::new();
+        let mut final_pos: Vec<(usize, usize)> = (0..n).map(|r| (0, r)).collect();
+        let mut finished_bytes = 0usize;
+        let mut active_acc = if active.len() == n {
+            acc
+        } else {
+            finished_bytes = slice_bytes(acc.as_ref())?;
+            finished_chunks.push(acc);
+            let init_idx = UInt32Array::from(active.clone());
+            take(finished_chunks[0].as_ref(), &init_idx, None)?
+        };
+        let mut active_arr = UInt32Array::from(active.clone());
         let mut elem_idx = Vec::with_capacity(active.len());
-        let mut merge_indices = Vec::with_capacity(n);
+        let mut done_pos = Vec::new();
+        let mut keep_pos = Vec::new();
+        let mut next_active = Vec::new();
         for step in 0..max_len {
             self.guard.check()?;
-            if step > 0 {
-                active.retain(|&r| lens[r as usize] > step);
-            }
             if active.is_empty() {
                 break;
             }
             let m = active.len();
-            let active_arr = UInt32Array::from(active.clone());
             elem_idx.clear();
             for &r in &active {
                 elem_idx.push((starts[r as usize] + step) as u32);
@@ -251,7 +313,6 @@ impl HigherOrderUDFImpl for Reduce {
                 &UInt32Array::from(elem_idx.clone()),
                 None,
             )?;
-            let active_acc = take(acc.as_ref(), &active_arr, None)?;
             let update = body
                 .evaluate(
                     &[&|| Ok(Arc::clone(&active_acc)), &|| {
@@ -267,19 +328,58 @@ impl HigherOrderUDFImpl for Reduce {
                 )?
                 .into_array(m)?;
             let fitted = fit_batch(update, ty, m)?;
-            // Scatter updated active rows back into `acc` via arrow::compute::interleave.
-            merge_indices.clear();
-            merge_indices.resize(n, (0usize, 0usize));
-            for (row, slot) in merge_indices.iter_mut().enumerate() {
-                *slot = (0, row);
-            }
+            let next_step = step + 1;
+            done_pos.clear();
+            keep_pos.clear();
+            next_active.clear();
             for (pos, &row) in active.iter().enumerate() {
-                merge_indices[row as usize] = (1, pos);
+                if lens[row as usize] > next_step {
+                    keep_pos.push(pos as u32);
+                    next_active.push(row);
+                } else {
+                    done_pos.push(pos as u32);
+                }
             }
-            acc = interleave(&[acc.as_ref(), fitted.as_ref()], &merge_indices)?;
-            check_mem(slice_bytes(acc.as_ref())?.saturating_mul(2))?;
+            if done_pos.is_empty() {
+                active_acc = fitted;
+            } else if keep_pos.is_empty() {
+                let chunk_idx = finished_chunks.len();
+                for (pos, &row) in active.iter().enumerate() {
+                    final_pos[row as usize] = (chunk_idx, pos);
+                }
+                finished_bytes = finished_bytes.saturating_add(slice_bytes(fitted.as_ref())?);
+                finished_chunks.push(fitted);
+                active.clear();
+                check_mem(finished_bytes)?;
+                break;
+            } else {
+                let done_chunk = take(fitted.as_ref(), &UInt32Array::from(done_pos.clone()), None)?;
+                let chunk_idx = finished_chunks.len();
+                for (done_i, &pos) in done_pos.iter().enumerate() {
+                    let row = active[pos as usize];
+                    final_pos[row as usize] = (chunk_idx, done_i);
+                }
+                finished_bytes = finished_bytes.saturating_add(slice_bytes(done_chunk.as_ref())?);
+                finished_chunks.push(done_chunk);
+                active_acc = take(fitted.as_ref(), &UInt32Array::from(keep_pos.clone()), None)?;
+                std::mem::swap(&mut active, &mut next_active);
+                active_arr = UInt32Array::from(active.clone());
+            }
+            check_mem(finished_bytes.saturating_add(slice_bytes(active_acc.as_ref())?))?;
         }
-        Ok(ColumnarValue::Array(acc))
+        let result = if finished_chunks.len() == 1
+            && final_pos
+                .iter()
+                .enumerate()
+                .all(|(i, &(chunk, pos))| chunk == 0 && pos == i)
+        {
+            finished_chunks.pop().expect("single chunk")
+        } else {
+            let refs: Vec<&dyn Array> = finished_chunks.iter().map(ArrayRef::as_ref).collect();
+            interleave(&refs, &final_pos)?
+        };
+        check_mem(slice_bytes(result.as_ref())?)?;
+        Ok(ColumnarValue::Array(result))
     }
 }
 
@@ -337,6 +437,9 @@ fn mask_nulls(array: ArrayRef, mask: Option<&NullBuffer>) -> Result<ArrayRef> {
     let Some(mask) = mask else {
         return Ok(array);
     };
+    if array.data_type().is_null() || matches!(array.data_type(), DataType::Union(..)) {
+        return Ok(array);
+    }
     let nulls = NullBuffer::union(array.nulls(), Some(mask));
     let data = array.to_data().into_builder().nulls(nulls).build()?;
     Ok(make_array(data))
@@ -364,8 +467,12 @@ fn fit_batch(value: ArrayRef, ty: &DataType, rows: usize) -> Result<ArrayRef> {
     }
     let result = merge_values(lanes, ty, rows)?;
     if !value.data_type().is_null() {
+        let value_nulls = value.logical_nulls();
+        let result_nulls = result.logical_nulls();
         for row in 0..rows {
-            if value.is_valid(row) && result.is_null(row) {
+            let value_valid = value_nulls.as_ref().is_none_or(|n| n.is_valid(row));
+            let result_null = result_nulls.as_ref().is_some_and(|n| n.is_null(row));
+            if value_valid && result_null {
                 return exec_err!(
                     "reduce() cannot keep an accumulator of type {} as {ty}",
                     value.data_type()
@@ -374,4 +481,95 @@ fn fit_batch(value: ArrayRef, ty: &DataType, rows: usize) -> Result<ArrayRef> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::arrow::array::{
+        DictionaryArray, Int32Array, Int64Array, ListArray, StringArray,
+    };
+    use datafusion::arrow::buffer::OffsetBuffer;
+    use datafusion::arrow::datatypes::{Int32Type, Schema};
+
+    #[test]
+    fn mask_nulls_and_fit_batch_handle_null_and_dictionary_value_nulls() -> Result<()> {
+        let nulls = new_null_array(&DataType::Null, 3);
+        let mask = NullBuffer::from(vec![true, false, true]);
+        let masked = mask_nulls(nulls, Some(&mask))?;
+        assert_eq!(masked.len(), 3);
+        assert!(masked.data_type().is_null());
+
+        let dict = Arc::new(DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![0, 1]),
+            Arc::new(StringArray::from(vec![Some("ok"), None])) as ArrayRef,
+        )?) as ArrayRef;
+        let fitted = fit_batch(dict, &DataType::Utf8View, 2)?;
+        assert!(fitted.is_valid(0));
+        assert!(fitted.is_null(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reduce_converges_or_errors_cleanly_and_handles_null_and_skewed_lists()
+    -> anyhow::Result<()> {
+        use crate::engine::query::{Admission, QueryScope};
+        use crate::engine::{EngineLimits, QueryOptions};
+
+        let admission = Arc::new(Admission::new(EngineLimits::default())?);
+        let scope = Arc::new(QueryScope::new(QueryOptions::default(), &admission).await?);
+        let ctx = scope.graph_session();
+
+        // Mixed NULL / non-NULL lists with DataType::Null accumulator must not crash.
+        let list_arr = Arc::new(ListArray::try_new(
+            Arc::new(Field::new("item", DataType::Int64, true)),
+            OffsetBuffer::from_lengths([2, 0, 3, 1]),
+            Arc::new(Int64Array::from(vec![1, 2, 10, 20, 30, 5])),
+            Some(NullBuffer::from(vec![true, false, true, true])),
+        )?) as ArrayRef;
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "xs",
+            list_arr.data_type().clone(),
+            true,
+        )]));
+        ctx.register_batch(
+            "t",
+            datafusion::arrow::array::RecordBatch::try_new(schema, vec![list_arr])?,
+        )?;
+
+        let batches = ctx
+            .sql("SELECT __graphlake_cypher_reduce(xs, NULL, (acc, x) -> NULL) AS r FROM t")
+            .await?
+            .collect()
+            .await?;
+        assert_eq!(batches[0].num_rows(), 4);
+        assert!(batches[0].column(0).data_type().is_null());
+
+        // Variable-length lists with empty, null, and differing lengths produce exact sums.
+        let batches = ctx
+            .sql("SELECT __graphlake_cypher_reduce(xs, 0, (acc, x) -> acc + x) AS s FROM t")
+            .await?
+            .collect()
+            .await?;
+        let s = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(s.value(0), 3);
+        assert!(s.is_null(1));
+        assert_eq!(s.value(2), 60);
+        assert_eq!(s.value(3), 5);
+
+        // Non-converging accumulator (`reduce(acc = 1, x IN [1, 2] | [acc])`) must return a plan error.
+        let err = ctx
+            .sql("SELECT __graphlake_cypher_reduce(make_array(1, 2), 1, (acc, x) -> make_array(acc))")
+            .await
+            .expect_err("non-converging reduce() must fail during planning");
+        assert!(
+            err.to_string().contains("converge"),
+            "unexpected error: {err}"
+        );
+        Ok(())
+    }
 }

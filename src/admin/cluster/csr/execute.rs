@@ -813,6 +813,9 @@ pub(in crate::admin::cluster) async fn run_task(
     Json(task): Json<Task>,
 ) -> ApiResult<StatusCode> {
     let started = tokio::time::Instant::now();
+    if worker.shutdown.is_cancelled() {
+        return Err(super::super::unavailable());
+    }
     let saved = worker
         .shared
         .metadata
@@ -854,7 +857,13 @@ pub(in crate::admin::cluster) async fn run_task(
             &worker.admission,
         )
         .await
-        .map_err(query::query_error)?,
+        .map_err(|error| {
+            if worker.shutdown.is_cancelled() {
+                super::super::unavailable()
+            } else {
+                query::query_error(error)
+            }
+        })?,
     );
     let objects = &worker.shared.objects;
     let operation = async {
@@ -942,7 +951,13 @@ pub(in crate::admin::cluster) async fn run_task(
         result = scope.run(operation) => result,
         result = monitor => result,
     }
-    .map_err(query::query_error)?;
+    .map_err(|error| {
+        if worker.shutdown.is_cancelled() {
+            super::super::unavailable()
+        } else {
+            query::query_error(error)
+        }
+    })?;
     Ok(StatusCode::NO_CONTENT)
 }
 

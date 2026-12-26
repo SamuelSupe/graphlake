@@ -82,7 +82,7 @@ impl Entity {
         let keys = self
             .key
             .iter()
-            .map(|key| format!("CAST({} AS VARCHAR)", field(key)))
+            .map(|key| format!("__graphlake_key_text({})", field(key)))
             .collect::<Vec<_>>();
         format!(
             "named_struct('label', {}, 'kind', '{}', 'key', make_array({}))",
@@ -413,7 +413,26 @@ impl Traversers<'_> {
                 ("out" | "in" | "both" | "outE" | "inE" | "bothE", []) => {
                     let edges = self.edge_names(step.name)?;
                     if edges.is_empty() {
-                        self.restrict("FALSE");
+                        if step.name.ends_with('E') {
+                            if let Some(edge) = self.catalog.edges.keys().next().cloned() {
+                                self.hop(step.name, &edge)?;
+                            } else {
+                                let empty = Entity {
+                                    label: String::new(),
+                                    key: Vec::new(),
+                                    fields: Vec::new(),
+                                    edge: true,
+                                };
+                                let carry = self.carry("l", Some(&empty.identity("l")));
+                                let carry = carry.strip_prefix(", ").unwrap_or(&carry);
+                                let select = if carry.is_empty() { "1" } else { carry };
+                                self.sql =
+                                    format!("SELECT {select} FROM ({}) AS l WHERE FALSE", self.sql);
+                                self.entity = Some(empty);
+                            }
+                        } else {
+                            self.restrict("FALSE");
+                        }
                     } else if let [edge] = edges.as_slice() {
                         self.hop(step.name, edge)?;
                     } else {
@@ -531,13 +550,35 @@ impl Traversers<'_> {
                         ensure!(field == "value", "order() on a scalar requires value");
                     }
                     let column = self.fresh("order");
-                    if by.is_some() && !self.variants.is_empty()
-                        && (field != "value" || self.variants.iter().any(|kind| matches!(kind, Kind::Element(entity) if entity.fields.contains(&field))))
+                    if by.is_some()
+                        && !self.variants.is_empty()
+                        && (field != "value"
+                            || self.variants.iter().any(
+                                |kind| matches!(kind, Kind::Element(entity) if entity.fields.contains(&field)),
+                            ))
                     {
                         self.order_property(&field, &column)?;
                     } else {
-                        let expression = if self.variants.is_empty() { qualified("v", &field) } else { self.variant_order("v") };
-                        self.sql = format!("SELECT v.*, {expression} AS {} FROM ({}) AS v", ident(&column), self.sql);
+                        let expression = if self.variants.is_empty() {
+                            let raw = qualified("v", &field);
+                            if self.entity.is_some()
+                                || !matches!(
+                                    &self.scalar_kind,
+                                    Kind::Count | Kind::Label | Kind::GroupKey
+                                )
+                            {
+                                format!("__graphlake_gremlin_order({raw})")
+                            } else {
+                                raw
+                            }
+                        } else {
+                            self.variant_order("v")
+                        };
+                        self.sql = format!(
+                            "SELECT v.*, {expression} AS {} FROM ({}) AS v",
+                            ident(&column),
+                            self.sql
+                        );
                     }
                     self.order.push((column, descending));
                 }
@@ -608,12 +649,20 @@ impl Traversers<'_> {
                 .map(|key| format!("{} IS NOT NULL", qualified("v", key)))
                 .collect::<Vec<_>>()
         } else if let Kind::Record(fields) = &self.scalar_kind
-            && fields
+            && let Some((_, key_kind)) = fields
                 .iter()
-                .any(|(name, kind)| name == "key" && *kind == Kind::Label)
+                .find(|(name, kind)| name == "key" && matches!(kind, Kind::Label | Kind::GroupKey))
         {
+            let group_key = *key_kind == Kind::GroupKey;
             keys.iter()
-                .map(|key| format!("get_field(v.value, 'key') = {}", string(key)))
+                .map(|key| {
+                    let expected = if group_key {
+                        format!("__graphlake_gremlin_key({})", string(key))
+                    } else {
+                        string(key)
+                    };
+                    format!("get_field(v.value, 'key') = {expected}")
+                })
                 .collect()
         } else {
             Vec::new()
@@ -849,7 +898,28 @@ impl Traversers<'_> {
     fn endpoint(&mut self, source: bool, other: bool) -> Result<()> {
         let current = self.entity()?;
         ensure!(current.edge, "endpoint traversal requires edges");
-        let edge = &self.catalog.edges[&current.label];
+        let Some(edge) = self.catalog.edges.get(&current.label) else {
+            if let Some(node) = self.catalog.nodes.keys().next().cloned() {
+                let result = Entity::node(self.catalog, &node)?;
+                let selected = result
+                    .fields
+                    .iter()
+                    .map(|field| qualified("r", field))
+                    .collect::<Vec<_>>();
+                let carry = self.carry("l", Some(&result.identity("r")));
+                self.sql = format!(
+                    "SELECT {}{carry} FROM ({}) AS l CROSS JOIN {} AS r WHERE FALSE",
+                    selected.join(", "),
+                    self.sql,
+                    ident(&result.label)
+                );
+                self.labels.insert(result.label.clone());
+                self.entity = Some(result);
+            } else {
+                self.restrict("FALSE");
+            }
+            return Ok(());
+        };
         let end = if source { &edge.from } else { &edge.to };
         let result = Entity::node(self.catalog, &end.node)?;
         let keys = equal_keys("l", &end.columns, "r", &result.key);
@@ -981,9 +1051,42 @@ fn has_where_condition(field: &str, arg: &str) -> Result<String> {
     has_condition_inner(field, arg, true)
 }
 
+fn allows_null(expression: &opencypher::Expr) -> bool {
+    match &expression.kind {
+        ExprKind::Null => true,
+        ExprKind::FunctionCall {
+            name,
+            distinct: false,
+            args,
+        } => match name.0.trim_start_matches("P.") {
+            "eq" => matches!(args.as_slice(), [value] if matches!(value.kind, ExprKind::Null)),
+            "within" => {
+                let values = if let [
+                    opencypher::Expr {
+                        kind: ExprKind::List(values),
+                        ..
+                    },
+                ] = args.as_slice()
+                {
+                    values.as_slice()
+                } else {
+                    args.as_slice()
+                };
+                values
+                    .iter()
+                    .any(|value| matches!(value.kind, ExprKind::Null))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn has_condition_inner(field: &str, arg: &str, in_where: bool) -> Result<String> {
-    let test = condition_inner(field, arg, in_where)?;
-    Ok(if arg.eq_ignore_ascii_case("null") {
+    let expression = parse_expr(arg)?;
+    let allow_null = allows_null(&expression);
+    let test = condition_expr(field, expression, in_where)?;
+    Ok(if allow_null {
         test
     } else {
         format!("{field} IS NOT NULL AND ({test})")
@@ -999,7 +1102,10 @@ fn condition_in_where(field: &str, arg: &str) -> Result<String> {
 }
 
 fn condition_inner(field: &str, arg: &str, in_where: bool) -> Result<String> {
-    let expression = parse_expr(arg)?;
+    condition_expr(field, parse_expr(arg)?, in_where)
+}
+
+fn condition_expr(field: &str, expression: opencypher::Expr, in_where: bool) -> Result<String> {
     if let ExprKind::FunctionCall {
         name,
         distinct: false,
@@ -1096,4 +1202,137 @@ fn gremlin_compare(field: &str, op: &str, value: &str, direct_in_where: bool) ->
         "coalesce(__graphlake_cypher_compare({field}, {value}, {}), {unknown})",
         string(op)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_catalog() -> Catalog {
+        Catalog::parse_at(
+            r#"
+graph: gremlin_unit
+sources:
+  mem:
+    type: parquet
+    tables:
+      person: [person.parquet]
+      isolated: [isolated.parquet]
+      knows: [knows.parquet]
+nodes:
+  Person:
+    source: mem.person
+    key: [id]
+    properties: [name, score]
+  Isolated:
+    source: mem.isolated
+    key: [id]
+    properties: []
+edges:
+  knows:
+    source: mem.knows
+    key: [eid]
+    from:
+      node: Person
+      columns: [src]
+    to:
+      node: Person
+      columns: [dst]
+    properties: [weight]
+"#,
+            std::path::Path::new("test.yaml"),
+        )
+        .expect("valid test catalog")
+    }
+
+    #[test]
+    fn identity_uses_key_text_and_order_uses_gremlin_order() -> Result<()> {
+        let catalog = test_catalog();
+        let entity = Entity::node(&catalog, "Person")?;
+        let id_sql = entity.identity("v");
+        assert!(id_sql.contains("__graphlake_key_text("), "{id_sql}");
+        assert!(!id_sql.contains("CAST("), "{id_sql}");
+
+        let ordered = plan(&catalog, "g.V().hasLabel('Person').values('score').order()")?;
+        assert!(
+            ordered.sql.contains("__graphlake_gremlin_order("),
+            "{}",
+            ordered.sql
+        );
+        let extremum = plan(
+            &catalog,
+            "g.V().group().by('name').by(__.values('score').min()).unfold().select('value').order()",
+        )?;
+        assert!(
+            extremum.sql.contains("__graphlake_gremlin_order("),
+            "{}",
+            extremum.sql
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn has_null_predicates_omit_is_not_null_guard() -> Result<()> {
+        for expr in [
+            "null",
+            "(null)",
+            "P.eq(null)",
+            "P.within(null, 1)",
+            "P.within([null, 1])",
+        ] {
+            let sql = has_where_condition("v.\"score\"", expr)?;
+            assert!(
+                !sql.starts_with("v.\"score\" IS NOT NULL"),
+                "{expr} -> {sql}"
+            );
+        }
+        let neq = has_where_condition("v.\"score\"", "P.neq(null)")?;
+        assert!(neq.starts_with("v.\"score\" IS NOT NULL"), "{neq}");
+        Ok(())
+    }
+
+    #[test]
+    fn isolated_out_edges_and_group_at_keys_and_repeat_plans_compile() -> Result<()> {
+        let catalog = test_catalog();
+        // Isolated node has 0 outgoing edge types: outE().inV() must plan cleanly as empty edge->vertex.
+        let isolated = plan(&catalog, "g.V().hasLabel('Isolated').outE().inV()")?;
+        assert!(isolated.sql.contains("WHERE FALSE"), "{}", isolated.sql);
+
+        // Group @-key escaping in select and unfold().hasKey().
+        let grouped = plan(
+            &catalog,
+            "g.V().hasLabel('Person').groupCount().by('name').select('@alice')",
+        )?;
+        assert!(
+            grouped.sql.contains("__graphlake_gremlin_key('@alice')"),
+            "{}",
+            grouped.sql
+        );
+        let unfolded = plan(
+            &catalog,
+            "g.V().hasLabel('Person').groupCount().by('name').unfold().hasKey('@alice')",
+        )?;
+        assert!(
+            unfolded.sql.contains("__graphlake_gremlin_key('@alice')"),
+            "{}",
+            unfolded.sql
+        );
+
+        // Non-simple until(...) on single-label repeat must not leak variant struct.
+        let rep = plan(
+            &catalog,
+            "g.V(1).hasLabel('Person').repeat(__.out('knows')).until(__.out('knows').count().is(0))",
+        )?;
+        assert!(!rep.sql.contains("vertex_Person"), "{}", rep.sql);
+        #[cfg(feature = "admin")]
+        assert!(rep.graph_output.row_entity.is_some());
+
+        // Multi-scan steps inside repeat().until() must bypass WITH RECURSIVE.
+        let other = plan(
+            &catalog,
+            "g.V(1).hasLabel('Person').repeat(__.outE('knows').otherV()).until(__.has('id', 3))",
+        )?;
+        assert!(!other.sql.contains("WITH RECURSIVE"), "{}", other.sql);
+        Ok(())
+    }
 }

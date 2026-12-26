@@ -49,7 +49,9 @@ export default function BackupStatus({ visible }: { visible: boolean }) {
     const controller = new AbortController();
     setLoading(true);
     setError('');
-    api<BackupSnapshot>('/backups/status', { signal: controller.signal }).then(setData, cause => {
+    api<BackupSnapshot>('/backups/status', { signal: controller.signal }).then(value => {
+      if (!controller.signal.aborted) setData(value);
+    }, cause => {
       if (!controller.signal.aborted) setError(errorText(cause));
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);

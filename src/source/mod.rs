@@ -26,9 +26,9 @@ pub struct SourceVersion {
 
 // Preserve SourceVersion's public string interface and the on-disk labels.
 macro_rules! source_consistency {
-    ($($variant:ident => $label:literal),+ $(,)?) => {
+    ($($(#[$meta:meta])* $variant:ident => $label:literal),+ $(,)?) => {
         pub(crate) enum SourceConsistency {
-            $($variant,)+
+            $($(#[$meta])* $variant,)+
         }
 
         impl SourceConsistency {
@@ -56,6 +56,7 @@ macro_rules! source_consistency {
 source_consistency! {
     PinnedObject => "pinned object",
     PostgresRepeatableRead => "PostgreSQL repeatable read",
+    #[cfg_attr(not(feature = "admin"), allow(dead_code))]
     PostgresContent => "PostgreSQL relation content",
     MysqlRepeatableRead => "MySQL InnoDB repeatable read",
     MysqlStatement => "MySQL-compatible statement",
@@ -64,6 +65,8 @@ source_consistency! {
     Oracle => "Oracle read-only transaction",
     Sqlserver => "SQL Server statement",
     Mongodb => "MongoDB cursor",
+    Guance => "Guance live read",
+    Scopedb => "ScopeDB statement",
     Databricks => "Databricks statement",
     Iceberg => "Iceberg snapshot",
     Delta => "Delta version",
@@ -230,14 +233,42 @@ fn order_by(order: &[(String, bool)], ident: impl Fn(&str) -> String) -> String 
 }
 
 fn decimal128(value: &str, scale: i8) -> Result<i128> {
+    ensure!(scale >= 0, "unexpected negative decimal scale");
+    let scale = scale as usize;
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-    ensure!(fraction.len() <= scale as usize, "unexpected decimal scale");
+    let fraction = if fraction.len() > scale {
+        let trimmed = fraction.trim_end_matches('0');
+        ensure!(trimmed.len() <= scale, "unexpected decimal scale");
+        trimmed
+    } else {
+        fraction
+    };
     let scaled = format!(
         "{whole}{fraction}{:0<width$}",
         "",
-        width = scale as usize - fraction.len()
+        width = scale - fraction.len()
     );
     scaled
         .parse::<i128>()
         .context("value cannot be represented as Decimal128")
+}
+
+#[cfg(test)]
+mod decimal_tests {
+    use super::*;
+
+    #[test]
+    fn decimal128_trims_trailing_zeros_past_scale_and_rejects_precision_loss() -> Result<()> {
+        assert_eq!(decimal128("1.500", 2)?, 150);
+        assert_eq!(decimal128("1.000", 2)?, 100);
+        assert_eq!(decimal128("1.000", 0)?, 1);
+        assert_eq!(decimal128("-0.5000", 2)?, -50);
+        assert_eq!(decimal128("-0.000", 2)?, 0);
+        assert_eq!(decimal128("12.34", 2)?, 1234);
+        assert_eq!(decimal128("12.3", 2)?, 1230);
+        assert!(decimal128("1.501", 2).is_err());
+        assert!(decimal128("1.0001", 3).is_err());
+        assert!(decimal128("1.50x0", 2).is_err());
+        Ok(())
+    }
 }

@@ -174,6 +174,39 @@ pub(super) async fn prepare<'a, 'q>(
                 reservations.push(budget);
                 table
             }
+            Source::Guance(_) | Source::Scopedb(_) => {
+                let driver = source::warehouse::observability::Driver::open(
+                    source,
+                    scope.options.timeout,
+                    Arc::clone(&scope.runtime.memory_pool),
+                    Arc::clone(&scope.reads),
+                )?;
+                let result = driver
+                    .read(
+                        relation,
+                        &fields,
+                        scope.options.batch_size,
+                        Some(&scope.runtime.disk_manager),
+                        read.explain_only,
+                        None,
+                    )
+                    .await?;
+                versions.insert(
+                    reference.into(),
+                    SourceVersion {
+                        source: reference.into(),
+                        version: result.version,
+                        consistency: driver.consistency(),
+                    },
+                );
+                let (table, budget) = if read.explain_only {
+                    result.buffer.finish_schema(result.schema)?
+                } else {
+                    result.buffer.finish(result.schema, &scope.reads)?
+                };
+                reservations.push(budget);
+                table
+            }
             Source::Databricks { .. } => {
                 let driver = match databricks.entry(name) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),

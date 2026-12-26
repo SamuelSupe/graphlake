@@ -12,7 +12,7 @@ use datafusion::{
     logical_expr::Accumulator,
 };
 
-use super::super::encode_equivalence;
+use super::super::{FallbackEncoders, encode_equivalence_with};
 
 #[derive(Debug)]
 struct Entry {
@@ -35,6 +35,7 @@ pub(super) struct Distinct {
     order: Option<Arc<RowConverter>>,
     entries: AHashMap<Vec<u8>, Entry>,
     scratch: Vec<u8>,
+    encoders: FallbackEncoders,
     sequence: usize,
     heap_bytes: usize,
 }
@@ -46,6 +47,7 @@ impl Distinct {
             order,
             entries: AHashMap::new(),
             scratch: Vec::new(),
+            encoders: FallbackEncoders::default(),
             sequence: 0,
             heap_bytes: 0,
         }
@@ -53,7 +55,7 @@ impl Distinct {
 
     fn insert(&mut self, value: ScalarValue, order: &[u8]) -> Result<()> {
         self.scratch.clear();
-        encode_equivalence(value.clone(), &mut self.scratch)?;
+        encode_equivalence_with(value.clone(), &mut self.scratch, &mut self.encoders)?;
         if let Some(previous) = self.entries.get_mut(&self.scratch) {
             if order < previous.order.as_slice() {
                 self.heap_bytes -= previous.bytes();
@@ -120,12 +122,21 @@ impl Accumulator for Distinct {
         ) else {
             return exec_err!("invalid distinct collect state arrays");
         };
+        if values.len() != orders.len() {
+            return exec_err!("mismatched distinct collect state lengths");
+        }
         for index in 0..values.len() {
+            if values.is_null(index) || orders.is_null(index) {
+                continue;
+            }
             let values = values.value(index);
             let orders = orders.value(index);
             let Some(orders) = orders.as_any().downcast_ref::<BinaryArray>() else {
                 return exec_err!("invalid distinct collect sort keys");
             };
+            if values.len() != orders.len() {
+                return exec_err!("mismatched distinct collect entry lengths");
+            }
             for row in 0..values.len() {
                 self.insert(
                     ScalarValue::try_from_array(&values, row)?,

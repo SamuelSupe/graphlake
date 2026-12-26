@@ -44,7 +44,10 @@ impl Coordinator {
         let inputs = freshness::observe(app, &catalog).await;
         if let Some(proof) = &job.freshness {
             freshness::check(&proof.policy, &inputs, job.csr_generation.is_some())?;
-            if freshness::generations(&inputs) != proof.generations {
+            if (proof.policy.require_consistent_snapshot
+                && !proof.generations.values().all(Option::is_some))
+                || freshness::generations(&inputs) != proof.generations
+            {
                 return Err(freshness::conflict("查询期间本地副本代次已更新"));
             }
             if let Some(generation) = job.csr_generation {

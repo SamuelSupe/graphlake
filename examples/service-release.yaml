@@ -1,0 +1,52 @@
+graph: service_release
+sources:
+  guance:
+    type: guance
+    connection: RELEASE
+    tables:
+      service_errors:
+        query: "L::app:(count(*) AS error_count) {status = 'error'} BY service, env"
+        time_range: [1796940000000, 1796943600000]
+        columns:
+          - {name: workspace, data_type: Utf8, nullable: false}
+          - {name: service, data_type: Utf8, nullable: false}
+          - {name: env, data_type: Utf8, nullable: false}
+          - {name: window_start_ms, data_type: Int64, nullable: false}
+          - {name: window_end_ms, data_type: Int64, nullable: false}
+          - {name: error_count, data_type: Int64, nullable: false}
+  scopedb:
+    type: scopedb
+    connection: RELEASE
+    tables:
+      deployments:
+        query: |
+          FROM scopedb.public.deployments
+          WHERE workspace = 'wksp-demo' AND released_ms >= 1796940000000 AND released_ms <= 1796943600000
+          SELECT workspace, service, env, deployment_id, version, released_ms
+        columns:
+          - {name: workspace, data_type: Utf8, nullable: false}
+          - {name: service, data_type: Utf8, nullable: false}
+          - {name: env, data_type: Utf8, nullable: false}
+          - {name: deployment_id, data_type: Utf8, nullable: false}
+          - {name: version, data_type: Utf8, nullable: false}
+          - {name: released_ms, data_type: Int64, nullable: false}
+nodes:
+  Service: {source: guance.services, key: [workspace, service], properties: [uuid]}
+  Team:
+    inputs: [{table: guance.services, where: [{column: team, op: is_not_null}]}]
+    key: [workspace, team]
+  Deployment: {source: scopedb.deployments, key: [workspace, deployment_id], properties: [service, env, version, released_ms]}
+  ErrorWindow: {source: guance.service_errors, key: [workspace, service, env, window_start_ms, window_end_ms], properties: [error_count]}
+edges:
+  OwnedBy:
+    inputs: [{table: guance.services, where: [{column: team, op: is_not_null}]}]
+    from: {node: Service, columns: [workspace, service]}
+    to: {node: Team, columns: [workspace, team]}
+  ReleasedTo:
+    source: scopedb.deployments
+    from: {node: Deployment, columns: [workspace, deployment_id]}
+    to: {node: Service, columns: [workspace, service]}
+  Affects:
+    source: guance.service_errors
+    from: {node: ErrorWindow, columns: [workspace, service, env, window_start_ms, window_end_ms]}
+    to: {node: Service, columns: [workspace, service]}

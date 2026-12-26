@@ -31,7 +31,10 @@ use datafusion::{
 };
 use futures::TryStreamExt;
 
-use super::{super::encode_equivalence, Files, Store};
+use super::{
+    super::{FallbackEncoders, encode_equivalence_with},
+    Files, Store,
+};
 
 pub(super) fn finish(store: Arc<Store>, files: Files, ty: &DataType) -> Result<ScalarValue> {
     let output = if let Ok(handle) = tokio::runtime::Handle::try_current()
@@ -307,6 +310,7 @@ impl PartitionStream for Runs {
                     let batch = batch?;
                     let values = batch.column(0).as_any().downcast_ref::<ListArray>().expect("collect values");
                     let orders = batch.column(1).as_any().downcast_ref::<ListArray>().expect("collect order");
+                    let mut encoders = FallbackEncoders::default();
                     for row in 0..batch.num_rows() {
                         let values = values.value(row);
                         let orders = orders.value(row);
@@ -323,7 +327,11 @@ impl PartitionStream for Runs {
                                 let mut keys = BinaryBuilder::new();
                                 for i in 0..len {
                                     key.clear();
-                                    encode_equivalence(ScalarValue::try_from_array(&columns[2], i)?, &mut key)?;
+                                    encode_equivalence_with(
+                                        ScalarValue::try_from_array(&columns[2], i)?,
+                                        &mut key,
+                                        &mut encoders,
+                                    )?;
                                     keys.append_value(&key);
                                 }
                                 columns.push(Arc::new(keys.finish()));

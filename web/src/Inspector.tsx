@@ -48,7 +48,7 @@ export function ListField({ label, items, change, reorder = false, columns, cont
   </div>;
 }
 
-export function Inspector({ model, selected, edit, select, openYaml, columns, id, yaml, invalid, onRemove, getColumns, rememberColumns }: {
+export function Inspector({ model, selected, edit, select, openYaml, columns, id, yaml, invalid, onRemove, getColumns, rememberColumns, canConfigure = true, canPreview = true }: {
   model: Model;
   id: string;
   yaml: string;
@@ -61,6 +61,8 @@ export function Inspector({ model, selected, edit, select, openYaml, columns, id
   onRemove: () => void;
   getColumns: (table: string) => Column[] | undefined;
   rememberColumns: (selection: TableSelection) => void;
+  canConfigure?: boolean;
+  canPreview?: boolean;
 }) {
   const { section, name } = selected;
   const item = model[section][name];
@@ -104,20 +106,20 @@ export function Inspector({ model, selected, edit, select, openYaml, columns, id
 
   return <>
     <div className="inspector-title"><small>{section === 'sources' ? sourceLabel(source) : kind}</small>
-      <h2>{name}<button className="icon-button" aria-label={t('重命名{0}', kind)} onClick={() => setRenaming(true)}><Pencil size={16} /></button></h2>
+      <h2>{name}<button className="icon-button" disabled={section === 'sources' && !canConfigure} aria-label={t('重命名{0}', kind)} onClick={() => setRenaming(true)}><Pencil size={16} /></button></h2>
     </div>
     {section === 'sources' ? <div className="inspector-section">
-      <SourceConfig modelId={id} type={source} item={item} path={path} edit={edit} openYaml={openYaml} />
-      <button className="button" onClick={() => setBrowseSource(true)}>{t('浏览表与字段')}</button>
+      <SourceConfig modelId={id} type={source} item={item} path={path} edit={edit} openYaml={openYaml} readOnly={!canConfigure} canPreview={canPreview} />
+      <button className="button" disabled={!canConfigure && source !== 'guance' && source !== 'scopedb'} onClick={() => setBrowseSource(true)}>{t('浏览表与字段')}</button>
       <details className="form-disclosure"><summary>{t('数据源操作')}</summary><div className="form-fields">
-        <button className="button danger" disabled={references.length > 0} onClick={onRemove}><Trash2 size={16} />{t('删除数据源')}</button>
+        <button className="button danger" disabled={!canConfigure || references.length > 0} onClick={onRemove}><Trash2 size={16} />{t('删除数据源')}</button>
         {!!references.length && <p className="muted small">{t('先替换以下类型的来源表：{0}', references.join(t('、')))}</p>}
       </div></details>
-      {browseSource && <SourceBrowser id={id} yaml={yaml} model={model} fixedSource={name} close={() => setBrowseSource(false)} />}
+      {browseSource && <SourceBrowser id={id} yaml={yaml} model={model} fixedSource={name} canBrowse={canConfigure} close={() => setBrowseSource(false)} />}
     </div> : <>
       <section className="inspector-section"><h3 tabIndex={-1} {...mappingControl(invalid, id, 'mapping')}>{t('数据映射')}</h3>
         <MappingInputs id={id} yaml={yaml} model={model} item={item} path={path} logical={logical} edit={edit}
-          getColumns={getColumns} onColumns={rememberColumns} invalid={invalid} />
+          getColumns={getColumns} onColumns={rememberColumns} invalid={invalid} canBrowse={canConfigure} />
         <datalist id={id + '-known-tables'}>{Object.entries(model.sources).flatMap(([alias, source]) => Object.keys(record(source.tables)).map(table =>
           <option key={alias + '.' + table} value={alias + '.' + table} />,
         ))}</datalist>

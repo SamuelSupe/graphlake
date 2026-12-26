@@ -612,30 +612,8 @@ async fn bind_label(
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .context("invalid key count")?;
-            if let Some(row) = counts.values().iter().position(|count| *count != 1) {
-                let key = label
-                    .keys
-                    .iter()
-                    .map(|field| {
-                        let index = schema.index_of(field)?;
-                        Ok(format!(
-                            "{field}={}",
-                            ScalarValue::try_from_array(batch.column(index), row)?
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()?
-                    .join(", ");
-                let sources = if mapping.inputs.is_empty() {
-                    mapping.source.to_owned()
-                } else {
-                    mapping
-                        .inputs
-                        .iter()
-                        .map(|input| input.table.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                anyhow::bail!("conflicting records for {name} ({key}) in {sources}");
+            if counts.values().iter().any(|count| *count != 1) {
+                anyhow::bail!("conflicting records for {name}");
             }
             let batch = datafusion::arrow::array::RecordBatch::try_new(
                 Arc::clone(&schema),

@@ -247,6 +247,7 @@ fn single(
             Clause::Unwind(unwind) => {
                 let mut bindings = MatchPlan::new(catalog);
                 bindings.call_imports = extensions.call_imports.clone();
+                bindings.shortest = extensions.all_shortest.clone();
                 right.bind(&mut bindings);
                 super::unwind_stage(catalog, unwind, Some(right), bindings, state, None, None)?.0
             }
@@ -295,6 +296,7 @@ fn single(
 
     let mut bindings = MatchPlan::new(catalog);
     bindings.call_imports = extensions.call_imports.clone();
+    bindings.shortest = extensions.all_shortest.clone();
     right.bind(&mut bindings);
     let mut fields = vec![qualified("l", &key)];
     let mut group = vec![qualified("l", &key)];
@@ -608,6 +610,7 @@ pub(super) fn project_with(
 ) -> Result<Stage> {
     let mut bindings = MatchPlan::new(catalog);
     bindings.call_imports = extensions.call_imports.clone();
+    bindings.shortest = extensions.all_shortest.clone();
     input.bind(&mut bindings);
     let mut body = with.body.clone();
     let paged = body.skip.is_some() || body.limit.is_some();
@@ -625,6 +628,7 @@ pub(super) fn project_with(
         empty_body.order_by.clear();
         let mut empty_bindings = MatchPlan::new(catalog);
         empty_bindings.call_imports = extensions.call_imports.clone();
+        empty_bindings.shortest = extensions.all_shortest.clone();
         input.bind(&mut empty_bindings);
         let result = empty_bindings
             .project(

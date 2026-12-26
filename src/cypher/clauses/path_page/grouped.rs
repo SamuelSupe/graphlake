@@ -2,7 +2,6 @@ use super::output_name;
 use crate::cypher::clauses::batch_call::has_aggregate;
 use opencypher::{
     Clause, Expr, ExprKind, Return, ReturnBody, ReturnItem, SingleQuery, Variable, Visitor, With,
-    walk_expr,
 };
 use std::collections::BTreeSet;
 
@@ -288,7 +287,7 @@ impl Visitor for Read<'_> {
                     "id" | "elementid" | "type" | "count"
                 ) && matches!(args.as_slice(), [arg] if is_edge(arg, self.edges)) => {}
             _ if is_edge(expr, self.edges) => self.full = true,
-            _ => walk_expr(self, expr),
+            _ => crate::cypher::walk_cypher_expr(self, expr),
         }
     }
 }
@@ -304,7 +303,7 @@ impl Visitor for Used<'_> {
         match &expr.kind {
             ExprKind::Variable(var) if var.0 == self.name => self.found = true,
             ExprKind::Property { key, .. } if key.0 == self.key => self.found = true,
-            _ => walk_expr(self, expr),
+            _ => crate::cypher::walk_cypher_expr(self, expr),
         }
     }
 }

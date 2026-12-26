@@ -166,15 +166,23 @@ pub(super) fn check(policy: &FreshnessPolicy, inputs: &[Observation], csr: bool)
     if policy.require_current_csr && !csr {
         return Err(conflict("查询需要已追平当前本地代次的 CSR"));
     }
+    if policy.require_consistent_snapshot && inputs.iter().any(|table| table.generation.is_none()) {
+        return Err(conflict("本地副本代次缺失，无法验证一致快照"));
+    }
     if policy.max_observation_age_seconds.is_some()
         || policy.max_reconciliation_age_seconds.is_some()
     {
         if inputs.is_empty() {
             return Err(conflict("模型没有可验证观察时间和对账时间的本地副本"));
         }
+        let current = now();
+        const FUTURE_SKEW_MS: u64 = 60_000;
         let outside = |limit: Option<u64>, at: Option<u64>| {
             limit.is_some_and(|limit| {
-                at.is_none_or(|at| at > now() || now().saturating_sub(at) > limit * 1000)
+                at.is_none_or(|at| {
+                    at > current.saturating_add(FUTURE_SKEW_MS)
+                        || current.saturating_sub(at) > limit.saturating_mul(1000)
+                })
             })
         };
         for table in inputs {
@@ -234,4 +242,64 @@ pub(super) async fn recheck(
         return Err(conflict("查询期间模型或本地副本代次已更新"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(
+        generation: Option<&str>,
+        observed_at_ms: Option<u64>,
+        reconciled_at_ms: Option<u64>,
+    ) -> Observation {
+        Observation {
+            source: "local.events".into(),
+            location: "local-table://events".into(),
+            generation: generation.map(str::to_owned),
+            result_generation: None,
+            observed_at_ms,
+            observation_finished_at_ms: observed_at_ms,
+            reconciled_at_ms,
+            deletion_capture: "reconciliation",
+            last_status: Some("succeeded".into()),
+        }
+    }
+
+    #[test]
+    fn check_allows_bounded_future_clock_skew_and_rejects_excessive_skew() {
+        let current = now();
+        let policy = FreshnessPolicy {
+            max_observation_age_seconds: Some(60),
+            max_reconciliation_age_seconds: Some(120),
+            ..Default::default()
+        };
+        let within_skew = vec![sample(
+            Some("gen-1"),
+            Some(current + 15_000),
+            Some(current + 15_000),
+        )];
+        assert!(check(&policy, &within_skew, false).is_ok());
+
+        let beyond_skew = vec![sample(
+            Some("gen-1"),
+            Some(current + 120_000),
+            Some(current),
+        )];
+        assert!(check(&policy, &beyond_skew, false).is_err());
+    }
+
+    #[test]
+    fn check_rejects_missing_generation_for_consistent_snapshot() {
+        let policy = FreshnessPolicy {
+            require_consistent_snapshot: true,
+            ..Default::default()
+        };
+        assert!(check(&policy, &[], false).is_ok());
+        let missing = vec![sample(None, Some(now()), Some(now()))];
+        let err = check(&policy, &missing, false).unwrap_err();
+        assert_eq!(err.code, "freshness_required");
+        let present = vec![sample(Some("gen-1"), Some(now()), Some(now()))];
+        assert!(check(&policy, &present, false).is_ok());
+    }
 }

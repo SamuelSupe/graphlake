@@ -1,6 +1,6 @@
 use opencypher::{
     CallKind, Clause, Expr, ExprKind, Query, ReturnBody, ReturnItem, SingleQuery, Span, Variable,
-    Visitor, With, walk_expr,
+    Visitor, With,
 };
 
 pub(super) const COUNT_SIZE: &str = "__graphlake_collect_size";
@@ -187,7 +187,7 @@ fn references(expr: &Expr, name: &str) -> bool {
             if matches!(&expr.kind, ExprKind::Variable(var) if var.0 == self.0) {
                 self.1 = true;
             } else if !self.1 {
-                walk_expr(self, expr);
+                super::walk_cypher_expr(self, expr);
             }
         }
     }

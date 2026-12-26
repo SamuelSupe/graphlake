@@ -1,11 +1,21 @@
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
+use datafusion::execution::memory_pool::MemoryReservation;
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 use rustc_hash::FxHashMap;
 
 use super::{Node2VecOptions, graph::Graph};
 use crate::engine::QueryScope;
+
+const MAX_WALK_LENGTH: usize = 256;
+const MAX_WALKS_PER_NODE: usize = 64;
+const MAX_WINDOW: usize = 32;
+const MAX_EPOCHS: usize = 50;
+const MAX_NEGATIVE_SAMPLES: usize = 64;
+const MIN_BIAS: f64 = 1e-6;
+const MAX_BIAS: f64 = 1e6;
+const MAX_REJECTIONS: usize = 64;
 
 const SIGMOID_SIZE: usize = 1024;
 const MAX_EXP: f32 = 8.0;
@@ -63,9 +73,9 @@ impl AliasTable {
         let mut scaled = Vec::with_capacity(n);
         let mut small = Vec::new();
         let mut large = Vec::new();
-        let scale = n as f64 / total;
         for (i, &w) in weights.iter().enumerate() {
-            let s = w * scale;
+            // Divide by total before multiplying by n so tiny positive totals cannot overflow to Inf/NaN.
+            let s = (w / total) * n as f64;
             scaled.push(s);
             if s < 1.0 {
                 small.push(i);
@@ -148,12 +158,12 @@ impl EdgeSampler {
                     continue;
                 }
                 has_positive[u] = true;
-                let scale = deg as f64 / total;
                 scaled.clear();
                 small.clear();
                 large.clear();
                 for (i, &w) in ws.iter().enumerate() {
-                    let s = w * scale;
+                    // Divide by total before multiplying by deg so tiny positive totals cannot overflow to Inf/NaN.
+                    let s = (w / total) * deg as f64;
                     scaled.push(s);
                     alias[start + i] = i as u32;
                     if s < 1.0 {
@@ -208,6 +218,7 @@ impl EdgeSampler {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn step(
         &self,
         previous: Option<u32>,
@@ -216,6 +227,7 @@ impl EdgeSampler {
         inv_q: f64,
         max_bias: f64,
         biased: bool,
+        adj_weights: &[f64],
         rng: &mut SmallRng,
         check: &impl Fn() -> Result<()>,
     ) -> Result<Option<u32>> {
@@ -229,8 +241,7 @@ impl EdgeSampler {
         let prev_slice =
             &self.targets[self.offsets[prev as usize]..self.offsets[prev as usize + 1]];
         let check_q = (inv_q - 1.0).abs() > 0.0;
-        let mut attempts = 0usize;
-        loop {
+        for _ in 0..MAX_REJECTIONS {
             let cand = self.sample_unbiased(cur, rng);
             let mult = if cand == prev {
                 inv_p
@@ -242,11 +253,87 @@ impl EdgeSampler {
             if mult >= max_bias || rng.random::<f64>() * max_bias < mult {
                 return Ok(Some(cand));
             }
-            attempts += 1;
-            if attempts.is_multiple_of(1024) {
-                check()?;
+        }
+        check()?;
+        Ok(Some(self.sample_biased_exact(
+            cur,
+            prev,
+            inv_p,
+            inv_q,
+            check_q,
+            prev_slice,
+            adj_weights,
+            rng,
+        )))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sample_biased_exact(
+        &self,
+        cur: usize,
+        prev: u32,
+        inv_p: f64,
+        inv_q: f64,
+        check_q: bool,
+        prev_slice: &[u32],
+        adj_weights: &[f64],
+        rng: &mut SmallRng,
+    ) -> u32 {
+        let start = self.offsets[cur];
+        let end = self.offsets[cur + 1];
+        let max_w = if self.weighted {
+            adj_weights[start..end]
+                .iter()
+                .copied()
+                .fold(0.0_f64, f64::max)
+        } else {
+            1.0
+        };
+        let mut total = 0.0_f64;
+        let mut last_pos = self.targets[start];
+        for idx in start..end {
+            let w = if self.weighted { adj_weights[idx] } else { 1.0 };
+            if w <= 0.0 {
+                continue;
+            }
+            let cand = self.targets[idx];
+            let mult = if cand == prev {
+                inv_p
+            } else if check_q && prev_slice.binary_search(&cand).is_err() {
+                inv_q
+            } else {
+                1.0
+            };
+            let eff = (w / max_w) * mult;
+            if eff > 0.0 {
+                total += eff;
+                last_pos = cand;
             }
         }
+        let target = rng.random::<f64>() * total;
+        let mut acc = 0.0_f64;
+        for idx in start..end {
+            let w = if self.weighted { adj_weights[idx] } else { 1.0 };
+            if w <= 0.0 {
+                continue;
+            }
+            let cand = self.targets[idx];
+            let mult = if cand == prev {
+                inv_p
+            } else if check_q && prev_slice.binary_search(&cand).is_err() {
+                inv_q
+            } else {
+                1.0
+            };
+            let eff = (w / max_w) * mult;
+            if eff > 0.0 {
+                acc += eff;
+                if acc > target {
+                    return cand;
+                }
+            }
+        }
+        last_pos
     }
 }
 
@@ -255,6 +342,26 @@ impl Node2VecOptions {
         ensure!(
             self.dimensions <= 1024,
             "Node2Vec supports at most 1024 dimensions"
+        );
+        ensure!(
+            self.walk_length <= MAX_WALK_LENGTH,
+            "Node2Vec supports walk_length at most {MAX_WALK_LENGTH}"
+        );
+        ensure!(
+            self.walks_per_node <= MAX_WALKS_PER_NODE,
+            "Node2Vec supports walks_per_node at most {MAX_WALKS_PER_NODE}"
+        );
+        ensure!(
+            self.window <= MAX_WINDOW,
+            "Node2Vec supports window at most {MAX_WINDOW}"
+        );
+        ensure!(
+            self.epochs <= MAX_EPOCHS,
+            "Node2Vec supports epochs at most {MAX_EPOCHS}"
+        );
+        ensure!(
+            self.negative_samples <= MAX_NEGATIVE_SAMPLES,
+            "Node2Vec supports negative_samples at most {MAX_NEGATIVE_SAMPLES}"
         );
         ensure!(
             self.dimensions > 0
@@ -266,17 +373,24 @@ impl Node2VecOptions {
             "Node2Vec needs positive dimensions, walk counts, window, epochs and negative samples"
         );
         ensure!(
-            [self.return_bias, self.explore_bias, self.learning_rate]
+            [self.return_bias, self.explore_bias]
                 .into_iter()
-                .all(|value| value.is_finite() && value > 0.0),
-            "Node2Vec biases and learning rate must be finite and positive"
+                .all(|value| value.is_finite() && (MIN_BIAS..=MAX_BIAS).contains(&value)),
+            "Node2Vec return_bias and explore_bias must be finite and within {MIN_BIAS}..={MAX_BIAS}"
         );
         ensure!(
-            self.learning_rate <= 1.0,
-            "Node2Vec learning rate must be at most one"
+            self.learning_rate.is_finite() && self.learning_rate > 0.0 && self.learning_rate <= 1.0,
+            "Node2Vec learning rate must be finite, positive and at most one"
         );
         Ok(())
     }
+}
+
+fn worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(1)
+        .min(16)
 }
 
 pub(super) fn train(
@@ -284,6 +398,7 @@ pub(super) fn train(
     options: Node2VecOptions,
     scope: &QueryScope,
     stop: &crate::CancellationToken,
+    budget: &MemoryReservation,
 ) -> Result<Vec<f32>> {
     let check = || {
         ensure!(!stop.is_cancelled(), "query cancelled");
@@ -323,19 +438,27 @@ pub(super) fn train(
     let biased =
         (options.return_bias - 1.0).abs() > 0.0 || (options.explore_bias - 1.0).abs() > 0.0;
 
-    let threads = std::thread::available_parallelism()
-        .map(|p| p.get())
-        .unwrap_or(1)
-        .min(16);
+    let threads = worker_threads();
     let use_parallel = threads > 1 && vertices >= 256;
     let dense_limit = (scope.options.memory_bytes / 4).min(64 * 1024 * 1024);
     let per_thread_dense_bytes = size.saturating_mul(2 * std::mem::size_of::<f32>());
-    let dense_threads = if per_thread_dense_bytes > 0 {
+    let mut dense_threads = if per_thread_dense_bytes > 0 {
         (dense_limit / per_thread_dense_bytes).min(threads)
     } else {
         0
     };
-    let use_dense_parallel = use_parallel && dense_threads >= 2;
+    let dense_budget = budget.new_empty();
+    let mut use_dense_parallel = false;
+    if use_parallel {
+        while dense_threads >= 2 {
+            let needed = dense_threads.saturating_mul(per_thread_dense_bytes);
+            if dense_budget.try_grow(needed).is_ok() {
+                use_dense_parallel = true;
+                break;
+            }
+            dense_threads /= 2;
+        }
+    }
 
     let mut dense_bufs: Vec<(Vec<f32>, Vec<f32>)> = if use_dense_parallel {
         (0..dense_threads)
@@ -351,18 +474,27 @@ pub(super) fn train(
         if !use_parallel {
             let mut walk = Vec::with_capacity(options.walk_length);
             let mut neu1e = vec![0.0_f32; dim];
-            let mut steps = 0usize;
             for start in 0..vertices {
                 let mut vrng =
                     SmallRng::seed_from_u64(mix_seed(options.seed, epoch as u64, start as u64));
                 for _ in 0..options.walks_per_node {
+                    check()?;
                     walk.clear();
                     walk.push(start as u32);
                     while walk.len() < options.walk_length {
                         let prev = walk.len().checked_sub(2).map(|i| walk[i]);
                         let cur = *walk.last().unwrap();
-                        let Some(next) = sampler
-                            .step(prev, cur, inv_p, inv_q, max_bias, biased, &mut vrng, &check)?
+                        let Some(next) = sampler.step(
+                            prev,
+                            cur,
+                            inv_p,
+                            inv_q,
+                            max_bias,
+                            biased,
+                            &graph.adj_weights,
+                            &mut vrng,
+                            &check,
+                        )?
                         else {
                             break;
                         };
@@ -381,11 +513,8 @@ pub(super) fn train(
                         neg_table.as_ref(),
                         &mut vrng,
                         lut,
-                    );
-                    steps += 1;
-                    if steps.is_multiple_of(256) {
-                        check()?;
-                    }
+                        &check,
+                    )?;
                 }
             }
             continue;
@@ -402,6 +531,7 @@ pub(super) fn train(
                 let input_ref = &input;
                 let output_ref = &output;
                 let sampler_ref = &sampler;
+                let adj_weights_ref = &graph.adj_weights;
                 let neg_ref = neg_table.as_ref();
                 let mut errors: Vec<Result<()>> = Vec::with_capacity(dense_threads);
                 std::thread::scope(|s| {
@@ -419,22 +549,27 @@ pub(super) fn train(
                             d_out.fill(0.0);
                             let mut walk = Vec::with_capacity(options.walk_length);
                             for start in lo..hi {
-                                if (start - lo).is_multiple_of(32) {
-                                    check()?;
-                                }
                                 let mut vrng = SmallRng::seed_from_u64(mix_seed(
                                     options.seed,
                                     epoch as u64,
                                     start as u64,
                                 ));
                                 for _ in 0..options.walks_per_node {
+                                    check()?;
                                     walk.clear();
                                     walk.push(start as u32);
                                     while walk.len() < options.walk_length {
                                         let prev = walk.len().checked_sub(2).map(|i| walk[i]);
                                         let cur = *walk.last().unwrap();
                                         let Some(next) = sampler_ref.step(
-                                            prev, cur, inv_p, inv_q, max_bias, biased, &mut vrng,
+                                            prev,
+                                            cur,
+                                            inv_p,
+                                            inv_q,
+                                            max_bias,
+                                            biased,
+                                            adj_weights_ref,
+                                            &mut vrng,
                                             &check,
                                         )?
                                         else {
@@ -456,7 +591,8 @@ pub(super) fn train(
                                         neg_ref,
                                         &mut vrng,
                                         lut,
-                                    );
+                                        &check,
+                                    )?;
                                 }
                             }
                             Ok(())
@@ -503,11 +639,12 @@ pub(super) fn train(
             let batch_end = (batch_start + batch_vertices).min(vertices);
             let batch_len = batch_end - batch_start;
             let chunk = batch_len.div_ceil(threads);
-            let mut thread_deltas: Vec<Result<(SparseDelta, SparseDelta)>> =
+            let mut thread_deltas: Vec<Result<(SparseDelta, SparseDelta, MemoryReservation)>> =
                 Vec::with_capacity(threads);
             let input_ref = &input;
             let output_ref = &output;
             let sampler_ref = &sampler;
+            let adj_weights_ref = &graph.adj_weights;
             let neg_ref = neg_table.as_ref();
             std::thread::scope(|s| {
                 let mut handles = Vec::with_capacity(threads);
@@ -517,68 +654,80 @@ pub(super) fn train(
                     if lo >= hi {
                         break;
                     }
-                    handles.push(s.spawn(move || -> Result<(SparseDelta, SparseDelta)> {
-                        let mut d_in = SparseDelta::new(dim);
-                        let mut d_out = SparseDelta::new(dim);
-                        let mut walk = Vec::with_capacity(options.walk_length);
-                        let mut neu1e = vec![0.0_f32; dim];
-                        for start in lo..hi {
-                            if (start - lo).is_multiple_of(32) {
-                                check()?;
-                            }
-                            let mut vrng = SmallRng::seed_from_u64(mix_seed(
-                                options.seed,
-                                epoch as u64,
-                                start as u64,
-                            ));
-                            for _ in 0..options.walks_per_node {
-                                walk.clear();
-                                walk.push(start as u32);
-                                while walk.len() < options.walk_length {
-                                    let prev = walk.len().checked_sub(2).map(|i| walk[i]);
-                                    let cur = *walk.last().unwrap();
-                                    let Some(next) = sampler_ref.step(
-                                        prev, cur, inv_p, inv_q, max_bias, biased, &mut vrng,
+                    let worker_budget = budget.new_empty();
+                    handles.push(s.spawn(
+                        move || -> Result<(SparseDelta, SparseDelta, MemoryReservation)> {
+                            let mut d_in = SparseDelta::new(dim);
+                            let mut d_out = SparseDelta::new(dim);
+                            let mut walk = Vec::with_capacity(options.walk_length);
+                            let mut neu1e = vec![0.0_f32; dim];
+                            for start in lo..hi {
+                                let mut vrng = SmallRng::seed_from_u64(mix_seed(
+                                    options.seed,
+                                    epoch as u64,
+                                    start as u64,
+                                ));
+                                for _ in 0..options.walks_per_node {
+                                    check()?;
+                                    walk.clear();
+                                    walk.push(start as u32);
+                                    while walk.len() < options.walk_length {
+                                        let prev = walk.len().checked_sub(2).map(|i| walk[i]);
+                                        let cur = *walk.last().unwrap();
+                                        let Some(next) = sampler_ref.step(
+                                            prev,
+                                            cur,
+                                            inv_p,
+                                            inv_q,
+                                            max_bias,
+                                            biased,
+                                            adj_weights_ref,
+                                            &mut vrng,
+                                            &check,
+                                        )?
+                                        else {
+                                            break;
+                                        };
+                                        walk.push(next);
+                                    }
+                                    sgd_walk_delta(
+                                        &walk,
+                                        input_ref,
+                                        output_ref,
+                                        &mut d_in,
+                                        &mut d_out,
+                                        &mut neu1e,
+                                        dim,
+                                        options.window,
+                                        options.negative_samples,
+                                        lr,
+                                        vertices,
+                                        neg_ref,
+                                        &mut vrng,
+                                        lut,
                                         &check,
-                                    )?
-                                    else {
-                                        break;
-                                    };
-                                    walk.push(next);
+                                        &worker_budget,
+                                    )?;
                                 }
-                                sgd_walk_delta(
-                                    &walk,
-                                    input_ref,
-                                    output_ref,
-                                    &mut d_in,
-                                    &mut d_out,
-                                    &mut neu1e,
-                                    dim,
-                                    options.window,
-                                    options.negative_samples,
-                                    lr,
-                                    vertices,
-                                    neg_ref,
-                                    &mut vrng,
-                                    lut,
-                                );
                             }
-                        }
-                        Ok((d_in, d_out))
-                    }));
+                            Ok((d_in, d_out, worker_budget))
+                        },
+                    ));
                 }
                 for h in handles {
                     thread_deltas.push(h.join().expect("Node2Vec worker panic"));
                 }
             });
             for res in thread_deltas {
-                let (d_in, d_out) = res?;
+                let (d_in, d_out, _worker_budget) = res?;
                 d_in.apply(&mut input);
                 d_out.apply(&mut output);
             }
         }
     }
 
+    drop(dense_bufs);
+    drop(dense_budget);
     ensure!(
         input.iter().all(|value| value.is_finite()),
         "Node2Vec produced non-finite embeddings"
@@ -586,15 +735,38 @@ pub(super) fn train(
     Ok(input)
 }
 
-pub(super) fn workspace(vertices: usize, options: Node2VecOptions) -> usize {
+pub(super) fn workspace(
+    vertices: usize,
+    edges: usize,
+    unweighted: bool,
+    options: Node2VecOptions,
+) -> usize {
+    let threads = worker_threads();
+    let sampler_edge_bytes = if unweighted {
+        std::mem::size_of::<u32>()
+    } else {
+        2 * std::mem::size_of::<u32>() + std::mem::size_of::<f32>()
+    };
     vertices
         .saturating_mul(options.dimensions)
         .saturating_mul(2 * std::mem::size_of::<f32>())
-        .saturating_add(vertices.saturating_mul(2 * std::mem::size_of::<f64>()))
+        .saturating_add(vertices.saturating_mul(
+            2 * std::mem::size_of::<f64>()
+                + std::mem::size_of::<usize>()
+                + std::mem::size_of::<bool>(),
+        ))
+        .saturating_add(edges.saturating_mul(sampler_edge_bytes))
         .saturating_add(
-            options
-                .walk_length
-                .saturating_mul(std::mem::size_of::<usize>()),
+            threads.saturating_mul(
+                options
+                    .walk_length
+                    .saturating_mul(std::mem::size_of::<u32>())
+                    .saturating_add(
+                        options
+                            .dimensions
+                            .saturating_mul(std::mem::size_of::<f32>()),
+                    ),
+            ),
         )
 }
 
@@ -616,11 +788,15 @@ impl SparseDelta {
     }
 
     #[inline]
-    fn slice_mut(&mut self, vertex: u32) -> &mut [f32] {
+    fn slice_mut(&mut self, vertex: u32, budget: &MemoryReservation) -> Result<&mut [f32]> {
         let dim = self.dim;
         let offset = match self.index.get(&vertex) {
             Some(&off) => off,
             None => {
+                budget.try_grow(
+                    dim.saturating_mul(std::mem::size_of::<f32>())
+                        .saturating_add(32),
+                )?;
                 let off = self.values.len();
                 self.index.insert(vertex, off);
                 self.keys.push(vertex);
@@ -628,7 +804,7 @@ impl SparseDelta {
                 off
             }
         };
-        &mut self.values[offset..offset + dim]
+        Ok(&mut self.values[offset..offset + dim])
     }
 
     fn apply(self, target: &mut [f32]) {
@@ -687,7 +863,9 @@ fn sgd_walk_dense(
     neg_table: Option<&AliasTable>,
     rng: &mut SmallRng,
     lut: &[f32; SIGMOID_SIZE],
-) {
+    check: &impl Fn() -> Result<()>,
+) -> Result<()> {
+    let mut ops = 0usize;
     for (pos, &center) in walk.iter().enumerate() {
         let lo = pos.saturating_sub(window);
         let hi = (pos + window + 1).min(walk.len());
@@ -705,6 +883,10 @@ fn sgd_walk_dense(
                 let dr = &mut d_out[r_off..r_off + dim];
                 axpy2_f32(dl, dr, right, left, g);
             }
+            ops += 1;
+            if ops.is_multiple_of(1024) {
+                check()?;
+            }
             for _ in 0..negative_samples {
                 let target = match neg_table {
                     Some(t) => t.sample(rng) as u32,
@@ -717,9 +899,14 @@ fn sgd_walk_dense(
                     let dr = &mut d_out[r_off..r_off + dim];
                     axpy2_f32(dl, dr, right, left, g);
                 }
+                ops += 1;
+                if ops.is_multiple_of(1024) {
+                    check()?;
+                }
             }
         }
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -736,7 +923,9 @@ fn sgd_walk_inplace(
     neg_table: Option<&AliasTable>,
     rng: &mut SmallRng,
     lut: &[f32; SIGMOID_SIZE],
-) {
+    check: &impl Fn() -> Result<()>,
+) -> Result<()> {
+    let mut ops = 0usize;
     for (pos, &center) in walk.iter().enumerate() {
         let lo = pos.saturating_sub(window);
         let hi = (pos + window + 1).min(walk.len());
@@ -757,6 +946,10 @@ fn sgd_walk_inplace(
                     *r += g * l;
                 }
             }
+            ops += 1;
+            if ops.is_multiple_of(1024) {
+                check()?;
+            }
             for _ in 0..negative_samples {
                 let target = match neg_table {
                     Some(t) => t.sample(rng) as u32,
@@ -772,6 +965,10 @@ fn sgd_walk_inplace(
                         *r += g * l;
                     }
                 }
+                ops += 1;
+                if ops.is_multiple_of(1024) {
+                    check()?;
+                }
             }
             let left_mut = &mut input[c_off..c_off + dim];
             for (l, &e) in left_mut.iter_mut().zip(neu1e.iter()) {
@@ -779,6 +976,7 @@ fn sgd_walk_inplace(
             }
         }
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -797,7 +995,10 @@ fn sgd_walk_delta(
     neg_table: Option<&AliasTable>,
     rng: &mut SmallRng,
     lut: &[f32; SIGMOID_SIZE],
-) {
+    check: &impl Fn() -> Result<()>,
+    budget: &MemoryReservation,
+) -> Result<()> {
+    let mut ops = 0usize;
     for (pos, &center) in walk.iter().enumerate() {
         let lo = pos.saturating_sub(window);
         let hi = (pos + window + 1).min(walk.len());
@@ -816,10 +1017,14 @@ fn sgd_walk_delta(
                 for (e, &r) in neu1e.iter_mut().zip(right.iter()) {
                     *e += g * r;
                 }
-                let dr = d_out.slice_mut(context);
+                let dr = d_out.slice_mut(context, budget)?;
                 for (d, &l) in dr.iter_mut().zip(left.iter()) {
                     *d += g * l;
                 }
+            }
+            ops += 1;
+            if ops.is_multiple_of(1024) {
+                check()?;
             }
             for _ in 0..negative_samples {
                 let target = match neg_table {
@@ -834,16 +1039,188 @@ fn sgd_walk_delta(
                     for (e, &r) in neu1e.iter_mut().zip(right.iter()) {
                         *e += g * r;
                     }
-                    let dr = d_out.slice_mut(target);
+                    let dr = d_out.slice_mut(target, budget)?;
                     for (d, &l) in dr.iter_mut().zip(left.iter()) {
                         *d += g * l;
                     }
                 }
+                ops += 1;
+                if ops.is_multiple_of(1024) {
+                    check()?;
+                }
             }
-            let dl = d_in.slice_mut(center);
+            let dl = d_in.slice_mut(center, budget)?;
             for (d, &e) in dl.iter_mut().zip(neu1e.iter()) {
                 *d += e;
             }
         }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::traversal::{projected::graph::Identity, topology::Neighbor};
+
+    fn tiny_graph(weights: Vec<f64>, targets: Vec<usize>) -> Graph {
+        let n = 1 + targets.len();
+        let mut vertices = Vec::with_capacity(n);
+        for i in 0..n {
+            vertices.push(Identity {
+                label: "N".into(),
+                key: vec![i.to_string()],
+            });
+        }
+        let mut adj_offsets = vec![0usize; n + 1];
+        adj_offsets[1] = targets.len();
+        for slot in &mut adj_offsets[2..] {
+            *slot = targets.len();
+        }
+        let adj_neighbors = targets
+            .into_iter()
+            .enumerate()
+            .map(|(edge, vertex)| Neighbor { vertex, edge })
+            .collect();
+        let mut graph = Graph::default();
+        graph.vertices = vertices;
+        graph.adj_offsets = adj_offsets;
+        graph.adj_neighbors = adj_neighbors;
+        graph.adj_weights = weights;
+        graph.unweighted = false;
+        graph
+    }
+
+    #[test]
+    fn node2vec_validate_enforces_upper_and_bias_bounds() {
+        assert!(Node2VecOptions::default().validate().is_ok());
+
+        for bad in [
+            Node2VecOptions {
+                walk_length: MAX_WALK_LENGTH + 1,
+                ..Default::default()
+            },
+            Node2VecOptions {
+                walks_per_node: MAX_WALKS_PER_NODE + 1,
+                ..Default::default()
+            },
+            Node2VecOptions {
+                window: MAX_WINDOW + 1,
+                ..Default::default()
+            },
+            Node2VecOptions {
+                epochs: MAX_EPOCHS + 1,
+                ..Default::default()
+            },
+            Node2VecOptions {
+                negative_samples: MAX_NEGATIVE_SAMPLES + 1,
+                ..Default::default()
+            },
+            Node2VecOptions {
+                return_bias: 1e-309,
+                ..Default::default()
+            },
+            Node2VecOptions {
+                return_bias: 1e20,
+                ..Default::default()
+            },
+            Node2VecOptions {
+                explore_bias: 1e-7,
+                ..Default::default()
+            },
+            Node2VecOptions {
+                explore_bias: 1e7,
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                bad.validate().is_err(),
+                "expected validation failure for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn alias_and_edge_sampler_handle_tiny_weights_without_sampling_zero() -> Result<()> {
+        let mut weights = vec![0.0_f64; 10];
+        weights[0] = 3e-308;
+        let table = AliasTable::build(&weights).expect("alias table");
+        let mut rng = SmallRng::seed_from_u64(7);
+        for _ in 0..200 {
+            assert_eq!(table.sample(&mut rng), 0);
+        }
+
+        let graph = tiny_graph(weights, (1..=10).collect());
+        let sampler = EdgeSampler::build(&graph)?;
+        for _ in 0..200 {
+            assert_eq!(sampler.sample_unbiased(0, &mut rng), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn edge_sampler_step_falls_back_cleanly_under_extreme_bias() -> Result<()> {
+        // Leaf 0 -- 1 where returning to prev has tiny inv_p relative to max_bias.
+        let mut graph = Graph::default();
+        for i in 0..2 {
+            graph.vertices.push(Identity {
+                label: "N".into(),
+                key: vec![i.to_string()],
+            });
+        }
+        graph.adj_offsets = vec![0, 1, 2];
+        graph.adj_neighbors = vec![
+            Neighbor { vertex: 1, edge: 0 },
+            Neighbor { vertex: 0, edge: 0 },
+        ];
+        graph.unweighted = true;
+        let sampler = EdgeSampler::build(&graph)?;
+        let mut rng = SmallRng::seed_from_u64(11);
+        let ok = || Ok(());
+        let next = sampler.step(
+            Some(0),
+            1,
+            1e-20,
+            1.0,
+            1.0,
+            true,
+            &graph.adj_weights,
+            &mut rng,
+            &ok,
+        )?;
+        assert_eq!(next, Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn sgd_walk_checks_cancellation() {
+        let walk = vec![0u32, 1, 0, 1, 0, 1, 0, 1, 0, 1];
+        let mut input = vec![0.1_f32; 16];
+        let mut output = vec![0.1_f32; 16];
+        let mut neu1e = vec![0.0_f32; 8];
+        let mut rng = SmallRng::seed_from_u64(1);
+        let calls = std::cell::Cell::new(0usize);
+        let cancel = || {
+            let n = calls.get() + 1;
+            calls.set(n);
+            anyhow::bail!("cancelled at check {n}")
+        };
+        let err = sgd_walk_inplace(
+            &walk,
+            &mut input,
+            &mut output,
+            &mut neu1e,
+            8,
+            4,
+            64,
+            0.025,
+            2,
+            None,
+            &mut rng,
+            &SIGMOID_LUT,
+            &cancel,
+        );
+        assert!(err.is_err());
+        assert_eq!(calls.get(), 1);
     }
 }

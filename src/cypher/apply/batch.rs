@@ -105,7 +105,13 @@ impl Apply {
         let keys = graph_frame(context, &plan.keys).await?;
         let key_plan = replay::Plan::new(context, &keys, seed.clone()).await?;
         let group_plan = if reusable {
-            let groups = graph_frame(context, &plan.groups).await?;
+            let mut groups = graph_frame(context, &plan.groups).await?;
+            if self.limit.is_some()
+                && let Some((rank, _)) = &plan.group_rank
+            {
+                let rank = col(Column::from_name(rank));
+                groups = groups.sort(vec![rank.sort(true, false)])?;
+            }
             Some(replay::Plan::new(context, &groups, seed.clone()).await?)
         } else {
             None

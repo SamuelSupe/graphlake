@@ -539,9 +539,14 @@ impl ProjectionAlgorithm {
                 tolerance,
                 max_iterations,
             } => {
-                budget.try_grow(stats.vertices.saturating_mul(3 * size_of::<f64>()))?;
-                let (ranks, iterations, converged) =
-                    crate::blocking(|| pagerank(graph, scope, damping, tolerance, max_iterations))?;
+                budget.try_grow(
+                    stats
+                        .vertices
+                        .saturating_mul(3 * size_of::<f64>() + size_of::<u32>()),
+                )?;
+                let (ranks, iterations, converged) = crate::blocking(|| {
+                    pagerank(graph, &|| scope.check(), damping, tolerance, max_iterations)
+                })?;
                 stats.iterations = Some(iterations);
                 stats.converged = Some(converged);
                 Scores::Rank(ScalarBuffer::from(ranks))
@@ -589,7 +594,12 @@ impl ProjectionAlgorithm {
                 Scores::Communities(ScalarBuffer::from(labels))
             }
             Self::Node2Vec(options) => {
-                stats.workspace_bytes = Some(embedding::workspace(stats.vertices, options));
+                stats.workspace_bytes = Some(embedding::workspace(
+                    stats.vertices,
+                    graph.adj_neighbors.len(),
+                    graph.unweighted,
+                    options,
+                ));
                 reserve_workspace(budget, scope, stats.workspace_bytes.unwrap(), &stats)?;
                 let input = std::mem::take(graph);
                 let worker_scope = scope.clone();
@@ -597,8 +607,9 @@ impl ProjectionAlgorithm {
                 let stop = crate::CancellationToken::new();
                 let _cancel_worker = stop.clone().drop_guard();
                 let (input, values) = tokio::task::spawn_blocking(move || {
-                    let _memory = worker_memory;
-                    let values = embedding::train(&input, options, &worker_scope, &stop)?;
+                    let (_projected_mem, budget_mem) = worker_memory;
+                    let values =
+                        embedding::train(&input, options, &worker_scope, &stop, &budget_mem)?;
                     Ok::<_, anyhow::Error>((input, values))
                 })
                 .await??;
@@ -651,7 +662,7 @@ async fn communities(
         if link.weight > 0.0 {
             total += link.weight;
             ensure!(
-                total.is_finite() && total <= f64::MAX / 2.0,
+                total.is_finite() && total <= f64::MAX / 4.0,
                 "total community edge weight exceeds Float64"
             );
             builder.add_edge(link.from.min(link.to), link.from.max(link.to), link.weight)?;
@@ -756,7 +767,7 @@ fn dsu_root(parents: &mut [u32], mut v: u32) -> u32 {
 
 fn pagerank(
     graph: &Graph,
-    scope: &QueryScope,
+    check: &impl Fn() -> Result<()>,
     damping: f64,
     tolerance: f64,
     max: usize,
@@ -765,16 +776,16 @@ fn pagerank(
     if n == 0 {
         return Ok((Vec::new(), 0, true));
     }
-    let mut inv_strength = vec![0.0_f64; n];
+    let mut strength = vec![0.0_f64; n];
     let mut dangling_nodes = Vec::new();
     for u in 0..n {
         if u.is_multiple_of(65536) {
-            scope.check()?;
+            check()?;
         }
         let sum: f64 = graph.neighbor_weights(u).iter().copied().sum();
         ensure!(sum.is_finite(), "PageRank outgoing weight exceeds Float64");
         if sum > 0.0 {
-            inv_strength[u] = damping / sum;
+            strength[u] = if graph.unweighted { damping / sum } else { sum };
         } else {
             dangling_nodes.push(u as u32);
         }
@@ -782,25 +793,28 @@ fn pagerank(
     let mut rank = vec![1.0 / n as f64; n];
     let mut next = vec![0.0; n];
     for i in 1..=max {
-        scope.check()?;
+        check()?;
         let dangling: f64 = dangling_nodes.iter().map(|&u| rank[u as usize]).sum();
         next.fill((1.0 - damping + damping * dangling) / n as f64);
         for from in 0..n {
             if from.is_multiple_of(65536) {
-                scope.check()?;
+                check()?;
             }
-            let scale = inv_strength[from];
-            if scale > 0.0 {
-                let share = rank[from] * scale;
+            let s = strength[from];
+            if s > 0.0 {
                 let nbs = graph.neighbors(from);
-                let ws = graph.neighbor_weights(from);
                 if graph.unweighted {
+                    let share = rank[from] * s;
                     for nb in nbs {
                         next[nb.vertex] += share;
                     }
                 } else {
+                    // Divide w / strength[from] in [0, 1] before scaling by rank * damping
+                    // to prevent overflow on tiny weights (1e-309) and underflow on huge weights (1e308).
+                    let scaled_rank = rank[from] * damping;
+                    let ws = graph.neighbor_weights(from);
                     for (nb, &w) in nbs.iter().zip(ws) {
-                        next[nb.vertex] += share * w;
+                        next[nb.vertex] += scaled_rank * (w / s);
                     }
                 }
             }
@@ -1029,4 +1043,63 @@ fn identity_lists<'a, I: Iterator<Item = &'a Identity>>(
         Arc::new(identities(values.into_iter())?),
         None,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::traversal::topology::Neighbor;
+
+    #[test]
+    fn projected_pagerank_handles_extreme_weights_without_inf_nan_or_underflow() -> Result<()> {
+        let ok = || Ok(());
+
+        // Tiny positive weight paired with zero weight: 1e-309 + 0.0 must not produce Inf/NaN.
+        let mut tiny = Graph::default();
+        for i in 0..3 {
+            tiny.vertices.push(Identity {
+                label: "N".into(),
+                key: vec![i.to_string()],
+            });
+        }
+        tiny.adj_offsets = vec![0, 2, 3, 4];
+        tiny.adj_neighbors = vec![
+            Neighbor { vertex: 1, edge: 0 },
+            Neighbor { vertex: 2, edge: 1 },
+            Neighbor { vertex: 2, edge: 2 },
+            Neighbor { vertex: 0, edge: 3 },
+        ];
+        tiny.adj_weights = vec![1e-309, 0.0, 1e-309, 1e-309];
+        tiny.unweighted = false;
+        let (ranks, _, _) = pagerank(&tiny, &ok, 0.85, 1e-9, 50)?;
+        assert!(ranks.iter().all(|r| r.is_finite() && *r > 0.0));
+        let sum: f64 = ranks.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-9, "rank sum must be ~1.0, got {sum}");
+
+        // Huge finite weights (1e308) must preserve probability mass without premature underflow.
+        let mut huge = Graph::default();
+        for i in 0..2 {
+            huge.vertices.push(Identity {
+                label: "N".into(),
+                key: vec![i.to_string()],
+            });
+        }
+        huge.adj_offsets = vec![0, 1, 2];
+        huge.adj_neighbors = vec![
+            Neighbor { vertex: 1, edge: 0 },
+            Neighbor { vertex: 0, edge: 1 },
+        ];
+        huge.adj_weights = vec![1e308, 1e308];
+        huge.unweighted = false;
+        let (ranks, _, converged) = pagerank(&huge, &ok, 0.85, 1e-9, 20)?;
+        assert!(converged);
+        let sum: f64 = ranks.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-9, "rank sum must be ~1.0, got {sum}");
+        assert!((ranks[0] - 0.5).abs() < 1e-9 && (ranks[1] - 0.5).abs() < 1e-9);
+
+        // Cooperative cancellation propagates cleanly.
+        let cancel = || anyhow::bail!("cancelled");
+        assert!(pagerank(&huge, &cancel, 0.85, 1e-9, 20).is_err());
+        Ok(())
+    }
 }

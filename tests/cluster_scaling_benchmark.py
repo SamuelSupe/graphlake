@@ -24,14 +24,14 @@ from uuid import uuid4
 COOKIES = {}
 
 
-def call(base, path, payload=None, token=None):
-    request = Request(base + path, data=json.dumps(payload).encode() if payload is not None else None,
+def call(base, path, payload=None, token=None, *, method=None):
+    request = Request(base + path, method=method, data=json.dumps(payload).encode() if payload is not None else None,
                       headers={'Origin': base, 'Content-Type': 'application/json',
                                **({'Authorization': f'Bearer {token}'} if token else {}),
                                **({'Cookie': COOKIES[base]} if base in COOKIES else {})})
     try:
         with urlopen(request, timeout=70) as response:
-            return response.status, json.load(response)
+            return response.status, None if response.status == 204 else json.load(response)
     except HTTPError as error:
         with error:
             return error.code, json.load(error)
@@ -68,8 +68,8 @@ def init_credentials(admin, root, password):
         os.close(terminal)
 
 
-def login(base, password):
-    request = Request(base + '/api/v1/auth/login', data=json.dumps({'username': 'admin', 'password': password}).encode(),
+def login(base, password, username='admin'):
+    request = Request(base + '/api/v1/auth/login', data=json.dumps({'username': username, 'password': password}).encode(),
                       headers={'Origin': base, 'Content-Type': 'application/json'})
     with urlopen(request, timeout=10) as response:
         COOKIES[base] = response.headers['Set-Cookie'].split(';', 1)[0]

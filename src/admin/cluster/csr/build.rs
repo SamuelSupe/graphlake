@@ -211,13 +211,15 @@ fn arc_order(arc: &ArcEntry) -> (u64, u64, u64) {
 
 fn write_arcs(writer: &mut impl Write, rows: &[ArcEntry]) -> Result<()> {
     for run in rows.chunk_by(|left, right| left.from == right.from) {
-        writer.write_all(&run[0].from.to_le_bytes())?;
-        writer.write_all(&(run.len() as u16).to_le_bytes())?;
-        for arc in run {
-            writer.write_all(&arc.to.to_le_bytes())?;
-            writer.write_all(&arc.edge.to_le_bytes())?;
-            writer.write_all(&arc.kind.to_le_bytes())?;
-            writer.write_all(&[u8::from(arc.reverse)])?;
+        for chunk in run.chunks(u32::MAX as usize) {
+            writer.write_all(&chunk[0].from.to_le_bytes())?;
+            writer.write_all(&(chunk.len() as u32).to_le_bytes())?;
+            for arc in chunk {
+                writer.write_all(&arc.to.to_le_bytes())?;
+                writer.write_all(&arc.edge.to_le_bytes())?;
+                writer.write_all(&arc.kind.to_le_bytes())?;
+                writer.write_all(&[u8::from(arc.reverse)])?;
+            }
         }
     }
     Ok(())
@@ -281,7 +283,7 @@ impl ArcRunMerge {
 struct ArcRunReader {
     input: std::io::BufReader<std::fs::File>,
     from: u64,
-    remaining: u16,
+    remaining: u32,
 }
 
 impl ArcRunReader {
@@ -291,10 +293,10 @@ impl ArcRunReader {
             if self.input.fill_buf()?.is_empty() {
                 return Ok(None);
             }
-            let mut header = [0; 10];
+            let mut header = [0; 12];
             self.input.read_exact(&mut header)?;
             self.from = u64::from_le_bytes(header[..8].try_into()?);
-            self.remaining = u16::from_le_bytes(header[8..].try_into()?);
+            self.remaining = u32::from_le_bytes(header[8..].try_into()?);
             ensure!(self.remaining > 0, "empty CSR adjacency run");
         }
         let mut bytes = [0; 21];
@@ -1330,6 +1332,71 @@ mod tests {
         let mut expected = (0..count).map(|id| (id % 2, id, id)).collect::<Vec<_>>();
         expected.sort_unstable();
         assert_eq!(sorted, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hub_vertex_with_over_u16_max_arcs_survives_spill_roundtrip() -> Result<()> {
+        let admission = Arc::new(crate::engine::Admission::new(
+            crate::EngineLimits::default(),
+        )?);
+        let scope = QueryScope::new(crate::QueryOptions::default(), &admission).await?;
+        let mut runs = ArcRuns::new(&scope);
+        // Exercise both a run length strictly above u16::MAX (70_000) and an exact
+        // multiple of 65_536 (which previously truncated to 0 and errored).
+        let hub_a_count = 70_000u64;
+        let hub_b_count = 65_536u64;
+        for id in (0..hub_a_count).rev() {
+            runs.push(
+                ArcEntry {
+                    from: 42,
+                    to: id,
+                    edge: id,
+                    kind: 1,
+                    reverse: id % 2 == 1,
+                },
+                &scope,
+            )?;
+        }
+        runs.spill(&scope)?;
+        for id in (0..hub_b_count).rev() {
+            runs.push(
+                ArcEntry {
+                    from: 7,
+                    to: id,
+                    edge: id + 100_000,
+                    kind: 2,
+                    reverse: false,
+                },
+                &scope,
+            )?;
+        }
+        runs.spill(&scope)?;
+        let (send, mut receive) = tokio::sync::mpsc::channel(4);
+        let reader = tokio::task::spawn_blocking(move || runs.read_runs(&scope, send));
+        let mut read_b = 0u64;
+        let mut read_a = 0u64;
+        while let Some(batch) = receive.recv().await {
+            for arc in batch {
+                if arc.from == 7 {
+                    assert_eq!(arc.to, read_b);
+                    assert_eq!(arc.edge, read_b + 100_000);
+                    assert_eq!(arc.kind, 2);
+                    assert!(!arc.reverse);
+                    read_b += 1;
+                } else {
+                    assert_eq!(arc.from, 42);
+                    assert_eq!(arc.to, read_a);
+                    assert_eq!(arc.edge, read_a);
+                    assert_eq!(arc.kind, 1);
+                    assert_eq!(arc.reverse, read_a % 2 == 1);
+                    read_a += 1;
+                }
+            }
+        }
+        reader.await??;
+        assert_eq!(read_a, hub_a_count);
+        assert_eq!(read_b, hub_b_count);
         Ok(())
     }
 

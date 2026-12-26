@@ -483,14 +483,17 @@ impl Control {
                 });
                 // The candidate is still private. A failed first check must not
                 // cancel the whole process or leave its lease blocking another candidate.
-                if leader
-                    .validate(true, started + LOCAL_VALIDITY)
-                    .await
-                    .is_err()
-                {
-                    leader.control.revoke(&leader.lease).await;
-                    return Ok(None);
-                }
+                let promote_until = match leader.validate(true, started + LOCAL_VALIDITY).await {
+                    Ok(validated_at) => {
+                        let until = validated_at + LOCAL_VALIDITY;
+                        leader.window.lock().unwrap().until = until;
+                        until
+                    }
+                    Err(_) => {
+                        leader.control.revoke(&leader.lease).await;
+                        return Ok(None);
+                    }
+                };
                 if let Some(metrics) = &metrics {
                     let promote = async {
                         let previous = self.current::<ElectionRecord>("elected").await?;
@@ -512,7 +515,7 @@ impl Control {
                         anyhow::ensure!(committed.is_some(), "leadership changed during promotion");
                         Ok::<_, anyhow::Error>(reason)
                     };
-                    match tokio::time::timeout_at(started + LOCAL_VALIDITY, promote).await {
+                    match tokio::time::timeout_at(promote_until, promote).await {
                         Ok(Ok(reason)) => {
                             metrics.record(|counts| counts.promotions[reason as usize] += 1)
                         }
@@ -605,11 +608,25 @@ impl Leadership {
     }
 
     async fn heartbeat(self: Arc<Self>) {
-        let mut delay = HEARTBEAT;
+        // If election/promotion already consumed >= HEARTBEAT since `validate(true)`,
+        // run the first renewal immediately instead of sleeping past `window.until`.
+        let remaining = self
+            .window
+            .lock()
+            .unwrap()
+            .until
+            .saturating_duration_since(Instant::now());
+        let mut delay = remaining
+            .saturating_sub(LOCAL_VALIDITY.saturating_sub(HEARTBEAT))
+            .min(HEARTBEAT);
         loop {
-            tokio::select! {
-                _ = self.stop.cancelled() => break,
-                _ = tokio::time::sleep(delay) => {}
+            if !delay.is_zero() {
+                tokio::select! {
+                    _ = self.stop.cancelled() => break,
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            } else if self.stop.is_cancelled() {
+                break;
             }
             delay = if self.check(true).await.is_ok() {
                 HEARTBEAT
@@ -889,7 +906,12 @@ impl Leadership {
             .map_err(|_| unavailable())?
             .is_none()
         {
-            return Err(lost());
+            self.confirm().await?;
+            return Err(Error::new(
+                StatusCode::CONFLICT,
+                "cluster_not_empty",
+                "目标集群已包含控制状态",
+            ));
         }
         Ok(())
     }

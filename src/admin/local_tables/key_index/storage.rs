@@ -99,6 +99,7 @@ pub(super) fn reset(anchor: &Path, managed: bool) -> Result<()> {
 fn remove_database(path: &Path) -> Result<()> {
     for name in [
         path.to_path_buf(),
+        path.with_extension("sqlite-journal"),
         path.with_extension("sqlite-wal"),
         path.with_extension("sqlite-shm"),
     ] {
@@ -147,11 +148,13 @@ fn open_database(path: &Path, scope: &QueryScope) -> Result<Connection> {
     )?;
     let cache_kib = (scope.options.memory_bytes / 8192).clamp(256, 8192);
     connection.pragma_update(None, "cache_size", -(cache_kib as i64))?;
-    // UUID batches touch scattered B-tree leaves. Smaller pages bound how
-    // much of each leaf goes through the WAL and back into the cache file.
+    // UUID batches touch scattered B-tree leaves, and connections are opened per
+    // sync round. Keep 1 KiB pages with default rollback journaling (avoiding
+    // per-close WAL checkpoint amplification and sidecars) and synchronous=NORMAL;
+    // the cache is verified against the committed anchor generation and rebuilt on
+    // mismatch or corruption.
     connection.execute_batch(
-        "PRAGMA page_size=1024; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-         PRAGMA journal_size_limit=8388608;
+        "PRAGMA page_size=1024; PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL;
          CREATE TABLE IF NOT EXISTS generation (value TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS position (
            key BLOB PRIMARY KEY NOT NULL, part BLOB NOT NULL, row INTEGER NOT NULL

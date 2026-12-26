@@ -101,6 +101,7 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
     const controller = new AbortController();
     setLoading(true);
     api<SavedModel>('/models/' + id, { signal: controller.signal }).then(value => {
+      if (controller.signal.aborted) return;
       setSaved(value);
       setYaml(value.yaml);
       setChecked(undefined);
@@ -511,8 +512,9 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
       setSelection(undefined);
       inspectorInvoker.current?.focus();
     }}><X size={18} /></button>}
-    <fieldset className="inspector-fields" disabled={!allow.edit || inspectorSelection.section === 'sources' && !allow.configure || saving || activating || checking}>
+    <fieldset className="inspector-fields" disabled={!allow.edit || saving || activating || checking}>
       <Inspector key={inspectorKey} model={model} selected={inspectorSelection}
+        canConfigure={allow.configure} canPreview={allow.edit && !saving && !activating && !checking}
         edit={edit} select={next => {
           if (next.section === 'sources' && workspace === 'catalogs') setCatalogSelection(next.name);
           else {
@@ -555,7 +557,7 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
 
   return <main className={'workbench editor workspace-' + workspace}>
     <ModelWorkspaceHeader workspace={t('图模型')} name={modelName} modelId={saved?.revision ? id : undefined} revision={saved?.active_revision} archiveError={!!saved?.archive_error} back={close} switcher={modelSwitcher}
-      navigation={{ current: workspace, catalogs: allow.configure, query: allow.query, sourceCount: model ? Object.keys(model.sources).length : undefined, goTo }}
+      navigation={{ current: workspace, catalogs: allow.configure || allow.edit, query: allow.query, sourceCount: model ? Object.keys(model.sources).length : undefined, goTo }}
       rename={workspace === 'graph' && preview.model && allow.edit && <button className="icon-button" type="button"
         aria-label={t('编辑模型名称')} title={t('编辑模型名称')} disabled={busy || !!yamlError}
         onClick={() => { if (inspectCurrent().model) setModal('title'); }}><Pencil size={15} aria-hidden="true" /></button>}
@@ -700,7 +702,7 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
     {localTables && saved && active && allow.configure && <Suspense fallback={<p role="status">{t('正在打开本地表…')}</p>}>
       <LocalTables saved={saved} clean={!dirty} close={() => setLocalTables(false)} attach={attachLocal} />
     </Suspense>}
-    {browsing && model && <SourceBrowser id={id} yaml={yaml} model={model} fixedSource={browsing} close={() => setBrowsing(undefined)} />}
+    {browsing && model && <SourceBrowser id={id} yaml={yaml} model={model} fixedSource={browsing} canBrowse={allow.configure} close={() => setBrowsing(undefined)} />}
     {removing && model && <Modal layout="center" title={{ sources: t('删除数据源'), nodes: t('删除节点标签'), edges: t('删除边类型') }[removing.section]} close={() => setRemoving(undefined)}>
       <div className="dialog-form">
         <p>{t('从草稿中删除 ')}<code>{removing.name}</code>{t('？生效版本会在发布后更新。')}</p>

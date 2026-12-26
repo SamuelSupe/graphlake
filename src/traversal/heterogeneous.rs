@@ -156,5 +156,6 @@ pub(super) async fn scan(
         identity: Arc::new(Schema::new(fields)),
         undirected: matches!(direction, Direction::Undirected),
         starts: None,
+        finishes: None,
     })
 }

@@ -1,36 +1,87 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <title>GraphLake product overview · Read-only graph analytics</title>
-  <meta name="description" content="Explore relationships across databases and lakehouses using the tables you already have.">
-  <meta property="og:title" content="Read-only graph analytics with GraphLake">
-  <meta property="og:description" content="Explore relationships across databases and lakehouses using the tables you already have.">
-  <meta property="og:image" content="https://samuelsupe.github.io/graphlake/assets/cover-en.webp">
-  <link rel="alternate" hreflang="en" href="./">
-  <link rel="alternate" hreflang="zh-CN" href="./zh/">
-  <link rel="icon" href="./assets/graphlake-logo.png" type="image/png">
-  <link rel="preload" href="./assets/geist.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="./assets/home.css">
-  <script src="./assets/player.js" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>GraphLake · Read-only graph analytics</title>
+<meta name="description" content="Trace relationships across databases and lakehouses. Query your existing tables with Cypher, SQL, or Gremlin without moving the data.">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/">
+<link rel="alternate" hreflang="en" href="./">
+<link rel="alternate" hreflang="zh-CN" href="zh/">
+<link rel="icon" href="./assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="./assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="./assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="./assets/guide.css?v=c428aae12a">
+<meta property="og:image" content="https://samuelsupe.github.io/graphlake/assets/cover-en.webp">
+<link rel="stylesheet" href="./assets/home.css?v=3ebcd27dcd">
+<script src="./assets/player.js?v=318c50a71e" defer></script>
+<script src="./assets/network.mjs?v=206b6a0c3c" type="module"></script>
+<script src="./assets/site.js?v=d542eb4e85" defer></script>
 </head>
-<body>
-  <header>
-    <nav aria-label="Main navigation">
-      <a href="https://graphlake-docs.pages.dev/" class="brand"><img src="./assets/graphlake-logo.png" alt="" width="46" height="46">GraphLake</a>
-      <div class="links">
-        <a href="https://graphlake-docs.pages.dev/docs/"><span class="long">Documentation</span><span class="short">Docs</span></a>
-        <a href="https://github.com/SamuelSupe/graphlake" class="github" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
-        <a class="language" href="./zh/" lang="zh-CN" hreflang="zh-CN">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
-          中文
-        </a>
+<body class="product">
+<a href="#main" class="skip">Skip to content</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="./"><img src="./assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="Main navigation">
+      <div class="primary-links" id="primary-links">
+        <a href="./" aria-current="page">Overview</a><a href="datasources/">Data sources</a><a href="use-cases/">Use cases</a><a href="docs/">Documentation</a>
       </div>
+      <a class="nav-search" data-search-link href="docs/#guide-query" aria-label="Search documentation" title="Search documentation"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>Search the docs…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="zh/" lang="zh-CN" hreflang="zh-CN" aria-label="中文"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>中文</span><b aria-hidden="true">中文</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="Dark mode" title="Dark mode" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="Main navigation" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
     </nav>
-  </header>
-  <main>
+  </div>
+</header>
+<dialog aria-label="Search documentation" class="search-dialog"><search class="doc-search" hidden>
+      <form action="docs/" data-index="docs/index.json" data-empty="No matching guides. Try a shorter term." data-error="Could not load search. Reopen search to retry or browse the guides." data-matches="Matching guides ({count})">
+        <label class="sr-only" for="guide-query">Search documentation</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="Search the docs…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>Close</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="Guides"><strong>Guides</strong>
+        <a href="first-model/">Build your first graph<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="datasources/">Data source catalog<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="query-recipes/">Query recipes<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="troubleshoot/">Troubleshooting<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>Navigate</span>
+        <span><kbd>↵</kbd>Open</span>
+        <span><kbd>Esc</kbd>Close</span>
+      </div>
+    </search></dialog>
+<main class="landing" id="main" tabindex="-1">
+    <section class="hero-band" aria-labelledby="overview">
+      <div class="shell hero">
+        <div class="hero-copy">
+          <h1 id="overview">One graph for <span>all your data.</span></h1>
+          <p>Trace relationships across databases and lakehouses. Query your existing tables with Cypher, SQL, or Gremlin without moving the data.</p>
+          <div class="hero-actions">
+            <a class="button primary" href="first-model/">Build your first graph<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+            <a class="button secondary" href="install/"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>Install on Linux</a>
+          </div>
+        </div>
+        <div class="graph-orbit" aria-hidden="true">
+          <canvas width="1000" height="850"></canvas>
+        </div>
+        <figure class="overview-film">
     <div class="player">
       <video controls playsinline preload="none" width="1280" height="720" aria-label="GraphLake product overview"
              poster="./assets/cover-en.webp" src="./assets/graphlake-en.mp4">
@@ -38,33 +89,129 @@
       </video>
       <button class="play" hidden aria-label="Play the GraphLake film in English, 90 seconds">
         <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M25 18.7c0-1.5 1.7-2.4 3-1.6L49 30.4c1.2.7 1.2 2.5 0 3.2L28 46.9c-1.3.8-3-.1-3-1.6z"/></svg>
-        <span class="duration" aria-hidden="true">01:30</span>
+        <span aria-hidden="true">01:30</span>
       </button>
     </div>
-    <div class="caption">
+    <figcaption>
+      <a href="./assets/graphlake-en.mp4" download="GraphLake-90s-en.mp4"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>Download video</a>
+      <details>
+        <summary>Read the transcript</summary>
+        <p>Your data spans multiple systems. How do you see the connections? GraphLake connects database and lakehouse tables in one graph.</p><p>Read-only graph queries leave your source data unchanged. Analyze data across systems without migrating entire databases.</p><p>Define table relationships once in your graph model. Use the same business definitions across query languages.</p><p>Start at any node and explore its connections one step at a time. Follow the shortest path to see what connects two nodes.</p><p>Validate field mappings and relationships before publishing. As definitions change, compare versions and roll back the model.</p><p>For frequent queries, sync selected columns to a local table. Incremental refreshes reduce repeated reads from source systems.</p><p>Start on one server. Add workers as demand grows. Scale compute as needed with parallel scans and aggregations.</p><p>With MCP, AI can query the graph models your team has published. With a personal token, AI access follows your current permissions.</p><p>GraphLake. Connect your data. See how your business fits together.</p>
+      </details>
+    </figcaption>
+  </figure>
+      </div>
+    </section>
+    <nav class="connector-band" aria-label="Data source catalog">
+      <div class="shell connector-row">
+        <ul class="connectors">
+          <li><a href="datasources/#source-postgres"><img src="./assets/postgres.svg" alt="" width="32" height="32">PostgreSQL</a></li><li><a href="datasources/#source-mysql"><img src="./assets/datasources/mysql.svg" alt="" width="32" height="32">MySQL</a></li><li><a href="datasources/#source-snowflake"><img src="./assets/snowflake.svg" alt="" width="32" height="32">Snowflake</a></li><li><a href="datasources/#source-duckdb"><img src="./assets/duckdb.svg" alt="" width="32" height="32">DuckDB</a></li><li><a href="datasources/#source-iceberg"><img src="./assets/iceberg.svg" alt="" width="32" height="32">Iceberg</a></li><li><a href="datasources/#source-parquet"><img src="./assets/parquet.svg" alt="" width="32" height="32">Parquet</a></li>
+        </ul>
+        <a class="connector-index" href="datasources/">All data sources<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </div>
+    </nav>
+    <section class="shell landing-section workflow" aria-labelledby="workflow">
       <div>
-        <h1>Read-only graph analytics with GraphLake</h1>
-        <p>Explore relationships across databases and lakehouses using the tables you already have.</p>
+        <h2 id="workflow">From tables to a graph</h2>
+        <ol class="steps"><li><a href="sources/">
+          <div><h3>Connect your data<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></h3><p>Give GraphLake read-only access to tables and files. Direct queries leave your records in place.</p></div></a></li><li><a href="model/">
+          <div><h3>Map nodes and relationships<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></h3><p>Turn each account row into a node. Link accounts using the sender and recipient on each transfer.</p></div></a></li><li><a href="query/">
+          <div><h3>Follow the money<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></h3><p>Expand neighboring accounts in the workbench. Select a transfer to inspect its amount and timestamp.</p></div></a></li></ol>
       </div>
-      <a href="./assets/graphlake-en.mp4" download="GraphLake-90s-en.mp4" class="download">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
-        Download video
-      </a>
+      <figure class="mapping-demo">
+    <figcaption><strong>Sample transfers</strong><span>Select a row to trace the transfer</span></figcaption>
+    <div class="mapping-graph" aria-hidden="true">
+      <div class="account-node">
+        <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="16" cy="10" r="5.5"/><path d="M6 27v-2a10 7 0 0 1 20 0v2"/></svg>
+        <strong>Alice</strong><small>id 1</small>
+      </div><div class="transfer-edge"><span>$12.25</span></div><div class="account-node">
+        <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="16" cy="10" r="5.5"/><path d="M6 27v-2a10 7 0 0 1 20 0v2"/></svg>
+        <strong>Bob</strong><small>id 2</small>
+      </div><div class="transfer-edge"><span>$25.50</span></div><div class="account-node">
+        <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="16" cy="10" r="5.5"/><path d="M6 27v-2a10 7 0 0 1 20 0v2"/></svg>
+        <strong>Carol</strong><small>id 3</small>
+      </div>
     </div>
-    <details>
-      <summary>Read the transcript</summary>
-      <div class="transcript">
-          <p>Your data spans multiple systems. How do you see the connections? GraphLake connects database and lakehouse tables in one graph.</p>
-          <p>Read-only graph queries leave your source data unchanged. Analyze data across systems without migrating entire databases.</p>
-          <p>Define table relationships once in your graph model. Use the same business definitions across query languages.</p>
-          <p>Start at any node and explore its connections one step at a time. Follow the shortest path to see what connects two nodes.</p>
-          <p>Validate field mappings and relationships before publishing. As definitions change, compare versions and roll back the model.</p>
-          <p>For frequent queries, sync selected columns to a local table. Incremental refreshes reduce repeated reads from source systems.</p>
-          <p>Start on one server. Add workers as demand grows. Scale compute as needed with parallel scans and aggregations.</p>
-          <p>With MCP, AI can query the graph models your team has published. With a personal token, AI access follows your current permissions.</p>
-          <p>GraphLake. Connect your data. See how your business fits together.</p>
+    <fieldset class="sample-records">
+      <legend>transfers.jsonl</legend>
+      <div aria-hidden="true"><span>id</span><span>src</span><span>dst</span><span>amount</span></div>
+      <label>
+        <input type="radio" name="transfer" value="10" checked
+          aria-label="10 · Alice pays Bob $12.25">
+        <span>10</span><span>1</span><span>2</span><span>12.25</span>
+      </label><label>
+        <input type="radio" name="transfer" value="11" 
+          aria-label="11 · Bob pays Carol $25.50">
+        <span>11</span><span>2</span><span>3</span><span>25.50</span>
+      </label>
+    </fieldset>
+  </figure>
+    </section>
+    <section class="recipes" aria-labelledby="examples">
+      <div class="shell landing-section">
+        <div>
+          <h2 id="examples">One graph, three query languages</h2>
+          <p>Trace two transfers with Cypher, add up the amounts with SQL, or find the final recipient with Gremlin.</p>
+          <div class="transfer-path" role="img" aria-label="Alice pays Bob $12.25 and Bob pays Carol $25.50.">
+    <strong>Alice</strong><span>$12.25<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span>
+    <strong>Bob</strong><span>$25.50<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span><strong>Carol</strong>
+  </div>
+          <a class="text-link" href="first-model/">Get the transfer sample<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+        </div>
+        <div class="samples">
+          <div class="languages" role="group" aria-label="Query recipes" hidden>
+            <button type="button" aria-pressed="true" aria-controls="example-Cypher">Cypher</button><button type="button" aria-pressed="false" aria-controls="example-SQL">SQL</button><button type="button" aria-pressed="false" aria-controls="example-Gremlin">Gremlin</button>
+          </div>
+          <div class="sample" id="example-Cypher">
+            <div class="code-block">
+    <div class="code-head">
+      <span>Cypher</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code><span class="keyword">MATCH</span> p = (a:Account)-[:Transfer]-&gt;(:Account)-[:Transfer]-&gt;(b:Account)
+<span class="keyword">WHERE</span> a.id = 1
+<span class="keyword">RETURN</span> p</code></pre>
+  </div>
+            <a href="query-recipes/#paths"><span>Expected result</span>Alice → Bob → Carol<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+          </div><div class="sample" id="example-SQL">
+            <div class="code-block">
+    <div class="code-head">
+      <span>SQL</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code><span class="keyword">SELECT</span> <span class="function">count</span>(*) <span class="keyword">AS</span> transfers, <span class="function">sum</span>(amount) <span class="keyword">AS</span> total
+<span class="keyword">FROM</span> &quot;Transfer&quot;</code></pre>
+  </div>
+            <a href="query-recipes/#sql"><span>Expected result</span>2 transfers · $37.75 total<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+          </div><div class="sample" id="example-Gremlin">
+            <div class="code-block">
+    <div class="code-head">
+      <span>Gremlin</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>g.<span class="function">V</span>(1).<span class="function">hasLabel</span>(&#39;Account&#39;).<span class="function">out</span>(&#39;Transfer&#39;).<span class="function">out</span>(&#39;Transfer&#39;).<span class="function">values</span>(&#39;name&#39;)</code></pre>
+  </div>
+            <a href="query-recipes/#gremlin"><span>Expected result</span>Carol<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+          </div>
+        </div>
       </div>
-    </details>
+    </section>
+    <section class="shell landing-section use-cases" aria-labelledby="cases">
+      <h2 id="cases">Questions a graph can answer</h2>
+      <ul class="case-list"><li><a href="use-cases/#funds">
+        <h3>Transaction investigation</h3><p>Which accounts received the money after two transfers?</p><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a></li><li><a href="use-cases/#cyber-investigation">
+        <h3>Cyber investigation</h3><p>Which processes and endpoints were involved in a flagged sign-in session?</p><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a></li><li><a href="use-cases/#dependencies">
+        <h3>Service impact analysis</h3><p>Which applications depend on the payments service?</p><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a></li><li><a href="use-cases/#lineage">
+        <h3>Data lineage</h3><p>Which upstream tables feed the daily revenue report?</p><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a></li></ul>
+    </section>
+    <nav class="shell pathways" aria-label="More guides">
+      <h2 id="guides">More guides</h2>
+      <a href="local-tables/">Local tables<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="mcp/">Connect an AI client<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="cluster/">Install a cluster<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+    </nav>
   </main>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="./"><img src="./assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

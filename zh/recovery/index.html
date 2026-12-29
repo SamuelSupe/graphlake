@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>备份与恢复 · GraphLake</title>
+<meta name="description" content="了解单机备份方式，使用 HA 控制台创建备份，在目标站恢复并验证业务结果。">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/zh/recovery/">
+<link rel="alternate" hreflang="en" href="../../recovery/">
+<link rel="alternate" hreflang="zh-CN" href="./">
+<link rel="icon" href="../../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+
+<script src="../../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">跳转到正文</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="主导航">
+      <div class="primary-links" id="primary-links">
+        <a href="../">产品概览</a><a href="../datasources/">数据源</a><a href="../use-cases/">使用场景</a><a href="../docs/" class="selected">文档</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="搜索文档" title="搜索文档"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索文档或连接器…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../../recovery/" lang="en" hreflang="en" aria-label="English"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span><b aria-hidden="true">EN</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="深色模式" title="深色模式" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="主导航" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="搜索文档" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="未找到匹配指南。试试更短的关键词。" data-error="搜索索引加载失败，请重新打开搜索或浏览目录。" data-matches="找到 {count} 篇相关指南">
+        <label class="sr-only" for="guide-query">搜索文档</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="搜索文档或连接器…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>关闭</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="使用指南"><strong>使用指南</strong>
+        <a href="../first-model/">构建第一个图<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">数据源目录<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">查询示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+        <span><kbd>↵</kbd>打开</span>
+        <span><kbd>Esc</kbd>关闭</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>文档导航</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="文档导航"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>入门</summary>
+      <ul><li><a href="../docs/">文档首页</a></li><li><a href="../install/">Linux 安装</a></li><li><a href="../first-model/">构建第一个图</a></li><li><a href="../quickstart/">快速开始</a></li><li><a href="../concepts/">核心概念</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>使用指南</summary>
+      <ul><li><a href="../sources/">连接数据</a></li><li><a href="../datasources/">数据源目录</a></li><li><a href="../model/">建立图模型</a></li><li><a href="../query/">查询与探索</a></li><li><a href="../query-recipes/">查询示例</a></li><li><a href="../algorithms/">图算法与 CSR</a></li><li><a href="../local-tables/">本地表与同步</a></li><li><a href="../use-cases/">使用场景</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>应用接入与权限</summary>
+      <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="./" aria-current="page">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="当前位置">
+            <ol><li><a href="../docs/">文档</a></li><li>运维</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>备份与恢复</h1>
+          <p class="lead">了解单机备份方式，使用 HA 控制台创建备份，在目标站恢复并验证业务结果。</p>
+        </header>
+        <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#backup-ui">在控制台创建手动备份</a></li><li><a href="#standalone">备份与还原单机部署</a></li><li><a href="#backup">1. 导出控制状态并校验副本</a></li><li><a href="#manifest">2. 绑定同一业务时点的数据</a></li><li><a href="#import">3. 在目标站的 HTTPS 控制台恢复</a></li><li><a href="#cutover">4. 通过验收后接入流量</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="backup-ui">
+        <h2 id="backup-ui"><a href="#backup-ui">在控制台创建手动备份</a></h2>
+        
+<ol>
+  <li>在每台<a href="../cluster/">启用故障接管的 Coordinator</a>上创建私有绝对路径目录，权限设为 <code>0700</code>，并确保 GraphLake 服务用户可写。在服务环境中将 <code>GRAPHLAKE_MANUAL_BACKUP_DIR</code> 指向该目录，然后重启。</li>
+  <li>在活动 Coordinator 上用管理员打开<strong>运行配置 → 备份与恢复</strong>，在<strong>手动备份</strong>中点击<strong>立即备份</strong>。备份写入服务器，页面显示文件名和检查点时间。包含本地表时，将配套目录和控制归档一起保管。</li>
+  <li>点击<strong>刷新备份状态</strong>，查看<strong>定时备份</strong>和<strong>异地副本校验</strong>。核对最近尝试、失败时的最近成功时间以及数据检查点。状态文件放在独立目录时，设置 <code>GRAPHLAKE_BACKUP_STATUS_DIR</code> 并为服务用户授权读取。</li>
+</ol>
+<p>控制归档含密码哈希等凭据数据，应将归档和相关文件保存在私有存储中，并校验异地副本。外部源数据按下文说明保存到同一检查点。</p>
+<figure><a class="screenshot" href="../../assets/zh/ops-backups.jpg?v=08dcd23494"><img src="../../assets/zh/ops-backups.jpg?v=08dcd23494" width="1512" height="553" alt="单机控制台的备份与恢复页面显示手动备份说明、定时备份和异地副本校验状态" loading="lazy"></a><figcaption>图中为单机服务。启用故障接管并配置备份目录后，Coordinator 的同一面板还会提供<strong>立即备份</strong>。</figcaption></figure>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="standalone">
+        <h2 id="standalone"><a href="#standalone">备份与还原单机部署</a></h2>
+        
+<p>停止服务后，以私有权限复制完整 catalog，包含隐藏的发布归档、认证文件和本地表。模型引用的外部文件、数据库以及服务配置需要分别备份。还原时先停止目标服务，恢复 catalog、文件权限与匹配的源数据，再启动。在<a href="../monitoring/">监控指南</a>中按步骤核对就绪状态、发布版本和结果已知的查询。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="backup">
+        <h2 id="backup"><a href="#backup">1. 导出控制状态并校验副本</a></h2>
+        
+<p>HA <a href="../cluster/">集群</a>随包提供 systemd 定时器，每小时从共享集群配置导出模型、已发布版本、角色等控制状态。在指定备份主机安装发行包，配置同一份集群配置及读取控制状态的凭据。使用 catalog 本地表时，备份服务的 <code>GRAPHLAKE_BACKUP_CATALOG_DIR</code> 应指向实际 catalog。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo install -m 0644 /opt/graphlake/current/graphlake-backup.service /etc/systemd/system/
+sudo install -m 0644 /opt/graphlake/current/graphlake-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start graphlake-backup.service
+sudo systemctl enable --now graphlake-backup.timer
+sudo systemctl list-timers graphlake-backup.timer</code></pre>
+  </div>
+<p>将完整恢复点及相关文件同步到独立站点，按照含凭据的数据保护备份。在异地对完成同步的副本执行校验。如需在控制台记录结果，可加上 <code>--status-file /var/lib/graphlake-backups/verify-status.json</code>，并将该状态文件放到控制台读取的目录。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>/opt/graphlake/current/bin/graphlake-admin backup verify \
+  --file /srv/graphlake-replica/checkpoint-001/control.json</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="manifest">
+        <h2 id="manifest"><a href="#manifest">2. 绑定同一业务时点的数据</a></h2>
+        
+<p>当恢复点包含外部来源时，在同一业务时点暂停控制状态与来源数据写入。导出控制备份，使用 PostgreSQL 时执行 <code>pg_dump -Fc</code>，并复制模型引用的确切 Parquet 文件。对清单中的每张 PostgreSQL 表使用下方命令计算内容摘要。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>/opt/graphlake/current/bin/graphlake-admin backup fingerprint-postgres \
+  --dsn-env LEDGER_DSN --relation ledger.accounts --relation ledger.transfers</code></pre>
+  </div>
+<p>把 <code>manifest.json</code> 与 <code>control.json</code> 放在同一目录。清单引用 PostgreSQL 时放入 <code>postgres.dump</code>，Parquet 使用相对于恢复点的路径。本地表导出的 <code>local-&lt;id&gt;</code> 目录也放在同级。填入真实的小写 SHA-256 与发布版本 <code>active_revision</code>，记录至少一条验收查询及恢复后应返回的完整结果。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>JSON</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>{
+  &quot;format&quot;: 1,
+  &quot;control_sha256&quot;: &quot;&lt;control.json sha256 field&gt;&quot;,
+  &quot;postgres&quot;: {
+    &quot;dump_sha256&quot;: &quot;&lt;postgres.dump SHA-256&gt;&quot;,
+    &quot;dsn_env&quot;: &quot;LEDGER_DSN&quot;,
+    &quot;relations&quot;: {
+      &quot;ledger.accounts&quot;: &quot;&lt;accounts fingerprint&gt;&quot;,
+      &quot;ledger.transfers&quot;: &quot;&lt;transfers fingerprint&gt;&quot;
+    }
+  },
+  &quot;parquet&quot;: {
+    &quot;payments.parquet&quot;: &quot;&lt;payments.parquet SHA-256&gt;&quot;
+  },
+  &quot;canaries&quot;: [
+    {
+      &quot;model&quot;: &quot;ledger&quot;,
+      &quot;revision&quot;: &quot;&lt;published active_revision&gt;&quot;,
+      &quot;language&quot;: &quot;cypher&quot;,
+      &quot;query&quot;: &quot;MATCH (:Account)-[:Transfer]-&gt;(:Account) RETURN count(*) AS transfers&quot;,
+      &quot;expected_rows&quot;: [
+        [
+          &quot;4&quot;
+        ]
+      ]
+    }
+  ]
+}</code></pre>
+  </div>
+<p>没有对应外部源时，可省略 <code>postgres</code> 或 <code>parquet</code> 项。只使用本地副本的模型可从控制归档取得本地表文件清单。详细约定见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/cluster.md#绑定恢复点并开放入口">恢复清单参考</a>。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="import">
+        <h2 id="import"><a href="#import">3. 在目标站的 HTTPS 控制台恢复</a></h2>
+        
+<p>目标站使用新的集群名和 S3 前缀，独立初始化管理员凭据。备用 Coordinator 采用相同的恢复配置。将 <code>GRAPHLAKE_RESTORE_INBOX</code> 指向可信的只读目录，每个恢复点占一个子目录。准备可写的来源目录，按需准备版本兼容的空 PostgreSQL 数据库。<code>GRAPHLAKE_RESTORE_POSTGRES_DSN_ENV</code> 填写清单指定的目标站 DSN 变量名。</p>
+<p>为目标站各 Coordinator 配置同一个恢复专用 <code>GRAPHLAKE_RECOVERY_TOKEN</code>，启动<a href="../cluster/">目标集群</a>和 TLS 恢复路由。</p>
+<ol>
+  <li>从<strong>运行配置 → 备份与恢复</strong>点击<strong>恢复备份</strong>，输入目标站 HTTPS 地址，再点击<strong>打开目标站</strong>。也可直接访问目标站的 <code>/recovery</code> 页面。</li>
+  <li>填写目标站的<strong>恢复令牌</strong>并点击<strong>读取状态</strong>。在<strong>异地备份</strong>中选择<strong>恢复检查点</strong>，点击<strong>检查恢复点</strong>，核对检查点时间、表数和文件数。</li>
+  <li>点击<strong>开始恢复 → 确认恢复</strong>，查看<strong>恢复进度</strong>。依次检查备份校验、文件与本地表恢复、适用时的 PostgreSQL 恢复以及控制状态导入。开始写入后若中断，使用同一个恢复点重试。</li>
+</ol>
+<figure><a class="screenshot" href="../../assets/zh/ops-restore-target.jpg?v=a020a729b3"><img src="../../assets/zh/ops-restore-target.jpg?v=a020a729b3" width="700" height="425" alt="恢复备份对话框中填写目标站 HTTPS 地址并提供打开目标站按钮" loading="lazy"></a><figcaption>输入独立恢复站点的 HTTPS 地址，点击<strong>打开目标站</strong>，再选择并检查恢复点。</figcaption></figure>
+<p>备份或恢复报错时，参见<a href="../troubleshoot/#backup-restore">备份与恢复故障排查</a>。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="cutover">
+        <h2 id="cutover"><a href="#cutover">4. 通过验收后接入流量</a></h2>
+        
+<ol>
+  <li>导入后在目标站 <code>/recovery</code> 点击<strong>校验恢复清单</strong>，核对摘要、表数、文件数和验收查询数量。</li>
+  <li>在<strong>业务查询验收</strong>中点击<strong>执行恢复验收 → 开始验收</strong>。目标站验证恢复后的数据、清单列出的发布版本，以及查询返回的完整结果行。</li>
+  <li>等到页面显示<strong>允许切流</strong>，表示验收通过且同一个 HTTPS 入口的 <code>/readyz</code> 已就绪。再通过真实业务入口运行一条结果已知的查询。在验收和切流完成前保持来源写入暂停。</li>
+</ol>
+<p><a href="../quickstart/">Parquet 样例</a>的转账计数返回一行，值为 <code>4</code>。切流前，对照清单核对实际结果和模型发布版本。</p>
+<p>恢复后按身份目录重新分配成员权限，为应用签发新凭据。旧用户及服务账号访问会停用，历史会话会清空。核对旧凭据已拒绝、新权限生效，且各启用协议和<a href="../monitoring/">监控探测</a>能通过生产入口运行。使用本地表定时任务时，重新保存刷新配置，以恢复定时刷新与对账。</p>
+        
+      </section>
+        <nav class="pagination" aria-label="文档导航">
+          <a class="previous" href="../monitoring/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>监控与排障</span></a>
+          <a class="next" href="../troubleshoot/"><small>下一篇</small><span>故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#backup-ui">在控制台创建手动备份</a></li><li><a href="#standalone">备份与还原单机部署</a></li><li><a href="#backup">1. 导出控制状态并校验副本</a></li><li><a href="#manifest">2. 绑定同一业务时点的数据</a></li><li><a href="#import">3. 在目标站的 HTTPS 控制台恢复</a></li><li><a href="#cutover">4. 通过验收后接入流量</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

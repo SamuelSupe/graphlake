@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>Data source catalog · GraphLake</title>
+<meta name="description" content="Browse the data sources supported by GraphLake v1.1.11 and find the connector, settings, and prerequisites for each one.">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/datasources/">
+<link rel="alternate" hreflang="en" href="./">
+<link rel="alternate" hreflang="zh-CN" href="../zh/datasources/">
+<link rel="icon" href="../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+
+<script src="../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">Skip to content</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="Main navigation">
+      <div class="primary-links" id="primary-links">
+        <a href="../">Overview</a><a href="./" aria-current="page">Data sources</a><a href="../use-cases/">Use cases</a><a href="../docs/">Documentation</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="Search documentation" title="Search documentation"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>Search the docs…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../zh/datasources/" lang="zh-CN" hreflang="zh-CN" aria-label="中文"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>中文</span><b aria-hidden="true">中文</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="Dark mode" title="Dark mode" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="Main navigation" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="Search documentation" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="No matching guides. Try a shorter term." data-error="Could not load search. Reopen search to retry or browse the guides." data-matches="Matching guides ({count})">
+        <label class="sr-only" for="guide-query">Search documentation</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="Search the docs…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>Close</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="Guides"><strong>Guides</strong>
+        <a href="../first-model/">Build your first graph<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="./">Data source catalog<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">Query recipes<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">Troubleshooting<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>Navigate</span>
+        <span><kbd>↵</kbd>Open</span>
+        <span><kbd>Esc</kbd>Close</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>Docs navigation</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="Docs navigation"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>Get started</summary>
+      <ul><li><a href="../docs/">Docs home</a></li><li><a href="../install/">Install on Linux</a></li><li><a href="../first-model/">Build your first graph</a></li><li><a href="../quickstart/">Quickstart</a></li><li><a href="../concepts/">Core concepts</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>Guides</summary>
+      <ul><li><a href="../sources/">Connect data</a></li><li><a href="./" aria-current="page">Data source catalog</a></li><li><a href="../model/">Model a graph</a></li><li><a href="../query/">Query and explore</a></li><li><a href="../query-recipes/">Query recipes</a></li><li><a href="../algorithms/">Graph algorithms and CSR</a></li><li><a href="../local-tables/">Local tables</a></li><li><a href="../use-cases/">Use cases</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>Applications and access</summary>
+      <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol><li><a href="../docs/">Docs</a></li><li>Guides</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>Data source catalog</h1>
+          <p class="lead">Browse the data sources supported by GraphLake v1.1.11 and find the connector, settings, and prerequisites for each one.</p>
+        </header>
+        <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#start">Connect your data</a></li><li><a href="#databases">Databases</a></li><li><a href="#analytics">Warehouses and analytics</a></li><li><a href="#files">Files and lakehouse tables</a></li><li><a href="#object-storage">Object storage</a></li><li><a href="#through-trino">Through Trino</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="start">
+        <h2 id="start"><a href="#start">Connect your data</a></h2>
+        <p>Find a connector by name or type, then follow the <a href="../sources/">connection walkthrough</a> to add it in the console and inspect its tables. The <code>type</code> or <code>storage.provider</code> beside each connector is the corresponding model YAML setting.</p><p>For field types, authentication, and protocol limits, see the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/reference.zh-CN.md#图映射与连接器">connector reference</a>.</p>
+        <search class="catalog-search" hidden>
+      <label class="search-field">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+        <input type="search" aria-label="Filter by name or connector type" placeholder="Filter by name or connector type" autocomplete="off" spellcheck="false">
+      </label>
+      <span role="status" data-count="Sources ({count})" data-empty="No matching sources"></span>
+      <button type="button" hidden>Clear filter</button>
+    </search>
+      </section>
+      <section class="doc-section" aria-labelledby="databases">
+        <h2 id="databases"><a href="#databases">Databases</a></h2>
+        
+<ul class="datasource-grid" role="list">
+  
+  <li class="datasource-card" id="source-postgres">
+    <img src="../assets/postgres.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>PostgreSQL</h3>
+    <p>Read relational tables and views. Set the DSN environment variable and select a schema.</p>
+    <code>type: postgres</code>
+  </li>
+  <li class="datasource-card" id="source-mysql">
+    <img src="../assets/datasources/mysql.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>MySQL</h3>
+    <p>Connect to a MySQL database with a DSN. Configure TLS and a private CA if needed.</p>
+    <code>type: mysql</code>
+  </li>
+  <li class="datasource-card" id="source-mariadb">
+    <img src="../assets/datasources/mariadb.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>MariaDB</h3>
+    <p>Read InnoDB tables through the MySQL protocol using a read-only snapshot.</p>
+    <code>type: mariadb</code>
+  </li>
+  <li class="datasource-card" id="source-tidb">
+    <img src="../assets/datasources/tidb.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>TiDB</h3>
+    <p>Connect through the MySQL protocol. Reads are scoped to each remote statement.</p>
+    <code>type: tidb</code>
+  </li>
+  <li class="datasource-card" id="source-oceanbase">
+    <img src="../assets/datasources/oceanbase.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>OceanBase</h3>
+    <p>Provide the DSN of an OceanBase tenant running in MySQL mode.</p>
+    <code>type: oceanbase</code>
+  </li>
+  <li class="datasource-card" id="source-sqlserver_native">
+    <img src="../assets/datasources/sqlserver.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>SQL Server (direct)</h3>
+    <p>Connect by TDS using the host, port, database, user, and password environment variable.</p>
+    <code>type: sqlserver_native</code>
+  </li>
+  <li class="datasource-card" id="source-oracle_native">
+    <img src="../assets/datasources/oracle.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Oracle (direct)</h3>
+    <p>Use Easy Connect or a TNS name. Install Oracle Instant Client on the GraphLake server.</p>
+    <code>type: oracle_native</code>
+  </li>
+  <li class="datasource-card" id="source-mongodb_native">
+    <img src="../assets/datasources/mongodb.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>MongoDB (direct)</h3>
+    <p>Connect using a MongoDB URI. A schema sample identifies mapped fields, including nested fields addressed by dotted names.</p>
+    <code>type: mongodb_native</code>
+  </li>
+  <li class="datasource-card" id="source-sqlite">
+    <img src="../assets/datasources/sqlite.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>SQLite</h3>
+    <p>Open a database file from the GraphLake server. Use this for lightweight local samples or existing embedded data.</p>
+    <code>type: sqlite</code>
+  </li>
+  <li class="datasource-card" id="source-duckdb">
+    <img src="../assets/duckdb.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>DuckDB</h3>
+    <p>Open a server-side DuckDB database file in read-only mode and choose the source schema and table.</p>
+    <code>type: duckdb</code>
+  </li>
+  <li class="datasource-card" id="source-spanner">
+    <img src="../assets/datasources/spanner.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Cloud Spanner</h3>
+    <p>Specify the database resource path. Reads for tables in the same source can share a read-only transaction.</p>
+    <code>type: spanner</code>
+  </li>
+  <li class="datasource-card" id="source-sap_hana">
+    <img src="../assets/datasources/sap_hana.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>SAP HANA</h3>
+    <p>Connect to the tenant SQL port and map table and column names with their exact case.</p>
+    <code>type: sap_hana</code>
+  </li>
+</ul>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="analytics">
+        <h2 id="analytics"><a href="#analytics">Warehouses and analytics</a></h2>
+        
+<ul class="datasource-grid" role="list">
+  
+  <li class="datasource-card" id="source-snowflake">
+    <img src="../assets/snowflake.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Snowflake</h3>
+    <p>Use the SQL API with an API address, token, and compute warehouse. You can specify a Time Travel timestamp.</p>
+    <code>type: snowflake</code>
+  </li>
+  <li class="datasource-card" id="source-bigquery">
+    <img src="../assets/datasources/bigquery.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>BigQuery</h3>
+    <p>Set the billing project, location, token, and maximum bytes billed per query.</p>
+    <code>type: bigquery</code>
+  </li>
+  <li class="datasource-card" id="source-databricks">
+    <img src="../assets/datasources/databricks.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Databricks SQL</h3>
+    <p>Provide the workspace URL, token, SQL Warehouse ID, and catalog. Use a view if the mapped data needs scalar columns.</p>
+    <code>type: databricks</code>
+  </li>
+  <li class="datasource-card" id="source-clickhouse">
+    <img src="../assets/datasources/clickhouse.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>ClickHouse</h3>
+    <p>Connect to the HTTP interface with an address and user, then map columns from analytical tables.</p>
+    <code>type: clickhouse</code>
+  </li>
+  <li class="datasource-card" id="source-doris">
+    <img src="../assets/datasources/doris.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Apache Doris</h3>
+    <p>Connect with a MySQL-compatible DSN and map analytical tables or views.</p>
+    <code>type: doris</code>
+  </li>
+  <li class="datasource-card" id="source-starrocks">
+    <img src="../assets/datasources/starrocks.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>StarRocks</h3>
+    <p>Connect to the MySQL-compatible endpoint and map columns in a table or view.</p>
+    <code>type: starrocks</code>
+  </li>
+  <li class="datasource-card" id="source-trino">
+    <img src="../assets/datasources/trino.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Trino</h3>
+    <p>Connect to the coordinator. Reference tables using source.catalog.schema.table.</p>
+    <code>type: trino</code>
+  </li>
+</ul>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="files">
+        <h2 id="files"><a href="#files">Files and lakehouse tables</a></h2>
+        
+<ul class="datasource-grid" role="list">
+  
+  <li class="datasource-card" id="source-parquet">
+    <img src="../assets/parquet.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Parquet</h3>
+    <p>Map local files or object URLs to a table. GraphLake reads the schema from Parquet metadata.</p>
+    <code>type: parquet</code>
+  </li>
+  <li class="datasource-card" id="source-csv">
+    
+    <h3>CSV</h3>
+    <p>Map UTF-8, comma-separated files with headers. Declare column names and types in file order.</p>
+    <code>type: csv</code>
+  </li>
+  <li class="datasource-card" id="source-jsonl">
+    
+    <h3>JSON Lines</h3>
+    <p>Read one JSON object per line. Declare the top-level fields and types the graph will use.</p>
+    <code>type: jsonl</code>
+  </li>
+  <li class="datasource-card" id="source-iceberg">
+    <img src="../assets/iceberg.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Apache Iceberg</h3>
+    <p>Connect to a REST Catalog, select a namespace and table, and optionally pin a snapshot ID.</p>
+    <code>type: iceberg</code>
+  </li>
+  <li class="datasource-card" id="source-delta">
+    <img src="../assets/datasources/delta.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Delta Lake</h3>
+    <p>Map a Delta table’s storage path. Optionally select a table version for reproducible reads.</p>
+    <code>type: delta</code>
+  </li>
+</ul>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="object-storage">
+        <h2 id="object-storage"><a href="#object-storage">Object storage</a></h2>
+        
+<ul class="datasource-grid" role="list">
+  
+  <li class="datasource-card" id="source-object_storage">
+    
+    <h3>Object Storage connector</h3>
+    <p>Choose a provider and bucket, then map object keys to a Parquet, CSV, or JSON Lines table.</p>
+    <code>type: object_storage</code>
+  </li>
+  <li class="datasource-card" id="source-storage-s3">
+    <img src="../assets/datasources/storage-s3.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Amazon S3</h3>
+    <p>Use a bucket and region with the server’s default identity or named access-key variables.</p>
+    <code>storage.provider: s3</code>
+  </li>
+  <li class="datasource-card" id="source-storage-minio">
+    <img src="../assets/datasources/storage-minio.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>MinIO</h3>
+    <p>Provide the MinIO endpoint, bucket, and access-key environment variables.</p>
+    <code>storage.provider: minio</code>
+  </li>
+  <li class="datasource-card" id="source-storage-oss">
+    <img src="../assets/datasources/storage-oss.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Alibaba Cloud OSS</h3>
+    <p>Set the OSS region and endpoint. Use credentials with S3-compatible V4 signing enabled.</p>
+    <code>storage.provider: oss</code>
+  </li>
+  <li class="datasource-card" id="source-storage-tos">
+    <img src="../assets/datasources/storage-tos.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Volcengine TOS</h3>
+    <p>Select the region and use the region’s S3-compatible TOS endpoint.</p>
+    <code>storage.provider: tos</code>
+  </li>
+  <li class="datasource-card" id="source-storage-cos">
+    <img src="../assets/datasources/storage-cos.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Tencent Cloud COS</h3>
+    <p>Set the region and COS endpoint. Include the APPID suffix in the bucket name.</p>
+    <code>storage.provider: cos</code>
+  </li>
+  <li class="datasource-card" id="source-storage-azure">
+    <img src="../assets/datasources/storage-azure.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Azure Blob Storage</h3>
+    <p>Set the storage account and container. Use the default Azure credential chain or an account-key environment variable.</p>
+    <code>storage.provider: azure</code>
+  </li>
+  <li class="datasource-card" id="source-storage-gcs">
+    <img src="../assets/datasources/storage-gcs.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Google Cloud Storage</h3>
+    <p>Set the bucket and use the default identity or an environment variable containing service-account JSON.</p>
+    <code>storage.provider: gcs</code>
+  </li>
+</ul>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="through-trino">
+        <h2 id="through-trino"><a href="#through-trino">Through Trino</a></h2>
+        
+<ul class="datasource-grid" role="list">
+  
+  <li class="datasource-card" id="source-sqlserver">
+    <img src="../assets/datasources/sqlserver.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>SQL Server via Trino</h3>
+    <p>Configure the SQL Server catalog on the Trino coordinator and select it in the GraphLake connector.</p>
+    <code>type: sqlserver</code>
+  </li>
+  <li class="datasource-card" id="source-oracle">
+    <img src="../assets/datasources/oracle.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Oracle via Trino</h3>
+    <p>Use an Oracle catalog configured in Trino. The coordinator manages the remote database connection.</p>
+    <code>type: oracle</code>
+  </li>
+  <li class="datasource-card" id="source-mongodb">
+    <img src="../assets/datasources/mongodb.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>MongoDB via Trino</h3>
+    <p>Use the coordinator’s MongoDB catalog and its schema definitions to map collection fields.</p>
+    <code>type: mongodb</code>
+  </li>
+  <li class="datasource-card" id="source-elasticsearch">
+    <img src="../assets/datasources/elasticsearch.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Elasticsearch</h3>
+    <p>Configure an Elasticsearch catalog in Trino, then select the index and map scalar columns.</p>
+    <code>type: elasticsearch</code>
+  </li>
+  <li class="datasource-card" id="source-redshift">
+    <img src="../assets/datasources/redshift.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Amazon Redshift</h3>
+    <p>Connect through the Redshift catalog in Trino. Choose the remote schema and table.</p>
+    <code>type: redshift</code>
+  </li>
+  <li class="datasource-card" id="source-trino-hive">
+    
+    <h3>Apache Hive</h3>
+    <p>Choose the Trino connector and reference a table in a configured Hive catalog.</p>
+    <code>type: trino</code>
+  </li>
+  <li class="datasource-card" id="source-trino-hudi">
+    
+    <h3>Apache Hudi</h3>
+    <p>Choose the Trino connector and reference a table in a configured Hudi catalog.</p>
+    <code>type: trino</code>
+  </li>
+</ul>
+        
+      </section>
+        <nav class="pagination" aria-label="Docs navigation">
+          <a class="previous" href="../sources/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Connect data</span></a>
+          <a class="next" href="../model/"><small>Next</small><span>Model a graph<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#start">Connect your data</a></li><li><a href="#databases">Databases</a></li><li><a href="#analytics">Warehouses and analytics</a></li><li><a href="#files">Files and lakehouse tables</a></li><li><a href="#object-storage">Object storage</a></li><li><a href="#through-trino">Through Trino</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

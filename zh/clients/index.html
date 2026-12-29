@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>开发者接入 · GraphLake</title>
+<meta name="description" content="用服务账号连接已发布的 GraphLake 模型，通过 HTTP、Bolt 或 Gremlin 执行同一项只读查询并核对结果。">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/zh/clients/">
+<link rel="alternate" hreflang="en" href="../../clients/">
+<link rel="alternate" hreflang="zh-CN" href="./">
+<link rel="icon" href="../../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+
+<script src="../../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">跳转到正文</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="主导航">
+      <div class="primary-links" id="primary-links">
+        <a href="../">产品概览</a><a href="../datasources/">数据源</a><a href="../use-cases/">使用场景</a><a href="../docs/" class="selected">文档</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="搜索文档" title="搜索文档"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索文档或连接器…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../../clients/" lang="en" hreflang="en" aria-label="English"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span><b aria-hidden="true">EN</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="深色模式" title="深色模式" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="主导航" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="搜索文档" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="未找到匹配指南。试试更短的关键词。" data-error="搜索索引加载失败，请重新打开搜索或浏览目录。" data-matches="找到 {count} 篇相关指南">
+        <label class="sr-only" for="guide-query">搜索文档</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="搜索文档或连接器…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>关闭</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="使用指南"><strong>使用指南</strong>
+        <a href="../first-model/">构建第一个图<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">数据源目录<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">查询示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+        <span><kbd>↵</kbd>打开</span>
+        <span><kbd>Esc</kbd>关闭</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>文档导航</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="文档导航"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>入门</summary>
+      <ul><li><a href="../docs/">文档首页</a></li><li><a href="../install/">Linux 安装</a></li><li><a href="../first-model/">构建第一个图</a></li><li><a href="../quickstart/">快速开始</a></li><li><a href="../concepts/">核心概念</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>使用指南</summary>
+      <ul><li><a href="../sources/">连接数据</a></li><li><a href="../datasources/">数据源目录</a></li><li><a href="../model/">建立图模型</a></li><li><a href="../query/">查询与探索</a></li><li><a href="../query-recipes/">查询示例</a></li><li><a href="../algorithms/">图算法与 CSR</a></li><li><a href="../local-tables/">本地表与同步</a></li><li><a href="../use-cases/">使用场景</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>应用接入与权限</summary>
+      <ul><li><a href="./" aria-current="page">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="当前位置">
+            <ol><li><a href="../docs/">文档</a></li><li>应用接入与权限</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>开发者接入</h1>
+          <p class="lead">用服务账号连接已发布的 GraphLake 模型，通过 HTTP、Bolt 或 Gremlin 执行同一项只读查询并核对结果。</p>
+        </header>
+        <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#prepare">准备已发布的模型</a></li><li><a href="#auth">创建服务账号并授予查询权限</a></li><li><a href="#http">HTTP API</a></li><li><a href="#bolt">Bolt</a></li><li><a href="#gremlin">Gremlin WebSocket</a></li><li><a href="#errors">排查连接与查询失败</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="prepare">
+        <h2 id="prepare"><a href="#prepare">准备已发布的模型</a></h2>
+        
+<p>示例使用 GraphLake v1.1.11 和 Python 3.11 或更新版本。已有模型 ID 为 <code>graph</code> 的转账样例时，直接使用并检查下面的监听配置。首次运行时，先安装 <a href="../install/">GraphLake 安装包</a>，将样例下载到新目录，再初始化管理员密码并启动服务。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>demo_dir=$(mktemp -d)
+cd &quot;$demo_dir&quot;
+demo_base=https://samuelsupe.github.io/graphlake/assets/examples/transfer
+curl -fLO &quot;$demo_base/graph.yaml&quot;
+curl -fLO &quot;$demo_base/accounts.csv&quot;
+curl -fLO &quot;$demo_base/transfers.jsonl&quot;</code></pre>
+  </div>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>/opt/graphlake/current/bin/graphlake-admin --catalog-dir &quot;$demo_dir&quot; auth init
+/opt/graphlake/current/bin/graphlake-admin --catalog-dir &quot;$demo_dir&quot; \
+  --assets-dir /opt/graphlake/current/web --port 7347 --driver-model graph --bolt-port 7687</code></pre>
+  </div>
+<p>打开 <code>http://127.0.0.1:7347</code>，以 <code>admin</code> 登录，进入<strong>图模型（Graph Models）</strong>。样例的显示名称是 <strong>text-files</strong>，模型 ID 为 <code>graph</code>。连接前确认状态是<strong>已发布（Published）</strong>。如果使用控制台新建的模型，先发布草稿（需要业务场景校验时先预览并确认），再将它的 ID 填入示例。</p>
+<figure><a class="screenshot" href="../../assets/zh/clients-published-model.jpg?v=67dbbeb02d"><img src="../../assets/zh/clients-published-model.jpg?v=67dbbeb02d" width="1512" height="472" alt="图模型列表中 text-files 已发布，模型标识为 graph" loading="lazy"></a><figcaption>在客户端配置中填写 <code>text-files</code> 下方的模型标识 <code>graph</code>。连接账号还需拥有该模型的查询权限。</figcaption></figure>
+<p>HTTP 使用控制台监听端口。<code>--driver-model graph</code> 启用 Gremlin 并设置驱动的默认模型。<code>--bolt-port 7687</code> 启用独立的 Bolt 监听端口。已有部署可在启动命令中加上所需参数后重启服务。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="auth">
+        <h2 id="auth"><a href="#auth">创建服务账号并授予查询权限</a></h2>
+        
+<ol>
+  <li>运行 <code>openssl rand -hex 32</code> 生成应用专用令牌，保存到应用的密钥存储。打开<strong>权限管理 → 成员 → 新建成员（New member）</strong>，选择<strong>服务账号（Service account）</strong>。账号名称填 <code>analytics</code>，在<strong>初始令牌（Initial token）</strong>和<strong>确认令牌（Confirm token）</strong>中输入同一令牌。该账号只用于驱动和 API，取消勾选<strong>允许接入 MCP（Allow MCP access）</strong>，再点击<strong>保存成员（Save member）</strong>。</li>
+  <li>打开<strong>角色列表 → 新建角色（New role）</strong>，命名为 <code>analytics-reader</code>。加入成员 <code>svc/analytics</code>，在<strong>按模型授权（Permissions by model）</strong>中为模型 <code>graph</code> 勾选<strong>查询（Query）</strong>并保存。回到<strong>成员（Members）</strong>，确认账号为<strong>启用（Enabled）</strong>，拥有<strong>驱动 / API</strong>接入权限，并已分配该角色。</li>
+  <li>另开一个终端执行下面的配置，在不回显的提示中输入同一令牌。三个示例使用同一个服务账号及模型查询权限。如果使用自己的模型，将 <code>GRAPHLAKE_MODEL</code> 改为该模型的 ID，并调整查询和预期结果。</li>
+</ol>
+<figure><a class="screenshot" href="../../assets/zh/clients-service-account.jpg?v=278ab5558c"><img src="../../assets/zh/clients-service-account.jpg?v=278ab5558c" width="1512" height="514" alt="成员列表中的服务账号 svc/analytics 已启用，接入权限为驱动 / API，所属角色为 analytics-reader" loading="lazy"></a><figcaption>测试连接前，在<strong>成员</strong>中核对用户名、接入权限和所属角色。</figcaption></figure>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>export GRAPHLAKE_ORIGIN=http://127.0.0.1:7347
+export GRAPHLAKE_BOLT_URI=bolt://127.0.0.1:7687
+export GRAPHLAKE_GREMLIN_URL=ws://127.0.0.1:7347/gremlin
+export GRAPHLAKE_USERNAME=svc/analytics
+export GRAPHLAKE_MODEL=graph
+printf &#39;GraphLake service token: &#39;
+read -rs GRAPHLAKE_TOKEN
+printf &#39;\n&#39;
+export GRAPHLAKE_TOKEN</code></pre>
+  </div>
+<p>在服务所在主机或通过 SSH 端口转发使用这些回环地址。生产接入时，把客户端变量分别改成实际的 <code>https://</code> 地址、直连的 <code>bolt+s://</code> 监听地址，以及以 <code>/gremlin</code> 结尾的 <code>wss://</code> 地址。HTTPS 代理应保留 <code>Host</code> 和 <code>Origin</code>、转发 WebSocket 升级请求，并与服务的 <code>--public-url</code> 匹配。参见<a href="../deploy/">部署与 HTTPS</a>和<a href="../access/">模型权限</a>。</p>
+<p>使用 Bolt 或 Gremlin 时，先创建并激活 Python 虚拟环境，再安装相应驱动。HTTP 示例只使用 Python 标准库。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python3 -m venv .venv
+. .venv/bin/activate</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="http">
+        <h2 id="http"><a href="#http">HTTP API</a></h2>
+        
+<p>用 <code>svc/analytics</code> 和令牌进行 <strong>HTTP Basic</strong> 认证。<code>GET /api/v1/models</code> 返回该账号可见的已发布模型。读取目标模型的 <code>active_revision</code>，在 <code>POST /api/v1/models/{id}/query</code> 中将其作为 <code>model_revision</code>，并为 <code>request_id</code> 生成一个新 UUID。示例把 Cypher 参数编码成 JSON 字符串，放在 <code>parameters_json</code> 字段。</p>
+<p><a href="../../assets/examples/clients/http_query.py" download>下载 http_query.py</a></p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Python</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>import base64
+import json
+import os
+import uuid
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+
+origin = os.environ.get(&quot;GRAPHLAKE_ORIGIN&quot;, &quot;http://127.0.0.1:7347&quot;).rstrip(&quot;/&quot;)
+username = os.environ.get(&quot;GRAPHLAKE_USERNAME&quot;, &quot;svc/analytics&quot;)
+model_id = os.environ.get(&quot;GRAPHLAKE_MODEL&quot;, &quot;graph&quot;)
+credentials = f&quot;{username}:{os.environ[&#39;GRAPHLAKE_TOKEN&#39;]}&quot;
+authorization = &quot;Basic &quot; + base64.b64encode(credentials.encode()).decode()
+
+
+def request(path, body=None):
+    headers = {} if body is None else {
+        &quot;Content-Type&quot;: &quot;application/json&quot;,
+        &quot;Origin&quot;: origin,
+    }
+    data = None if body is None else json.dumps(body).encode()
+    req = Request(f&quot;{origin}/api/v1{path}&quot;, data=data, headers=headers)
+    req.add_unredirected_header(&quot;Authorization&quot;, authorization)
+    try:
+        with urlopen(req, timeout=15) as response:
+            return json.load(response)
+    except HTTPError as error:
+        raise SystemExit(f&quot;HTTP {error.code} from {path}: {error.read().decode(errors=&#39;replace&#39;)}&quot;) from None
+
+
+revision = next(
+    (model.get(&quot;active_revision&quot;) for model in request(&quot;/models&quot;) if model[&quot;id&quot;] == model_id),
+    None,
+)
+if not revision:
+    raise SystemExit(f&quot;No published model {model_id!r} is visible to {username!r}.&quot;)
+
+result = request(f&quot;/models/{quote(model_id, safe=&#39;&#39;)}/query&quot;, {
+    &quot;request_id&quot;: str(uuid.uuid4()),
+    &quot;model_revision&quot;: revision,
+    &quot;language&quot;: &quot;cypher&quot;,
+    &quot;query&quot;: &quot;MATCH (a:Account) WHERE a.name = $name RETURN a.name AS name&quot;,
+    &quot;parameters_json&quot;: json.dumps({&quot;name&quot;: &quot;Alice&quot;}),
+    &quot;timeout_ms&quot;: 10000,
+})
+if result[&quot;model_revision&quot;] != revision or result[&quot;truncated&quot;] or result[&quot;rows&quot;] != [[&quot;Alice&quot;]]:
+    raise SystemExit(&quot;Unexpected revision or result. Check the published transfer sample.&quot;)
+print([row[0] for row in result[&quot;rows&quot;]])
+print(f&quot;Verified model {model_id} at revision {revision}&quot;)</code></pre>
+  </div>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python3 http_query.py</code></pre>
+  </div>
+<p><strong>验证结果</strong> 脚本确认返回恰好一行 <code>[["Alice"]]</code>、预览未截断，且响应版本与所选版本一致，然后打印 <code>['Alice']</code> 和已验证的版本。HTTP 预览的单元格是字符串或 null。完整结果导出需要该模型单独授予<strong>导出（Export）</strong>权限。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="bolt">
+        <h2 id="bolt"><a href="#bolt">Bolt</a></h2>
+        
+<p>本地示例使用 <code>bolt://</code> 直连。远程 TLS 监听使用 <code>bolt+s://</code>。将同一个服务账号用户名和令牌交给 Neo4j 驱动，通过 <code>session(database="graph")</code> 指定已发布的模型。示例运行只读的自动提交查询，支持这里的 CSV 数据源。</p>
+<p><a href="../../assets/examples/clients/bolt_query.py" download>下载 bolt_query.py</a></p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Python</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>import os
+
+from neo4j import GraphDatabase, READ_ACCESS
+
+
+uri = os.environ.get(&quot;GRAPHLAKE_BOLT_URI&quot;, &quot;bolt://127.0.0.1:7687&quot;)
+auth = (os.environ.get(&quot;GRAPHLAKE_USERNAME&quot;, &quot;svc/analytics&quot;), os.environ[&quot;GRAPHLAKE_TOKEN&quot;])
+model_id = os.environ.get(&quot;GRAPHLAKE_MODEL&quot;, &quot;graph&quot;)
+
+with GraphDatabase.driver(uri, auth=auth, connection_timeout=10) as driver:
+    with driver.session(database=model_id, default_access_mode=READ_ACCESS) as session:
+        records = session.run(
+            &quot;MATCH (a:Account) WHERE a.name = $name RETURN a.name AS name&quot;,
+            name=&quot;Alice&quot;,
+        )
+        names = [record[&quot;name&quot;] for record in records]
+
+if names != [&quot;Alice&quot;]:
+    raise SystemExit(f&quot;Expected [&#39;Alice&#39;], received {names!r}.&quot;)
+print(names)</code></pre>
+  </div>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python -m pip install &#39;neo4j==5.28.2&#39;
+python bolt_query.py</code></pre>
+  </div>
+<p><strong>验证结果</strong> 预期输出 <code>['Alice']</code>。成功读取记录，说明客户端已连到 Bolt 监听端口、通过认证、选中正确的数据库并读到映射数据。GraphLake 支持 Bolt 5.1–5.4 直连。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="gremlin">
+        <h2 id="gremlin"><a href="#gremlin">Gremlin WebSocket</a></h2>
+        
+<p>连接 <code>/gremlin</code>，以同一服务账号用户名和令牌做 SASL PLAIN 认证。传入 <code>graph</code> 作为遍历源，以显式选择该模型。GraphLake 将别名 <code>g</code> 映射到默认模型。示例使用 GraphSON 3 和只读字节码遍历。</p>
+<p><a href="../../assets/examples/clients/gremlin_query.py" download>下载 gremlin_query.py</a></p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Python</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>import os
+
+from gremlin_python.driver.driver_remote_connection import DriverRemoteConnection
+from gremlin_python.driver.serializer import GraphSONSerializersV3d0
+from gremlin_python.process.anonymous_traversal import traversal
+
+
+url = os.environ.get(&quot;GRAPHLAKE_GREMLIN_URL&quot;, &quot;ws://127.0.0.1:7347/gremlin&quot;)
+connection = DriverRemoteConnection(
+    url,
+    os.environ.get(&quot;GRAPHLAKE_MODEL&quot;, &quot;graph&quot;),
+    username=os.environ.get(&quot;GRAPHLAKE_USERNAME&quot;, &quot;svc/analytics&quot;),
+    password=os.environ[&quot;GRAPHLAKE_TOKEN&quot;],
+    message_serializer=GraphSONSerializersV3d0(),
+)
+try:
+    names = traversal().with_remote(connection).V().has(&quot;Account&quot;, &quot;name&quot;, &quot;Alice&quot;).values(&quot;name&quot;).to_list()
+finally:
+    connection.close()
+
+if names != [&quot;Alice&quot;]:
+    raise SystemExit(f&quot;Expected [&#39;Alice&#39;], received {names!r}.&quot;)
+print(names)</code></pre>
+  </div>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python -m pip install &#39;gremlinpython==3.7.4&#39;
+python gremlin_query.py</code></pre>
+  </div>
+<p><strong>验证结果</strong> 预期输出 <code>['Alice']</code>。成功完成遍历，说明 WebSocket 升级、认证、遍历源选择及模型读取均已通过。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="errors">
+        <h2 id="errors"><a href="#errors">排查连接与查询失败</a></h2>
+        
+<dl class="plain-list">
+  <dt>认证失败</dt><dd>核对用户名的 <code>svc/</code> 前缀、令牌以及账号是否启用。令牌或角色变化后，新建连接再重试。</dd>
+  <dt>找不到模型或访问被拒绝</dt><dd>确认模型已发布、使用的是模型 ID，并核对当前账号的角色、查询权限及租户范围。用同一服务账号测试 HTTP 模型发现。</dd>
+  <dt>HTTP 提示版本已变更</dt><dd>遇到 <code>active_revision_changed</code> 时重新读取 <code>/api/v1/models</code>。确认新版本符合预期后，用该版本和新的请求 ID 重新提交查询。</dd>
+  <dt>Bolt 或 Gremlin 连接被拒绝</dt><dd>检查监听端口、协议前缀和 TLS 证书信任。Gremlin 还需确认代理允许 <code>/gremlin</code> 的 WebSocket 升级。修复后从实际部署入口重跑已知结果查询。</dd>
+</dl>
+<p>驱动能力见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/README.md#客户端接入">协议参考</a>。服务就绪或数据源问题见<a href="../troubleshoot/">故障排查</a>。</p>
+        
+      </section>
+        <nav class="pagination" aria-label="文档导航">
+          <a class="previous" href="../use-cases/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>使用场景</span></a>
+          <a class="next" href="../access/"><small>下一篇</small><span>用户与权限<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#prepare">准备已发布的模型</a></li><li><a href="#auth">创建服务账号并授予查询权限</a></li><li><a href="#http">HTTP API</a></li><li><a href="#bolt">Bolt</a></li><li><a href="#gremlin">Gremlin WebSocket</a></li><li><a href="#errors">排查连接与查询失败</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

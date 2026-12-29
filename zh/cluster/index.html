@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>集群安装 · GraphLake</title>
+<meta name="description" content="部署 Coordinator 和 Worker，验证分布式查询，再扩展到跨主机和故障接管。">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/zh/cluster/">
+<link rel="alternate" hreflang="en" href="../../cluster/">
+<link rel="alternate" hreflang="zh-CN" href="./">
+<link rel="icon" href="../../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+
+<script src="../../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">跳转到正文</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="主导航">
+      <div class="primary-links" id="primary-links">
+        <a href="../">产品概览</a><a href="../datasources/">数据源</a><a href="../use-cases/">使用场景</a><a href="../docs/" class="selected">文档</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="搜索文档" title="搜索文档"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索文档或连接器…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../../cluster/" lang="en" hreflang="en" aria-label="English"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span><b aria-hidden="true">EN</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="深色模式" title="深色模式" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="主导航" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="搜索文档" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="未找到匹配指南。试试更短的关键词。" data-error="搜索索引加载失败，请重新打开搜索或浏览目录。" data-matches="找到 {count} 篇相关指南">
+        <label class="sr-only" for="guide-query">搜索文档</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="搜索文档或连接器…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>关闭</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="使用指南"><strong>使用指南</strong>
+        <a href="../first-model/">构建第一个图<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">数据源目录<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">查询示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+        <span><kbd>↵</kbd>打开</span>
+        <span><kbd>Esc</kbd>关闭</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>文档导航</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="文档导航"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>入门</summary>
+      <ul><li><a href="../docs/">文档首页</a></li><li><a href="../install/">Linux 安装</a></li><li><a href="../first-model/">构建第一个图</a></li><li><a href="../quickstart/">快速开始</a></li><li><a href="../concepts/">核心概念</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>使用指南</summary>
+      <ul><li><a href="../sources/">连接数据</a></li><li><a href="../datasources/">数据源目录</a></li><li><a href="../model/">建立图模型</a></li><li><a href="../query/">查询与探索</a></li><li><a href="../query-recipes/">查询示例</a></li><li><a href="../algorithms/">图算法与 CSR</a></li><li><a href="../local-tables/">本地表与同步</a></li><li><a href="../use-cases/">使用场景</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>应用接入与权限</summary>
+      <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="./" aria-current="page">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="当前位置">
+            <ol><li><a href="../docs/">文档</a></li><li>运维</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>集群安装</h1>
+          <p class="lead">部署 Coordinator 和 Worker，验证分布式查询，再扩展到跨主机和故障接管。</p>
+        </header>
+        <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#prepare">1. 准备主机</a></li><li><a href="#configure">2. 配置单主机集群</a></li><li><a href="#start">3. 启动 Worker 和 Coordinator</a></li><li><a href="#production">4. 扩展到多台主机</a></li><li><a href="#failover">5. 启用 Coordinator 故障接管</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="prepare">
+        <h2 id="prepare"><a href="#prepare">1. 准备主机</a></h2>
+        
+<p>Coordinator 提供控制台、发布模型，并把符合条件的 HTTP 查询、预览和导出任务派发给 Worker。Bolt 和 Gremlin 驱动会话在 Coordinator 执行。Worker 获取已发布模型并读取来源，因此这两类进程都需要访问对应的数据和凭据。</p>
+<p>首次部署可用一台运行 systemd 的 Debian 12 主机，准备监听 <code>127.0.0.1:2379</code> 的 etcd v3 HTTP/JSON 网关。每台主机完成<a href="../install/">Linux 安装</a>的下载校验和安装服务两节，解包并安装 systemd 单元，再按下文启动集群。所有节点使用相同的 GraphLake 构建。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="configure">
+        <h2 id="configure"><a href="#configure">2. 配置单主机集群</a></h2>
+        
+<p>将下方配置保存为 <code>cluster.yaml</code>。示例使用两个回环 Worker 和一个私有的本地存储目录。Coordinator 的工作台端口为 <code>7337</code>，进程状态端口为 <code>7338</code>。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>YAML</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>name: finance-lab
+metadata: http://127.0.0.1:2379
+storage: /var/lib/graphlake/cluster-data
+token_env: GRAPHLAKE_CLUSTER_TOKEN
+distributed_partitions: 4
+memory_mib: 256
+workers:
+  - http://127.0.0.1:7441
+  - http://127.0.0.1:7442</code></pre>
+  </div>
+<p><code>memory_mib</code> 控制单次 Worker 执行或 CSR 构建预算，<code>process_memory_mib</code> 控制进程查询准入总预算。需为远端阶段、运行时开销及文件缓存留出空间。Delta 快照共享同一准入控制器的有界元数据缓存；同步及来源探测采用独立的准入限额。</p>
+<p>安装配置，在环境文件中设置 <code>GRAPHLAKE_CLUSTER_TOKEN</code>，值可用 <code>openssl rand -hex 32</code> 生成。Coordinator 与 Worker 使用相同令牌，并从该文件载入模型引用的源凭据变量。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>curl -fsS http://127.0.0.1:2379/health
+sudo install -d -m 0750 -o root -g graphlake /etc/graphlake
+sudo install -d -m 0700 -o graphlake -g graphlake /var/lib/graphlake/cluster-data
+sudo install -m 0640 -o root -g graphlake cluster.yaml /etc/graphlake/cluster.yaml
+sudo touch /etc/graphlake/graphlake.env
+sudo chown root:root /etc/graphlake/graphlake.env
+sudo chmod 0600 /etc/graphlake/graphlake.env
+sudoedit /etc/graphlake/graphlake.env</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="start">
+        <h2 id="start"><a href="#start">3. 启动 Worker 和 Coordinator</a></h2>
+        
+<p>将 Worker 模板保存为 <code>/etc/systemd/system/graphlake-worker@.service</code>。实例名决定回环端口。把来源文件放在示例的 catalog 路径下，或将 <code>--source-dir</code> 改为实际挂载目录。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>systemd</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>[Unit]
+Description=GraphLake Worker on port %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=graphlake
+Group=graphlake
+EnvironmentFile=/etc/graphlake/graphlake.env
+ExecStart=/opt/graphlake/current/bin/graphlake-admin --cluster-config /etc/graphlake/cluster.yaml --port %i worker --source-dir /var/lib/graphlake/catalog
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target</code></pre>
+  </div>
+<p>执行 <code>systemctl edit graphlake</code> 时填入下方配置。空的 <code>ExecStart=</code> 清除随安装包提供的单机启动命令。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>systemd</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>[Service]
+EnvironmentFile=/etc/graphlake/graphlake.env
+ExecStart=
+ExecStart=/opt/graphlake/current/bin/graphlake-admin --catalog-dir /var/lib/graphlake/catalog --assets-dir /opt/graphlake/current/web --cluster-config /etc/graphlake/cluster.yaml --status-port 7338 --query-slots 3</code></pre>
+  </div>
+<p>首次使用的 catalog 需初始化一次管理员密码。若已有管理员，从第二条命令开始。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo -u graphlake /opt/graphlake/current/bin/graphlake-admin \
+  --catalog-dir /var/lib/graphlake/catalog auth init
+sudo systemctl edit graphlake
+sudo systemctl daemon-reload
+sudo systemctl enable --now graphlake-worker@7441 graphlake-worker@7442
+sudo systemctl enable --now graphlake
+curl -fsS http://127.0.0.1:7337/readyz
+curl -fsS http://127.0.0.1:7338/status</code></pre>
+  </div>
+<p>打开 <code>http://127.0.0.1:7337/</code>，远程访问可用 SSH 隧道。<a href="../model/">发布模型</a>后，在<strong>运行配置 → 健康检查</strong>中检查模型，再运行一条结果已知的查询。实际采用分布式阶段的查询会在原始响应的 <code>distributed</code> 字段显示参与 Worker 和阶段数量。小规模探测查询可能只在一个 Worker 上执行。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="production">
+        <h2 id="production"><a href="#production">4. 扩展到多台主机</a></h2>
+        
+<p>同步各主机时钟，准备具备多数派的 etcd 集群，以及使用独立前缀的 S3 兼容存储。各节点使用同一份集群配置。为运行账号授予该前缀所需权限，并为来源数据使用只读凭据。Parquet 可放到共享对象存储，也可在所有读取节点挂载同一份文件。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>YAML</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>name: finance
+metadata:
+  - https://etcd-a.example:2379
+  - https://etcd-b.example:2379
+  - https://etcd-c.example:2379
+storage: s3://graphlake-state/finance
+token_env: GRAPHLAKE_CLUSTER_TOKEN
+ca_file: /etc/graphlake/tls/cluster-ca.pem
+identity_file: /etc/graphlake/tls/client-identity.pem
+distributed_partitions: 4
+memory_mib: 256
+workers:
+  - https://worker-a.example:7443
+  - https://worker-b.example:7443</code></pre>
+  </div>
+<p>替换示例中的地址和存储前缀。<code>metadata</code> 最多配置同一个 etcd 集群的三个成员入口。集群 CA 必须信任私有 TLS 端点。每台主机在 <code>identity_file</code> 对应路径部署包含证书和私钥的 PEM 文件，确保服务账号可读。</p>
+<p>每台 Worker 主机启动一个实例，Worker 仍仅监听 IPv4 回环地址。通过 mTLS 反向代理校验客户端证书，仅转发 <code>/internal/v1/jobs</code>、<code>/internal/v1/stages</code>、<code>/internal/v1/csr</code>、<code>/internal/v1/identity</code> 和 <code>/internal/v1/readiness/{model}/{revision}</code>。把代理的私有 HTTPS 地址写入 <code>workers</code>，逐节点检查 etcd、共享存储和来源访问。</p>
+<p>将 <code>distributed_partitions</code> 设为 2 至 8，可让符合条件的查询使用分布式阶段。设为 0 时，每条查询派给一个 Worker。调优参数及内存语义见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/cluster.md#单条查询跨节点执行">分布式执行参考</a>。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="failover">
+        <h2 id="failover"><a href="#failover">5. 启用 Coordinator 故障接管</a></h2>
+        
+<p>两台 Coordinator 使用相同构建、集群命名空间和启动用的 catalog，管理员密码哈希也保持一致。在两台 Coordinator 的服务命令中加入下方参数，并将公开地址设为浏览器访问的正式 HTTPS 源地址。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell flags</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>--coordinator-failover --public-url https://graphlake.example</code></pre>
+  </div>
+<p>先启动一台 Coordinator 并等待首次导入完成，再启动备用实例。TLS 入口通过私有转发访问 Coordinator，只将 HTTP 请求路由至通过 <code>/coordinator/active</code> 检查的实例。随包的 <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/haproxy.cfg">HAProxy 配置</a>包含 HTTPS、Gremlin WebSocket、Bolt 握手和恢复路由。仅在客户端需要 Bolt 时启用并验证 Bolt 监听。</p>
+<p>通过真实入口检查 HTTPS 就绪并运行结果已知的查询。故障接管演练中停止当前活动 Coordinator，确认备用节点接管并重新执行同一查询，再验证各启用的驱动能重连。使用独立状态端口观察两个节点。Worker 升级顺序与恢复检查点见<a href="../upgrade/">版本升级与回滚指南</a>。使用 HAProxy 与 Keepalived 双入口时，参见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/cluster.md#冗余入口">冗余入口参考</a>。</p>
+        
+      </section>
+        <nav class="pagination" aria-label="文档导航">
+          <a class="previous" href="../deploy/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>部署与运维</span></a>
+          <a class="next" href="../upgrade/"><small>下一篇</small><span>版本升级与回滚<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#prepare">1. 准备主机</a></li><li><a href="#configure">2. 配置单主机集群</a></li><li><a href="#start">3. 启动 Worker 和 Coordinator</a></li><li><a href="#production">4. 扩展到多台主机</a></li><li><a href="#failover">5. 启用 Coordinator 故障接管</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

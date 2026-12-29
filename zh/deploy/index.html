@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>部署与运维 · GraphLake</title>
+<meta name="description" content="选择部署方式，并在接入业务流量前验证服务健康、访问权限和恢复流程。">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/zh/deploy/">
+<link rel="alternate" hreflang="en" href="../../deploy/">
+<link rel="alternate" hreflang="zh-CN" href="./">
+<link rel="icon" href="../../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+
+<script src="../../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">跳转到正文</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="主导航">
+      <div class="primary-links" id="primary-links">
+        <a href="../">产品概览</a><a href="../datasources/">数据源</a><a href="../use-cases/">使用场景</a><a href="../docs/" class="selected">文档</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="搜索文档" title="搜索文档"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索文档或连接器…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../../deploy/" lang="en" hreflang="en" aria-label="English"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span><b aria-hidden="true">EN</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="深色模式" title="深色模式" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="主导航" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="搜索文档" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="未找到匹配指南。试试更短的关键词。" data-error="搜索索引加载失败，请重新打开搜索或浏览目录。" data-matches="找到 {count} 篇相关指南">
+        <label class="sr-only" for="guide-query">搜索文档</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="搜索文档或连接器…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>关闭</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="使用指南"><strong>使用指南</strong>
+        <a href="../first-model/">构建第一个图<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">数据源目录<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">查询示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+        <span><kbd>↵</kbd>打开</span>
+        <span><kbd>Esc</kbd>关闭</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>文档导航</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="文档导航"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>入门</summary>
+      <ul><li><a href="../docs/">文档首页</a></li><li><a href="../install/">Linux 安装</a></li><li><a href="../first-model/">构建第一个图</a></li><li><a href="../quickstart/">快速开始</a></li><li><a href="../concepts/">核心概念</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>使用指南</summary>
+      <ul><li><a href="../sources/">连接数据</a></li><li><a href="../datasources/">数据源目录</a></li><li><a href="../model/">建立图模型</a></li><li><a href="../query/">查询与探索</a></li><li><a href="../query-recipes/">查询示例</a></li><li><a href="../algorithms/">图算法与 CSR</a></li><li><a href="../local-tables/">本地表与同步</a></li><li><a href="../use-cases/">使用场景</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>应用接入与权限</summary>
+      <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
+      <ul><li><a href="./" aria-current="page">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="当前位置">
+            <ol><li><a href="../docs/">文档</a></li><li>运维</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>部署与运维</h1>
+          <p class="lead">选择部署方式，并在接入业务流量前验证服务健康、访问权限和恢复流程。</p>
+        </header>
+        <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#topology">选择部署方式</a></li><li><a href="#access">配置入口与权限</a></li><li><a href="#health">检查健康与数据访问</a></li><li><a href="#recover">升级、回退与恢复</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="topology">
+        <h2 id="topology"><a href="#topology">选择部署方式</a></h2>
+        
+<dl class="plain-list">
+  <dt>单机服务</dt><dd><a href="../install/">安装一个 graphlake-admin 进程</a>，提供浏览器、HTTP 及可选的 Bolt、Gremlin 入口。</dd>
+  <dt>分布式服务</dt><dd>使用 Coordinator 和私有 Worker 执行受支持的分布式操作。各节点保持相同构建版本，并能访问映射数据。</dd>
+  <dt>Coordinator 故障接管</dt><dd>使用 etcd 选主、S3 兼容存储共享控制状态，在 TLS 入口探测当选的 Coordinator。</dd>
+</dl>
+<p>配置、启动、HA 和验收步骤见<a href="../cluster/">集群安装指南</a>。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="access">
+        <h2 id="access"><a href="#access">配置入口与权限</a></h2>
+        
+<p>多人使用浏览器时，配置 HTTPS 反向代理，把 <code>--public-url</code> 设置为浏览器使用的确切源地址。按模型分配查询、导出、建模、发布和审计权限。应用驱动使用角色化服务账号，AI 客户端使用受权限约束的个人令牌。</p>
+<p>数据库凭据保存在服务端环境配置。代理请求头和各协议的配置见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/README.md">服务与客户端参考</a>。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="health">
+        <h2 id="health"><a href="#health">检查健康与数据访问</a></h2>
+        
+<p>通过 <code>/healthz</code> 查看运行构建，使用 <code>/readyz</code> 检查就绪状态。在运行健康界面探测已发布模型的来源和 Worker，并通过业务入口运行结果已知的查询。按需采集 Prometheus 指标、审计事件和 OpenTelemetry 信号。</p>
+<p>探测及遥测配置见<a href="../monitoring/">监控指南</a>。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="recover">
+        <h2 id="recover"><a href="#recover">升级、回退与恢复</a></h2>
+        
+<p>备份 catalog 和凭据配置，保留旧程序。停止单机服务，把新发行包解压到独立目录，按需切换 <code>current</code> 与 systemd 单元后启动。检查运行版本、模型版本和已知查询；回退时切回旧程序，必要时恢复配套的 catalog。</p>
+<p>异地恢复点应绑定控制状态、PostgreSQL 和 Parquet 快照及预期查询结果。在目标站点的 <code>/recovery</code> 页面导入恢复点，通过验收后再接入流量。保留控制归档引用的本地表文件。单机部署另行备份 catalog。</p>
+<p>详细步骤见<a href="../upgrade/">版本升级与回滚指南</a>与<a href="../recovery/">备份与恢复指南</a>。</p>
+        
+      </section>
+        <nav class="pagination" aria-label="文档导航">
+          <a class="previous" href="../mcp/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>连接 AI 客户端</span></a>
+          <a class="next" href="../cluster/"><small>下一篇</small><span>集群安装<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#topology">选择部署方式</a></li><li><a href="#access">配置入口与权限</a></li><li><a href="#health">检查健康与数据访问</a></li><li><a href="#recover">升级、回退与恢复</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

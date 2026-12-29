@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>数据源目录 · GraphLake</title>
+<meta name="description" content="按连接方式浏览 GraphLake v1.1.11 支持的数据源，找到对应的连接器、配置方式和运行依赖。">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/zh/datasources/">
+<link rel="alternate" hreflang="en" href="../../datasources/">
+<link rel="alternate" hreflang="zh-CN" href="./">
+<link rel="icon" href="../../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+
+<script src="../../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">跳转到正文</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="主导航">
+      <div class="primary-links" id="primary-links">
+        <a href="../">产品概览</a><a href="./" aria-current="page">数据源</a><a href="../use-cases/">使用场景</a><a href="../docs/">文档</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="搜索文档" title="搜索文档"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索文档或连接器…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../../datasources/" lang="en" hreflang="en" aria-label="English"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span><b aria-hidden="true">EN</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="深色模式" title="深色模式" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="主导航" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="搜索文档" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="未找到匹配指南。试试更短的关键词。" data-error="搜索索引加载失败，请重新打开搜索或浏览目录。" data-matches="找到 {count} 篇相关指南">
+        <label class="sr-only" for="guide-query">搜索文档</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="搜索文档或连接器…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>关闭</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="使用指南"><strong>使用指南</strong>
+        <a href="../first-model/">构建第一个图<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="./">数据源目录<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">查询示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+        <span><kbd>↵</kbd>打开</span>
+        <span><kbd>Esc</kbd>关闭</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>文档导航</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="文档导航"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>入门</summary>
+      <ul><li><a href="../docs/">文档首页</a></li><li><a href="../install/">Linux 安装</a></li><li><a href="../first-model/">构建第一个图</a></li><li><a href="../quickstart/">快速开始</a></li><li><a href="../concepts/">核心概念</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>使用指南</summary>
+      <ul><li><a href="../sources/">连接数据</a></li><li><a href="./" aria-current="page">数据源目录</a></li><li><a href="../model/">建立图模型</a></li><li><a href="../query/">查询与探索</a></li><li><a href="../query-recipes/">查询示例</a></li><li><a href="../algorithms/">图算法与 CSR</a></li><li><a href="../local-tables/">本地表与同步</a></li><li><a href="../use-cases/">使用场景</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>应用接入与权限</summary>
+      <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="当前位置">
+            <ol><li><a href="../docs/">文档</a></li><li>使用指南</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>数据源目录</h1>
+          <p class="lead">按连接方式浏览 GraphLake v1.1.11 支持的数据源，找到对应的连接器、配置方式和运行依赖。</p>
+        </header>
+        <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#start">接入你的数据</a></li><li><a href="#databases">数据库</a></li><li><a href="#analytics">数仓与分析</a></li><li><a href="#files">文件与湖仓表</a></li><li><a href="#object-storage">对象存储</a></li><li><a href="#through-trino">通过 Trino 接入</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="start">
+        <h2 id="start"><a href="#start">接入你的数据</a></h2>
+        <p>按名称或类型找到连接器，再按<a href="../sources/">数据源接入教程</a>在控制台添加连接并核对表结构。每个连接器旁的 <code>type</code> 或 <code>storage.provider</code> 是模型 YAML 中对应的设置。</p><p>字段类型、认证配置和各协议的读取限制见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/reference.zh-CN.md#图映射与连接器">连接器参考</a>。</p>
+        <search class="catalog-search" hidden>
+      <label class="search-field">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+        <input type="search" aria-label="按名称或连接器类型筛选" placeholder="按名称或连接器类型筛选" autocomplete="off" spellcheck="false">
+      </label>
+      <span role="status" data-count="{count} 个数据源" data-empty="没有匹配的数据源"></span>
+      <button type="button" hidden>清除筛选</button>
+    </search>
+      </section>
+      <section class="doc-section" aria-labelledby="databases">
+        <h2 id="databases"><a href="#databases">数据库</a></h2>
+        
+<ul class="datasource-grid" role="list">
+  
+  <li class="datasource-card" id="source-postgres">
+    <img src="../../assets/postgres.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>PostgreSQL</h3>
+    <p>读取关系表和视图。设置 DSN 环境变量，再选择 schema。</p>
+    <code>type: postgres</code>
+  </li>
+  <li class="datasource-card" id="source-mysql">
+    <img src="../../assets/datasources/mysql.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>MySQL</h3>
+    <p>用 DSN 连接 MySQL 数据库，按需配置 TLS 和私有 CA。</p>
+    <code>type: mysql</code>
+  </li>
+  <li class="datasource-card" id="source-mariadb">
+    <img src="../../assets/datasources/mariadb.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>MariaDB</h3>
+    <p>通过 MySQL 协议以只读快照读取 InnoDB 表。</p>
+    <code>type: mariadb</code>
+  </li>
+  <li class="datasource-card" id="source-tidb">
+    <img src="../../assets/datasources/tidb.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>TiDB</h3>
+    <p>通过 MySQL 协议连接 TiDB，读取范围由各条远端语句决定。</p>
+    <code>type: tidb</code>
+  </li>
+  <li class="datasource-card" id="source-oceanbase">
+    <img src="../../assets/datasources/oceanbase.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>OceanBase</h3>
+    <p>填写 OceanBase MySQL 模式租户的 DSN。</p>
+    <code>type: oceanbase</code>
+  </li>
+  <li class="datasource-card" id="source-sqlserver_native">
+    <img src="../../assets/datasources/sqlserver.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>SQL Server（直连）</h3>
+    <p>通过 TDS 直连，填写主机、端口、数据库、用户名和密码环境变量。</p>
+    <code>type: sqlserver_native</code>
+  </li>
+  <li class="datasource-card" id="source-oracle_native">
+    <img src="../../assets/datasources/oracle.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Oracle（直连）</h3>
+    <p>使用 Easy Connect 地址或 TNS 名称。GraphLake 服务端须安装 Oracle Instant Client。</p>
+    <code>type: oracle_native</code>
+  </li>
+  <li class="datasource-card" id="source-mongodb_native">
+    <img src="../../assets/datasources/mongodb.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>MongoDB（直连）</h3>
+    <p>使用 MongoDB URI 连接。通过结构采样识别映射字段，嵌套字段使用点分名称。</p>
+    <code>type: mongodb_native</code>
+  </li>
+  <li class="datasource-card" id="source-sqlite">
+    <img src="../../assets/datasources/sqlite.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>SQLite</h3>
+    <p>从 GraphLake 服务端打开数据库文件，适合轻量样例或已有嵌入式数据。</p>
+    <code>type: sqlite</code>
+  </li>
+  <li class="datasource-card" id="source-duckdb">
+    <img src="../../assets/duckdb.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>DuckDB</h3>
+    <p>以只读方式打开服务端 DuckDB 文件，再选择来源 schema 和表。</p>
+    <code>type: duckdb</code>
+  </li>
+  <li class="datasource-card" id="source-spanner">
+    <img src="../../assets/datasources/spanner.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Cloud Spanner</h3>
+    <p>填写数据库资源路径。同一来源内的表可以在同一只读事务中读取。</p>
+    <code>type: spanner</code>
+  </li>
+  <li class="datasource-card" id="source-sap_hana">
+    <img src="../../assets/datasources/sap_hana.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>SAP HANA</h3>
+    <p>连接租户 SQL 端口，按实际大小写映射表名和列名。</p>
+    <code>type: sap_hana</code>
+  </li>
+</ul>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="analytics">
+        <h2 id="analytics"><a href="#analytics">数仓与分析</a></h2>
+        
+<ul class="datasource-grid" role="list">
+  
+  <li class="datasource-card" id="source-snowflake">
+    <img src="../../assets/snowflake.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Snowflake</h3>
+    <p>通过 SQL API 接入，填写服务地址、令牌和计算仓库，可指定 Time Travel 时间。</p>
+    <code>type: snowflake</code>
+  </li>
+  <li class="datasource-card" id="source-bigquery">
+    <img src="../../assets/datasources/bigquery.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>BigQuery</h3>
+    <p>设置计费项目、数据位置、令牌和单次查询计费字节上限。</p>
+    <code>type: bigquery</code>
+  </li>
+  <li class="datasource-card" id="source-databricks">
+    <img src="../../assets/datasources/databricks.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Databricks SQL</h3>
+    <p>填写工作区地址、令牌、SQL Warehouse ID 和 catalog。需要标量字段时可通过视图转换。</p>
+    <code>type: databricks</code>
+  </li>
+  <li class="datasource-card" id="source-clickhouse">
+    <img src="../../assets/datasources/clickhouse.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>ClickHouse</h3>
+    <p>填写 HTTP 服务地址和用户，再映射分析表中的列。</p>
+    <code>type: clickhouse</code>
+  </li>
+  <li class="datasource-card" id="source-doris">
+    <img src="../../assets/datasources/doris.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Apache Doris</h3>
+    <p>使用兼容 MySQL 的 DSN 连接，映射分析表或视图。</p>
+    <code>type: doris</code>
+  </li>
+  <li class="datasource-card" id="source-starrocks">
+    <img src="../../assets/datasources/starrocks.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>StarRocks</h3>
+    <p>连接兼容 MySQL 的端点，映射表或视图中的字段。</p>
+    <code>type: starrocks</code>
+  </li>
+  <li class="datasource-card" id="source-trino">
+    <img src="../../assets/datasources/trino.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Trino</h3>
+    <p>连接 Trino Coordinator，按 source.catalog.schema.table 引用表。</p>
+    <code>type: trino</code>
+  </li>
+</ul>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="files">
+        <h2 id="files"><a href="#files">文件与湖仓表</a></h2>
+        
+<ul class="datasource-grid" role="list">
+  
+  <li class="datasource-card" id="source-parquet">
+    <img src="../../assets/parquet.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Parquet</h3>
+    <p>将本地文件或对象 URL 映射为表。GraphLake 从 Parquet 元数据读取结构。</p>
+    <code>type: parquet</code>
+  </li>
+  <li class="datasource-card" id="source-csv">
+    
+    <h3>CSV</h3>
+    <p>映射带表头的 UTF-8 逗号分隔文件，按文件顺序声明列名和类型。</p>
+    <code>type: csv</code>
+  </li>
+  <li class="datasource-card" id="source-jsonl">
+    
+    <h3>JSON Lines</h3>
+    <p>逐行读取 JSON 对象，声明图模型所需的顶层字段和类型。</p>
+    <code>type: jsonl</code>
+  </li>
+  <li class="datasource-card" id="source-iceberg">
+    <img src="../../assets/iceberg.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Apache Iceberg</h3>
+    <p>连接 REST Catalog，选择命名空间和表，按需固定快照 ID。</p>
+    <code>type: iceberg</code>
+  </li>
+  <li class="datasource-card" id="source-delta">
+    <img src="../../assets/datasources/delta.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Delta Lake</h3>
+    <p>映射 Delta 表的存储路径，按需指定表版本以复现读取结果。</p>
+    <code>type: delta</code>
+  </li>
+</ul>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="object-storage">
+        <h2 id="object-storage"><a href="#object-storage">对象存储</a></h2>
+        
+<ul class="datasource-grid" role="list">
+  
+  <li class="datasource-card" id="source-object_storage">
+    
+    <h3>对象存储连接器</h3>
+    <p>选择存储提供方和桶，再将桶内对象键映射为 Parquet、CSV 或 JSON Lines 表。</p>
+    <code>type: object_storage</code>
+  </li>
+  <li class="datasource-card" id="source-storage-s3">
+    <img src="../../assets/datasources/storage-s3.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Amazon S3</h3>
+    <p>填写桶和区域，使用服务端默认身份或指定访问密钥的环境变量。</p>
+    <code>storage.provider: s3</code>
+  </li>
+  <li class="datasource-card" id="source-storage-minio">
+    <img src="../../assets/datasources/storage-minio.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>MinIO</h3>
+    <p>填写 MinIO 端点、桶和访问密钥环境变量。</p>
+    <code>storage.provider: minio</code>
+  </li>
+  <li class="datasource-card" id="source-storage-oss">
+    <img src="../../assets/datasources/storage-oss.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>阿里云 OSS</h3>
+    <p>填写 OSS 区域和端点，使用支持 S3 兼容 V4 签名的凭据。</p>
+    <code>storage.provider: oss</code>
+  </li>
+  <li class="datasource-card" id="source-storage-tos">
+    <img src="../../assets/datasources/storage-tos.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>火山引擎 TOS</h3>
+    <p>选择区域，并使用该区域的 TOS S3 兼容端点。</p>
+    <code>storage.provider: tos</code>
+  </li>
+  <li class="datasource-card" id="source-storage-cos">
+    <img src="../../assets/datasources/storage-cos.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>腾讯云 COS</h3>
+    <p>填写区域和 COS 端点，桶名包含 APPID 后缀。</p>
+    <code>storage.provider: cos</code>
+  </li>
+  <li class="datasource-card" id="source-storage-azure">
+    <img src="../../assets/datasources/storage-azure.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Azure Blob Storage</h3>
+    <p>填写存储账号和容器，使用 Azure 默认凭据链或指定账号密钥环境变量。</p>
+    <code>storage.provider: azure</code>
+  </li>
+  <li class="datasource-card" id="source-storage-gcs">
+    <img src="../../assets/datasources/storage-gcs.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Google Cloud Storage</h3>
+    <p>填写桶，使用默认身份或引用含服务账号 JSON 的环境变量。</p>
+    <code>storage.provider: gcs</code>
+  </li>
+</ul>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="through-trino">
+        <h2 id="through-trino"><a href="#through-trino">通过 Trino 接入</a></h2>
+        
+<ul class="datasource-grid" role="list">
+  
+  <li class="datasource-card" id="source-sqlserver">
+    <img src="../../assets/datasources/sqlserver.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>SQL Server（经 Trino）</h3>
+    <p>先在 Trino Coordinator 配置 SQL Server catalog，再在 GraphLake 连接器中选择。</p>
+    <code>type: sqlserver</code>
+  </li>
+  <li class="datasource-card" id="source-oracle">
+    <img src="../../assets/datasources/oracle.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Oracle（经 Trino）</h3>
+    <p>使用 Trino 中已配置的 Oracle catalog，由 Coordinator 管理远端数据库连接。</p>
+    <code>type: oracle</code>
+  </li>
+  <li class="datasource-card" id="source-mongodb">
+    <img src="../../assets/datasources/mongodb.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>MongoDB（经 Trino）</h3>
+    <p>使用 Coordinator 的 MongoDB catalog 和结构定义映射集合字段。</p>
+    <code>type: mongodb</code>
+  </li>
+  <li class="datasource-card" id="source-elasticsearch">
+    <img src="../../assets/datasources/elasticsearch.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Elasticsearch</h3>
+    <p>在 Trino 配置 Elasticsearch catalog，再选择索引并映射标量字段。</p>
+    <code>type: elasticsearch</code>
+  </li>
+  <li class="datasource-card" id="source-redshift">
+    <img src="../../assets/datasources/redshift.svg" width="30" height="30" alt="" loading="lazy">
+    <h3>Amazon Redshift</h3>
+    <p>通过 Trino 的 Redshift catalog 接入，再选择远端 schema 和表。</p>
+    <code>type: redshift</code>
+  </li>
+  <li class="datasource-card" id="source-trino-hive">
+    
+    <h3>Apache Hive</h3>
+    <p>选择 Trino 连接器，引用已配置 Hive catalog 中的表。</p>
+    <code>type: trino</code>
+  </li>
+  <li class="datasource-card" id="source-trino-hudi">
+    
+    <h3>Apache Hudi</h3>
+    <p>选择 Trino 连接器，引用已配置 Hudi catalog 中的表。</p>
+    <code>type: trino</code>
+  </li>
+</ul>
+        
+      </section>
+        <nav class="pagination" aria-label="文档导航">
+          <a class="previous" href="../sources/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>连接数据</span></a>
+          <a class="next" href="../model/"><small>下一篇</small><span>建立图模型<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#start">接入你的数据</a></li><li><a href="#databases">数据库</a></li><li><a href="#analytics">数仓与分析</a></li><li><a href="#files">文件与湖仓表</a></li><li><a href="#object-storage">对象存储</a></li><li><a href="#through-trino">通过 Trino 接入</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

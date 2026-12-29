@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>Upgrade and roll back · GraphLake</title>
+<meta name="description" content="Keep a restorable checkpoint, upgrade standalone or clustered GraphLake, and verify the same model and query before reopening traffic.">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/upgrade/">
+<link rel="alternate" hreflang="en" href="./">
+<link rel="alternate" hreflang="zh-CN" href="../zh/upgrade/">
+<link rel="icon" href="../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+
+<script src="../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">Skip to content</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="Main navigation">
+      <div class="primary-links" id="primary-links">
+        <a href="../">Overview</a><a href="../datasources/">Data sources</a><a href="../use-cases/">Use cases</a><a href="../docs/" class="selected">Documentation</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="Search documentation" title="Search documentation"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>Search the docs…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../zh/upgrade/" lang="zh-CN" hreflang="zh-CN" aria-label="中文"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>中文</span><b aria-hidden="true">中文</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="Dark mode" title="Dark mode" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="Main navigation" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="Search documentation" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="No matching guides. Try a shorter term." data-error="Could not load search. Reopen search to retry or browse the guides." data-matches="Matching guides ({count})">
+        <label class="sr-only" for="guide-query">Search documentation</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="Search the docs…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>Close</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="Guides"><strong>Guides</strong>
+        <a href="../first-model/">Build your first graph<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">Data source catalog<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">Query recipes<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">Troubleshooting<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>Navigate</span>
+        <span><kbd>↵</kbd>Open</span>
+        <span><kbd>Esc</kbd>Close</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>Docs navigation</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="Docs navigation"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>Get started</summary>
+      <ul><li><a href="../docs/">Docs home</a></li><li><a href="../install/">Install on Linux</a></li><li><a href="../first-model/">Build your first graph</a></li><li><a href="../quickstart/">Quickstart</a></li><li><a href="../concepts/">Core concepts</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>Guides</summary>
+      <ul><li><a href="../sources/">Connect data</a></li><li><a href="../datasources/">Data source catalog</a></li><li><a href="../model/">Model a graph</a></li><li><a href="../query/">Query and explore</a></li><li><a href="../query-recipes/">Query recipes</a></li><li><a href="../algorithms/">Graph algorithms and CSR</a></li><li><a href="../local-tables/">Local tables</a></li><li><a href="../use-cases/">Use cases</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>Applications and access</summary>
+      <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="./" aria-current="page">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol><li><a href="../docs/">Docs</a></li><li>Operations</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>Upgrade and roll back</h1>
+          <p class="lead">Keep a restorable checkpoint, upgrade standalone or clustered GraphLake, and verify the same model and query before reopening traffic.</p>
+        </header>
+        <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#plan">Plan the maintenance window</a></li><li><a href="#backup">Back up the matching state</a></li><li><a href="#standalone">Upgrade a standalone service</a></li><li><a href="#cluster">Roll out a cluster upgrade</a></li><li><a href="#verify">Verify the upgrade through the client entry point</a></li><li><a href="#rollback">Roll back a failed upgrade</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="plan">
+        <h2 id="plan"><a href="#plan">Plan the maintenance window</a></h2>
+        
+<p>The commands use Debian 12 with systemd, releases under <code>/opt/graphlake/releases/</code>, and an upgrade from <code>v1.1.10</code> to <code>v1.1.11</code>. Read the <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">target release notes</a> and confirm the old version can read any state the maintenance window may write. For a different target release, change the archive name, download URL, and expected build together.</p>
+<p>Before touching a production host, rehearse with a copy of a known dataset and verify that its checkpoint can be restored. Identify the Coordinator and Worker units, which units share <code>/opt/graphlake/current</code>, the actual client ingress, and which client protocols must pass acceptance. Use a Bash shell on each host and keep it open so later commands can reuse <code>target</code> and <code>checkpoint</code>.</p>
+<p><a href="../assets/examples/upgrade/graphlake-release.sh" download>Download graphlake-release.sh</a> using the commands below. The helper verifies archive integrity, extracts to a separate directory, and switches the symlink atomically while the specified units are stopped. Keep your existing unit files, startup flags, and drop-ins with this example. Review any unit changes a different release requires before restarting.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>set -euo pipefail
+work_dir=$(mktemp -d)
+cd &quot;$work_dir&quot;
+docs=https://samuelsupe.github.io/graphlake/assets/examples
+curl -fSLO &quot;$docs/upgrade/graphlake-release.sh&quot;
+curl -fSLO &quot;$docs/clients/http_query.py&quot;</code></pre>
+  </div>
+<p>Run the download and staging step on every host. It selects the host's Linux architecture and verifies the published SHA-256 with the downloaded archive. Keep the original package, checksum, and old release directory until rollback has been rehearsed.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>artifact=graphlake-v1.1.11-1ae4b67c7555-linux-$(uname -m)
+download=https://github.com/SamuelSupe/graphlake/releases/download/v1.1.11
+curl -fSLO &quot;$download/$artifact.tar.gz&quot;
+curl -fSLO &quot;$download/$artifact.tar.gz.sha256&quot;
+target=$(sudo bash graphlake-release.sh stage &quot;$artifact.tar.gz&quot;)
+printf &#39;%s\n&#39; &quot;$target&quot;
+cat &quot;$target/BUILD-INFO&quot;</code></pre>
+  </div>
+<p>See <a href="../install/">Linux installation</a> for the directory layout and <a href="../cluster/">cluster installation</a> for the example unit names.</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="backup">
+        <h2 id="backup"><a href="#backup">Back up the matching state</a></h2>
+        
+<ul class="task-list">
+  <li><strong>On every host.</strong> Record the old symlink target and keep the old archive, checksum, and <code>BUILD-INFO</code>. Back up environment files, configured TLS and source credentials, the cluster YAML, systemd units and overrides, telemetry settings, and any ingress configuration or certificates stored outside <code>/etc/graphlake</code>.</li>
+  <li><strong>Standalone or a single Coordinator.</strong> Stop writes and local refresh jobs, then copy the whole catalog offline. Include hidden authentication, local-table files, audit logs, and revision archives. Separately snapshot external databases, mounted files, and object-store versions consumed by the model.</li>
+  <li><strong>HA.</strong> Freeze model, role, and local-table writes before creating the checkpoint. Export control state and committed local tables with the old binary. Keep <code>control.json</code>, matching <code>local-&lt;id&gt;</code> directories, and a manifest with external data snapshots at the same business checkpoint. Keep an etcd snapshot and the matching shared object-store control data if your infrastructure restore plan uses them. Keep a verified copy in a separate failure domain.</li>
+</ul>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>checkpoint=$(sudo mktemp -d /var/backups/graphlake.XXXXXXXX)
+printf &#39;%s\n&#39; &quot;$checkpoint&quot;
+readlink -e /opt/graphlake/current | sudo tee &quot;$checkpoint/previous-release&quot; &gt;/dev/null
+sudo bash -c &#39;
+  set -e
+  umask 077
+  cd /
+  shopt -s nullglob
+  tar --acls --xattrs --numeric-owner -cpf &quot;$1/node-config.tar&quot; \
+    etc/graphlake etc/systemd/system/graphlake*
+  cd &quot;$1&quot;
+  sha256sum node-config.tar &gt; node-config.tar.sha256
+&#39; _ &quot;$checkpoint&quot;</code></pre>
+  </div>
+<p>Record the before-upgrade result through the client route that will be used for acceptance. This example uses model <code>graph</code> and the service account from the <a href="../clients/">developer integration guide</a>. The runnable sample returns <code>['Alice']</code> and its published revision. For your own model, replace the query and expected rows in the script. On HA, set <code>GRAPHLAKE_ORIGIN</code> in this block to the actual HTTPS ingress. Run the canary on the same host before both the upgrade and final verification.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>export GRAPHLAKE_ORIGIN=http://127.0.0.1:7337
+export GRAPHLAKE_USERNAME=svc/analytics
+export GRAPHLAKE_MODEL=graph
+printf &#39;GraphLake service token: &#39;
+read -rs GRAPHLAKE_TOKEN
+printf &#39;\n&#39;
+export GRAPHLAKE_TOKEN
+
+curl -fsS &quot;$GRAPHLAKE_ORIGIN/healthz&quot; | sudo tee &quot;$checkpoint/health-before.json&quot;
+curl -fsS &quot;$GRAPHLAKE_ORIGIN/readyz&quot;
+python3 http_query.py | sudo tee &quot;$checkpoint/query-before.txt&quot;</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="standalone">
+        <h2 id="standalone"><a href="#standalone">Upgrade a standalone service</a></h2>
+        
+<p>Drain client traffic and stop scheduled source changes during the maintenance window. The first block stops GraphLake, archives the catalog including hidden files, and checks both local archives. The second starts the staged release. New binaries and web assets come from the same directory.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo systemctl stop graphlake.service
+sudo bash -c &#39;
+  set -e
+  umask 077
+  tar --acls --xattrs --numeric-owner -cpf &quot;$1/catalog.tar&quot; \
+    -C /var/lib/graphlake catalog
+  cd &quot;$1&quot;
+  tar -tf catalog.tar &gt;/dev/null
+  sha256sum catalog.tar &gt; catalog.tar.sha256
+  sha256sum -c catalog.tar.sha256 node-config.tar.sha256
+&#39; _ &quot;$checkpoint&quot;</code></pre>
+  </div>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo bash graphlake-release.sh activate &quot;$target&quot; graphlake.service</code></pre>
+  </div>
+<p>For a cluster with one Coordinator, allow a maintenance outage. Stop the Coordinator and the Workers that use the shared catalog before taking the offline backup. Snapshot its etcd and shared storage as well. When the Coordinator and both Workers share <code>current</code> on one host, keep the Coordinator stopped, list both Worker units in the same command, then start the Coordinator.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell · single-host cluster</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo bash graphlake-release.sh activate &quot;$target&quot; \
+  graphlake-worker@7441.service graphlake-worker@7442.service
+systemctl is-active graphlake-worker@7441.service graphlake-worker@7442.service
+sudo systemctl start graphlake.service</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="cluster">
+        <h2 id="cluster"><a href="#cluster">Roll out a cluster upgrade</a></h2>
+        
+<p>In an HA cluster, prepare a maintenance window and keep the old published model and role configuration stable. Pause scheduled local-table refresh and CSR builds before the checkpoint. Do the following export on the active Coordinator with the old release still active. Run both export and verification before replacing any node.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo install -d -m 0700 -o graphlake -g graphlake /var/lib/graphlake-backups
+export_dir=$(sudo -u graphlake mktemp -d /var/lib/graphlake-backups/pre-upgrade.XXXXXXXX)
+sudo systemd-run --wait --pipe --collect --quiet \
+  -p User=graphlake -p Group=graphlake \
+  -p EnvironmentFile=/etc/graphlake/graphlake.env \
+  -E GRAPHLAKE_BACKUP_CATALOG_DIR=/var/lib/graphlake/catalog \
+  /opt/graphlake/current/bin/graphlake-admin \
+  --cluster-config /etc/graphlake/cluster.yaml backup export \
+  --file &quot;$export_dir/control.json&quot;
+sudo -u graphlake /opt/graphlake/current/bin/graphlake-admin \
+  backup verify --file &quot;$export_dir/control.json&quot;
+printf &#39;%s\n&#39; &quot;$export_dir&quot;</code></pre>
+  </div>
+<p>Copy the entire checkpoint to an independent site and verify the copy with the previous release. Assemble the matching data snapshots and manifest using the <a href="../recovery/">backup and recovery guide</a>.</p>
+<ol>
+  <li><strong>Workers first.</strong> Run this on one Worker host at a time. Replace the port-based unit name with that host's actual unit. After each restart, check that the Worker reappears in Model health and the unchanged Coordinator still returns the baseline query. Wait for that check before replacing the next Worker.</li>
+</ol>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo bash graphlake-release.sh activate &quot;$target&quot; graphlake-worker@7441.service
+systemctl is-active graphlake-worker@7441.service
+sudo journalctl -u graphlake-worker@7441.service -n 30 --no-pager</code></pre>
+  </div>
+<ol start="2">
+  <li><strong>Upgrade the standby Coordinator.</strong> Run this on the standby after all Workers are healthy. Its private status endpoint at port <code>7338</code> normally reports <code>role: candidate</code> with <code>ready: false</code> while the old leader owns the lease. Keep it running while you arrange the handoff.</li>
+</ol>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo bash graphlake-release.sh activate &quot;$target&quot; graphlake.service
+curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:7338/status
+sudo journalctl -u graphlake.service -n 30 --no-pager</code></pre>
+  </div>
+<ol start="3">
+  <li><strong>Hand off leadership.</strong> After draining the old leader through the configured ingress, stop the service on that host. Wait for the candidate to report <code>role: leader</code> and <code>ready: true</code>, then run the acceptance checks through the business ingress. Bolt and Gremlin clients may need to reconnect after a handoff.</li>
+</ol>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell · old leader</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo systemctl stop graphlake.service</code></pre>
+  </div>
+<ol start="4">
+  <li><strong>Upgrade the former leader.</strong> Once the new leader passes acceptance, run the Coordinator upgrade command on the former leader and confirm it joins as a candidate. Check all nodes again before resuming model, role, and local-table writes. Keep new data layouts or features that write incompatible state out of the mixed-version window.</li>
+</ol>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="verify">
+        <h2 id="verify"><a href="#verify">Verify the upgrade through the client entry point</a></h2>
+        
+<p>Use the same shell and the same baseline as in the backup step. The commands check the exact build at <code>/healthz</code>, the readiness gate at <code>/readyz</code>, and the query output including the published revision. For a different target or a rollback, change <code>expected_build</code> to the expected build string, such as the one recorded in <code>health-before.json</code>.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>expected_build=&quot;v1.1.11+src.1ae4b67c7555&quot;
+curl -fsS --retry 10 --retry-all-errors --retry-delay 1 \
+  &quot;$GRAPHLAKE_ORIGIN/healthz&quot; -o health-after.json
+python3 - &quot;$expected_build&quot; &lt;&lt;&#39;PY&#39;
+import json
+import sys
+with open(&quot;health-after.json&quot;) as response:
+    build = json.load(response)[&quot;build&quot;]
+if build != sys.argv[1]:
+    raise SystemExit(f&quot;Expected {sys.argv[1]}, got {build}&quot;)
+print(build)
+PY
+curl -fsS --retry 10 --retry-all-errors --retry-delay 1 &quot;$GRAPHLAKE_ORIGIN/readyz&quot;
+python3 http_query.py &gt; query-after.txt
+sudo diff -u &quot;$checkpoint/query-before.txt&quot; query-after.txt</code></pre>
+  </div>
+<ol>
+  <li>Sign in to the console. Open <strong>Runtime Settings → Health Checks → Model health</strong>, select <strong>Check</strong>, and expand the result. Verify the sources and expected Worker count for the same published revision.</li>
+  <li>Open <strong>Query</strong> and verify a known result in <strong>Table</strong>. Expand <strong>Execution details</strong> to confirm the model version and sources. Reconnect and run the <a href="../clients/">Bolt and Gremlin examples</a> if those protocols serve your applications.</li>
+  <li>Review failed requests, local-table freshness and CSR as applicable, and the backup schedule. Reopen traffic and resume jobs after the checks pass.</li>
+</ol>
+<figure><a class="screenshot" href="../assets/upgrade-model-health.jpg?v=44c9c7e90f"><img src="../assets/upgrade-model-health.jpg?v=44c9c7e90f" width="1512" height="658" alt="Health check for text-files after the upgrade with two available sources and two healthy Workers" loading="lazy"></a><figcaption>Run a fresh check after the rollout. Compare the source and Worker counts with the pre-upgrade baseline.</figcaption></figure>
+<figure><a class="screenshot" href="../assets/upgrade-query-result.jpg?v=1443be72f2"><img src="../assets/upgrade-query-result.jpg?v=1443be72f2" width="1512" height="805" alt="Query result for the sample account named Alice" loading="lazy"></a><figcaption>Check that the query still returns <code>Alice</code> and compare the model version in <strong>Execution details</strong> with the version recorded before the upgrade.</figcaption></figure>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="rollback">
+        <h2 id="rollback"><a href="#rollback">Roll back a failed upgrade</a></h2>
+        
+<p>Keep traffic isolated when the build, readiness, source health, authorization, or known-result check fails. Save the failed node's logs and preserve the newer state for investigation. Before restoring a checkpoint, account for any later writes so they can be reconciled after recovery.</p>
+<p><strong>Standalone.</strong> The default rollback below uses the previous binary and the offline catalog backup. It verifies the archive, restores it on the same filesystem, and retains the replaced catalog for review. If you changed service or environment configuration, verify <code>node-config.tar.sha256</code> and restore the corresponding saved files before activation. Recover external source data at the same checkpoint when it changed.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>previous=$(sudo cat &quot;$checkpoint/previous-release&quot;)
+sudo systemctl stop graphlake.service
+sudo bash -c &#39;
+  set -e
+  cd &quot;$1&quot;
+  sha256sum -c catalog.tar.sha256
+  restore=$(mktemp -d /var/lib/graphlake/.restore.XXXXXXXX)
+  tar --acls --xattrs --numeric-owner -xpf catalog.tar -C &quot;$restore&quot;
+  test -d &quot;$restore/catalog/.graphlake-auth&quot;
+  mv /var/lib/graphlake/catalog &quot;$restore/before-restore&quot;
+  if ! mv &quot;$restore/catalog&quot; /var/lib/graphlake/catalog; then
+    mv &quot;$restore/before-restore&quot; /var/lib/graphlake/catalog
+    exit 1
+  fi
+  printf &quot;Replaced catalog retained at %s/before-restore\n&quot; &quot;$restore&quot;
+&#39; _ &quot;$checkpoint&quot;
+sudo bash graphlake-release.sh activate &quot;$previous&quot; graphlake.service</code></pre>
+  </div>
+<p><strong>Compatible cluster state.</strong> Keep ingress isolated and stop all Coordinators before switching the shared fleet back. Use this path only when you have confirmed the previous release can read the current control state, local-table snapshots, and CSR. On each Worker host, select the previous release recorded there. If several Worker units share a symlink, list all of them in the Worker command and keep the Coordinator stopped until the Workers are ready.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell · Worker host</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>previous=$(sudo cat &quot;$checkpoint/previous-release&quot;)
+sudo bash graphlake-release.sh activate &quot;$previous&quot; graphlake-worker@7441.service</code></pre>
+  </div>
+<p>Start the previous Coordinator after the Workers are back. For HA, wait for the first Coordinator to become ready before starting the standby on its host.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell · Coordinator host</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>previous=$(sudo cat &quot;$checkpoint/previous-release&quot;)
+sudo bash graphlake-release.sh activate &quot;$previous&quot; graphlake.service</code></pre>
+  </div>
+<p><strong>Incompatible cluster state.</strong> Restore the verified pre-upgrade checkpoint with its matching binaries in a fresh cluster namespace and a separate storage prefix. Verify the replica on the recovery host with the old tool. Set <code>export_dir</code> to the offsite checkpoint directory if it differs from the original export location.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>previous=$(sudo cat &quot;$checkpoint/previous-release&quot;)
+sudo &quot;$previous/bin/graphlake-admin&quot; backup verify --file &quot;$export_dir/control.json&quot;</code></pre>
+  </div>
+<p>Use the isolated target's HTTPS <code>/recovery</code> workflow in the <a href="../recovery/">backup and recovery guide</a>. For an offline CLI import, first restore the matching source files and databases, prepare <code>recovery.yaml</code> with the unused cluster name and storage prefix, and put the target credentials in <code>recovery.env</code>. With all target Coordinators stopped and the checkpoint under the directory below, import the control archive and manifest.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>restore_dir=/srv/graphlake-restore/pre-upgrade
+previous=$(sudo cat &quot;$checkpoint/previous-release&quot;)
+sudo systemd-run --wait --pipe --collect --quiet \
+  -p User=graphlake -p Group=graphlake \
+  -p EnvironmentFile=/etc/graphlake/recovery.env \
+  &quot;$previous/bin/graphlake-admin&quot; --cluster-config /etc/graphlake/recovery.yaml \
+  backup restore --file &quot;$restore_dir/control.json&quot; --recovery-dir &quot;$restore_dir&quot;</code></pre>
+  </div>
+<p>For a CLI import, set <code>GRAPHLAKE_RECOVERY_DIR</code> to <code>restore_dir</code> and configure the target recovery token before starting the Coordinator. Complete target verification before cutover. Reassign roles and issue fresh service credentials where required by the restore. Repeat the build, readiness, authorization, and known-result checks with the previous build and the recovered dataset before opening traffic.</p>
+        
+      </section>
+        <nav class="pagination" aria-label="Docs navigation">
+          <a class="previous" href="../cluster/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Install a cluster</span></a>
+          <a class="next" href="../monitoring/"><small>Next</small><span>Monitor and troubleshoot<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#plan">Plan the maintenance window</a></li><li><a href="#backup">Back up the matching state</a></li><li><a href="#standalone">Upgrade a standalone service</a></li><li><a href="#cluster">Roll out a cluster upgrade</a></li><li><a href="#verify">Verify the upgrade through the client entry point</a></li><li><a href="#rollback">Roll back a failed upgrade</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

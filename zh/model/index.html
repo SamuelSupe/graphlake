@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>建立图模型 · GraphLake</title>
+<meta name="description" content="在控制台从两个文件建立账户转账图，在画布上配置节点和有向边，发布后用查询核对结果。">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/zh/model/">
+<link rel="alternate" hreflang="en" href="../../model/">
+<link rel="alternate" hreflang="zh-CN" href="./">
+<link rel="icon" href="../../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+
+<script src="../../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">跳转到正文</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="主导航">
+      <div class="primary-links" id="primary-links">
+        <a href="../">产品概览</a><a href="../datasources/">数据源</a><a href="../use-cases/">使用场景</a><a href="../docs/" class="selected">文档</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="搜索文档" title="搜索文档"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索文档或连接器…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../../model/" lang="en" hreflang="en" aria-label="English"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span><b aria-hidden="true">EN</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="深色模式" title="深色模式" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="主导航" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="搜索文档" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="未找到匹配指南。试试更短的关键词。" data-error="搜索索引加载失败，请重新打开搜索或浏览目录。" data-matches="找到 {count} 篇相关指南">
+        <label class="sr-only" for="guide-query">搜索文档</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="搜索文档或连接器…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>关闭</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="使用指南"><strong>使用指南</strong>
+        <a href="../first-model/">构建第一个图<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">数据源目录<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">查询示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+        <span><kbd>↵</kbd>打开</span>
+        <span><kbd>Esc</kbd>关闭</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>文档导航</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="文档导航"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>入门</summary>
+      <ul><li><a href="../docs/">文档首页</a></li><li><a href="../install/">Linux 安装</a></li><li><a href="../first-model/">构建第一个图</a></li><li><a href="../quickstart/">快速开始</a></li><li><a href="../concepts/">核心概念</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>使用指南</summary>
+      <ul><li><a href="../sources/">连接数据</a></li><li><a href="../datasources/">数据源目录</a></li><li><a href="./" aria-current="page">建立图模型</a></li><li><a href="../query/">查询与探索</a></li><li><a href="../query-recipes/">查询示例</a></li><li><a href="../algorithms/">图算法与 CSR</a></li><li><a href="../local-tables/">本地表与同步</a></li><li><a href="../use-cases/">使用场景</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>应用接入与权限</summary>
+      <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="当前位置">
+            <ol><li><a href="../docs/">文档</a></li><li>使用指南</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>建立图模型</h1>
+          <p class="lead">在控制台从两个文件建立账户转账图，在画布上配置节点和有向边，发布后用查询核对结果。</p>
+        </header>
+        <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#ui-start">1. 新建图模型</a></li><li><a href="#ui-sources">2. 接入两个样例文件</a></li><li><a href="#ui-node">3. 映射 Account 节点标签</a></li><li><a href="#ui-edge">4. 连线并配置 Transfer 边</a></li><li><a href="#publish">5. 保存、校验并发布</a></li><li><a href="#keys">将业务键和映射用于自己的数据</a></li><li><a href="#versions">管理模型版本</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="ui-start">
+        <h2 id="ui-start"><a href="#ui-start">1. 新建图模型</a></h2>
+        
+<p>按<a href="../install/">安装指南</a>启动控制台，以管理员身份登录并打开<strong>图模型</strong>。保存模型后，页头按<a href="../access/">模型权限</a>显示<strong>图模型</strong>、<strong>数据源</strong>和<strong>查询</strong>入口。</p>
+<p>目录为空时，可先在浏览器中切换示例订单，无需创建模型。选择 <code>O101</code> 查看 Alice 下单、Bob 代付的关系，切换到 <code>O102</code> 查看缺少付款记录时的结果。点击<strong>探索订单示例 → 查看来源记录</strong>，即可核对原始行。使用自己的数据时，可直接<strong>连接数据源</strong>或<strong>导入 YAML</strong>。</p>
+<ol>
+  <li>下载 <a href="../../assets/examples/transfer/accounts.csv" download>accounts.csv</a> 和 <a href="../../assets/examples/transfer/transfers.jsonl" download>transfers.jsonl</a>，放到服务启动参数 <code>--catalog-dir</code> 指定的目录。需要独立的练习环境时，可以使用<a href="../first-model/">第一个图模型教程</a>中的样例目录，其中已有这两个文件。</li>
+  <li>在<strong>图模型</strong>中选择<strong>新建模型</strong>（首次使用时选择<strong>新建空白模型</strong>），<strong>名称</strong>填写 <code>Transfer demo</code>，<strong>模型标识</strong>填写 <code>transfer-demo</code>，点击<strong>继续</strong>。API 和客户端可通过模型标识访问该模型。</li>
+</ol>
+<p>建模指引分四步引导首次发布。点击步骤编号可查看完整流程，按当前提示可返回尚未完成的映射。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="ui-sources">
+        <h2 id="ui-sources"><a href="#ui-sources">2. 接入两个样例文件</a></h2>
+        
+<p>在建模指引中选择<strong>添加数据源</strong>。添加第二个来源时，从建模工具栏打开<strong>更多工具 → 添加数据源</strong>。模型保存后，可通过<strong>数据源</strong>入口管理连接。</p>
+<dl class="plain-list">
+  <dt>CSV 账户表</dt><dd>选择 <strong>CSV</strong> 连接器，数据源名称填写 <code>people</code>。在<strong>表映射</strong>中新建 <code>accounts</code>，文件路径填 <code>accounts.csv</code>。按文件顺序声明两列，<code>id</code> 为 <code>Int64</code>，<code>name</code> 为 <code>Utf8</code>。</dd>
+  <dt>JSON Lines 转账表</dt><dd>选择 <strong>JSON Lines</strong> 连接器，数据源名称填写 <code>payments</code>。在<strong>表映射</strong>中新建 <code>transfers</code>，文件路径填 <code>transfers.jsonl</code>。将 <code>id</code>、<code>src</code> 和 <code>dst</code> 声明为 <code>Int64</code>，<code>amount</code> 声明为 <code>Decimal128(18, 2)</code>。</dd>
+</dl>
+<p>使用<strong>添加列</strong>逐项补齐字段。两个表的 <code>id</code> 列都不勾选<strong>允许空值</strong>。每个连接器配置完成后，点击<strong>添加到草稿</strong>。文件路径由 GraphLake 服务端读取。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="ui-node">
+        <h2 id="ui-node"><a href="#ui-node">3. 映射 Account 节点标签</a></h2>
+        
+<ol>
+  <li>在建模工具栏中选择<strong>添加节点</strong>，名称输入 <code>Account</code>，点击<strong>添加</strong>。</li>
+  <li>在<strong>配置详情</strong>中，将<strong>来源表</strong>设为 <code>people.accounts</code>，<strong>业务键</strong>设为 <code>id</code>。业务键须能唯一标识 <code>Account</code> 标签下的账户。</li>
+  <li>点击<strong>属性</strong>旁的 <strong>+</strong>，添加 <code>name</code>。需要核对列名或类型时，点击<strong>浏览表与字段</strong>。</li>
+</ol>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="ui-edge">
+        <h2 id="ui-edge"><a href="#ui-edge">4. 连线并配置 Transfer 边</a></h2>
+        
+<ol>
+  <li>选择<strong>连线建边</strong>，先后点击 <code>Account</code>，把它选为起点和终点标签。边类型名称输入 <code>Transfer</code>，点击<strong>创建边</strong>。</li>
+  <li>把<strong>来源表</strong>设为 <code>payments.transfers</code>。点击<strong>业务键</strong>旁的 <strong>+</strong> 添加 <code>id</code>，用它唯一标识每笔转账。</li>
+  <li>在<strong>端点映射</strong>中，<strong>起点</strong>填写 <code>src</code>，<strong>终点</strong>填写 <code>dst</code>。两处箭头右侧的 <code>id</code> 表示匹配 <code>Account</code> 的业务键列。最后在<strong>属性</strong>中添加 <code>amount</code>。</li>
+</ol>
+<p>画布显示的是节点标签和边类型。回环表示两端都是 <code>Account</code> 标签。每条转账记录的 <code>src</code> 和 <code>dst</code> 值决定它实际连接哪两个账户。</p>
+<figure><a class="screenshot" href="../../assets/zh/model-editor.jpg?v=9e5332dcb0"><img src="../../assets/zh/model-editor.jpg?v=9e5332dcb0" width="1512" height="805" alt="建模画布选中了 Transfer 边，起点字段 src 和终点字段 dst 均映射到 Account.id" loading="lazy"></a><figcaption>选中 <code>Transfer</code> 核对转账方向。<code>src</code> 对应付款账户，<code>dst</code> 对应收款账户。</figcaption></figure>
+<p>宽屏下可在<strong>模型结构</strong>中搜索节点标签或边类型。节点下方列出业务键，边下方列出起点和终点标签。点击名称查看映射，点击分组旁的 <strong>+</strong> 添加类型。点击<strong>切换结构面板</strong>可为画布留出更多空间。窄屏下从<strong>浏览模型</strong>打开<strong>节点</strong>或<strong>边</strong>列表。</p>
+<p>模型较大时，可以拖动节点，或选中节点后用方向键移动。通过<strong>布局</strong>和缩放按钮调整视图。这些操作只调整画布上的显示位置和比例。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="publish">
+        <h2 id="publish"><a href="#publish">5. 保存、校验并发布</a></h2>
+        
+<ol>
+  <li>点击<strong>保存草稿</strong>。在<strong>更多工具</strong>中，<strong>校验结构</strong>检查映射配置，<strong>校验数据</strong>读取源数据，检查业务键重复、边端点找不到对应账户等问题。</li>
+  <li>本例首次发布时，在建模指引中点击<strong>发布模型</strong>。后续修改可选择<strong>保存并发布</strong>或<strong>发布草稿</strong>。需要业务校验时，选择<strong>预览并发布</strong>，审阅场景结果后确认。成功后模型页头显示生效版本。按钮不可用时，查看建模指引并确认自己的<a href="../access/">权限</a>。</li>
+  <li>在 <code>Transfer demo</code> 模型工作区打开<strong>查询</strong>，选择 <strong>Cypher</strong>，粘贴并运行以下查询。</li>
+</ol>
+<div class="code-block">
+    <div class="code-head">
+      <span>Cypher</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code><span class="keyword">MATCH</span> (a:Account)-[t:Transfer]-&gt;(b:Account)
+<span class="keyword">WHERE</span> a.id = 1
+<span class="keyword">RETURN</span> a.name <span class="keyword">AS</span> sender, b.name <span class="keyword">AS</span> recipient, t.amount <span class="keyword">AS</span> amount
+<span class="keyword">ORDER BY</span> t.id</code></pre>
+  </div>
+<p class="note"><strong>预期结果</strong> 表格返回一行，转出方是 Alice，收款方是 Bob，金额为 12.25。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="keys">
+        <h2 id="keys"><a href="#keys">将业务键和映射用于自己的数据</a></h2>
+        
+<p>为每个节点标签选择稳定的行标识。如果账号 ID 在不同租户中重复，将租户 ID 纳入复合键。边的起点和终点列必须按相同顺序对应完整的节点键。</p>
+<p>下面的映射片段使用 PostgreSQL 中的账户表和 Parquet 中的转账表。查询可返回 <code>amount</code> 和 <code>event_time</code>，也可用它们做过滤。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>YAML</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>nodes:
+  Account:
+    source: crm.public.accounts
+    key: [tenant_id, account_id]
+    properties: [status]
+edges:
+  Transfer:
+    source: lake.finance.transfers
+    key: [tenant_id, transfer_id]
+    from: {node: Account, columns: [tenant_id, from_account_id]}
+    to: {node: Account, columns: [tenant_id, to_account_id]}
+    properties: [amount, event_time]</code></pre>
+  </div>
+<p>通过模型工具栏的<strong>画布</strong>与<strong>YAML</strong>切换视图，查看、编辑或下载同一份草稿。<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/examples/finance.yaml">完整示例</a>包含数据源定义。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="versions">
+        <h2 id="versions"><a href="#versions">管理模型版本</a></h2>
+        
+<p>编辑草稿时，查询继续使用生效版本。从建模工具栏直接打开<strong>版本历史</strong>。<strong>本次变更</strong>展示选中发布或回退记录相对前一条记录的变更，包括增删改和 YAML 差异，并标明服务端确认状态。使用<strong>对照当前草稿</strong>核对当前修改。拥有发布权限的用户可选中历史映射并确认回退，不会丢弃工作草稿；需要业务校验时先预览并确认。也可以下线模型。恢复源数据需要单独的备份。</p>
+<p>多表映射、过滤及业务时间规则见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/reference.zh-CN.md#多表图映射与业务时间">模型参考</a>。</p>
+        
+      </section>
+        <nav class="pagination" aria-label="文档导航">
+          <a class="previous" href="../datasources/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>数据源目录</span></a>
+          <a class="next" href="../query/"><small>下一篇</small><span>查询与探索<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#ui-start">1. 新建图模型</a></li><li><a href="#ui-sources">2. 接入两个样例文件</a></li><li><a href="#ui-node">3. 映射 Account 节点标签</a></li><li><a href="#ui-edge">4. 连线并配置 Transfer 边</a></li><li><a href="#publish">5. 保存、校验并发布</a></li><li><a href="#keys">将业务键和映射用于自己的数据</a></li><li><a href="#versions">管理模型版本</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

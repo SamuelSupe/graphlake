@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>Query and explore · GraphLake</title>
+<meta name="description" content="Run a parameterized query, switch between result views, and follow relationships one hop at a time in the console.">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/query/">
+<link rel="alternate" hreflang="en" href="./">
+<link rel="alternate" hreflang="zh-CN" href="../zh/query/">
+<link rel="icon" href="../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+
+<script src="../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">Skip to content</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="Main navigation">
+      <div class="primary-links" id="primary-links">
+        <a href="../">Overview</a><a href="../datasources/">Data sources</a><a href="../use-cases/">Use cases</a><a href="../docs/" class="selected">Documentation</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="Search documentation" title="Search documentation"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>Search the docs…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../zh/query/" lang="zh-CN" hreflang="zh-CN" aria-label="中文"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>中文</span><b aria-hidden="true">中文</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="Dark mode" title="Dark mode" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="Main navigation" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="Search documentation" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="No matching guides. Try a shorter term." data-error="Could not load search. Reopen search to retry or browse the guides." data-matches="Matching guides ({count})">
+        <label class="sr-only" for="guide-query">Search documentation</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="Search the docs…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>Close</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="Guides"><strong>Guides</strong>
+        <a href="../first-model/">Build your first graph<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">Data source catalog<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">Query recipes<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">Troubleshooting<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>Navigate</span>
+        <span><kbd>↵</kbd>Open</span>
+        <span><kbd>Esc</kbd>Close</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>Docs navigation</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="Docs navigation"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>Get started</summary>
+      <ul><li><a href="../docs/">Docs home</a></li><li><a href="../install/">Install on Linux</a></li><li><a href="../first-model/">Build your first graph</a></li><li><a href="../quickstart/">Quickstart</a></li><li><a href="../concepts/">Core concepts</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>Guides</summary>
+      <ul><li><a href="../sources/">Connect data</a></li><li><a href="../datasources/">Data source catalog</a></li><li><a href="../model/">Model a graph</a></li><li><a href="./" aria-current="page">Query and explore</a></li><li><a href="../query-recipes/">Query recipes</a></li><li><a href="../algorithms/">Graph algorithms and CSR</a></li><li><a href="../local-tables/">Local tables</a></li><li><a href="../use-cases/">Use cases</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>Applications and access</summary>
+      <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol><li><a href="../docs/">Docs</a></li><li>Guides</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>Query and explore</h1>
+          <p class="lead">Run a parameterized query, switch between result views, and follow relationships one hop at a time in the console.</p>
+        </header>
+        <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#run">Run against a published model</a></li><li><a href="#parameters">Set Cypher parameters</a></li><li><a href="#views">Switch result views</a></li><li><a href="#graph">Expand one-hop neighbors</a></li><li><a href="#export">Work with larger results</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="run">
+        <h2 id="run"><a href="#run">Run against a published model</a></h2>
+        
+<p>In <strong>Graph Models</strong>, choose <strong>Query</strong> beside a published model or open the model and select its <strong>Query</strong> tab. Users with only query access can start from <strong>Query</strong> in the top navigation. Use <code>Transfer demo</code> from <a href="../model/">the canvas tutorial</a> or the published <code>graph</code> model from <a href="../first-model/">Build your first graph</a>.</p>
+<p>Before the first run, <strong>Graph schema</strong> shows the published types. Under <strong>Quick starters</strong>, choose <strong>Sample Transfer edges</strong> to run the displayed Cypher against this model. Select <strong>Graph</strong> to inspect up to 25 transfers. If you’ve edited the default statement, running a sample keeps your edits in the editor.</p>
+<p>Choose <strong>Cypher</strong> next to <strong>Run query</strong> and paste this into <strong>Query statement</strong>. It returns the path <code>p</code> for the canvas, plus the sender, recipient, and amount for the table. See <a href="../query-recipes/">query recipes</a> for SQL and Gremlin examples.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Cypher</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code><span class="keyword">MATCH</span> p = (a:Account)-[t:Transfer]-&gt;(b:Account)
+<span class="keyword">WHERE</span> a.id = $account_id
+<span class="keyword">RETURN</span> p, a.name <span class="keyword">AS</span> sender, b.name <span class="keyword">AS</span> recipient, t.amount <span class="keyword">AS</span> amount</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="parameters">
+        <h2 id="parameters"><a href="#parameters">Set Cypher parameters</a></h2>
+        
+<ol>
+  <li>Below the editor, open <strong>Parameters</strong>. Paste the JSON object below. Use the key <code>account_id</code> without the dollar sign. Enter <code>1</code> as a number because this sample uses an <code>Int64</code> account ID.</li>
+  <li>Select <strong>Run query</strong>. Open <strong>Table</strong> to check the single row. Alice sent Bob <code>12.25</code>.</li>
+  <li>To reuse the statement, change the value to <code>2</code> and run it again. The row now shows Bob sending Carol <code>25.50</code>. Set the value back to <code>1</code> and run again before the neighbor walkthrough.</li>
+</ol>
+<div class="code-block">
+    <div class="code-head">
+      <span>JSON</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>{&quot;account_id&quot;:1}</code></pre>
+  </div>
+<p>If the query reports a parameter error, check that you entered a JSON object with double-quoted keys and that each key matches the name after <code>$</code> in the statement. The parameter field appears when Cypher is selected. Use <strong>Query scope</strong> for graph-wide predicates and snapshot time. Open <strong>Advanced</strong> to configure the timeout, capture of full results, freshness policy, or published CSR. Leave <strong>Timeout (ms)</strong> empty to use the server default. See <a href="../troubleshoot/#query">Troubleshoot a query error</a> for other failure codes.</p>
+<figure><a class="screenshot" href="../assets/query-parameters.jpg?v=ba09bbabc6"><img src="../assets/query-parameters.jpg?v=ba09bbabc6" width="1512" height="805" alt="Cypher parameter account_id set to 1 and one result showing a transfer of 12.25 from Alice to Bob" loading="lazy"></a><figcaption>Set <code>account_id</code> to <code>1</code> in <strong>Parameters</strong>, then check the sender, recipient, and amount in <strong>Table</strong>.</figcaption></figure>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="views">
+        <h2 id="views"><a href="#views">Switch result views</a></h2>
+        
+<p>Use the tabs above the results to inspect the query output or the published schema.</p>
+<p>On small screens, the model header provides direct links to the workspaces available to you. An automatically fitted result graph adapts to changes in window size. Manual pan and zoom are preserved until you choose <strong>Fit graph to view</strong> or <strong>Reset view</strong>.</p>
+<dl class="plain-list">
+  <dt>Graph</dt><dd>Explore returned nodes, edges, and paths. Select an element to inspect its business key and properties. For a query that returns only scalar values, use <strong>Table</strong>. To populate the graph, return a node, edge, or path such as <code>RETURN p</code>.</dd>
+  <dt>Table</dt><dd>Read the returned rows and column types. In this example, <code>p</code> is the path and the other columns show the transfer details.</dd>
+  <dt>Graph schema</dt><dd>Inspect the published model’s node labels, edge types, business keys, and mapped properties. Select a type and choose <strong>View sample nodes</strong> or <strong>View sample relationships</strong> to query up to 25 rows without changing the editor. Expand <strong>Show executed query</strong> above the results to see its Cypher statement.</dd>
+  <dt>Raw response</dt><dd>Inspect the latest query’s response JSON. Open <strong>Execution details</strong> below the results to check the model revision and source versions.</dd>
+</dl>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="graph">
+        <h2 id="graph"><a href="#graph">Expand one-hop neighbors</a></h2>
+        
+<ol>
+  <li>With the result for <code>account_id</code> set to <code>1</code>, switch to <strong>Graph</strong>. Select the <code>Account</code> node with business key <code>2</code>. The properties panel identifies it as Bob.</li>
+  <li>In the node’s properties panel, open <strong>Expansion filters</strong>. Set <strong>Direction</strong> to <strong>Outgoing</strong> and <strong>Edge types</strong> to <code>Transfer</code>. Choose <strong>Incoming</strong> to follow edges pointing to the selected node, or <strong>Both directions</strong> to follow either direction. After choosing an edge type with mapped properties, you can add a property condition.</li>
+  <li>Select <strong>Expand neighbors</strong>. Carol and the <code>Transfer</code> edge from Bob appear on the canvas. It now shows three nodes and two edges. Use <strong>Fit graph to view</strong> if a new node is outside the current view.</li>
+</ol>
+<p>Each expansion adds one hop around the selected node. If more matches are available, select <strong>Load next page</strong> to add another batch for the same node. To follow another hop, select one of the newly added nodes and expand it. <strong>Table</strong> and <strong>Raw response</strong> read from the query execution. If the model revision changes, rerun the query before continuing.</p>
+<figure><a class="screenshot" href="../assets/query-neighbors.jpg?v=ef6f9a79b6"><img src="../assets/query-neighbors.jpg?v=ef6f9a79b6" width="1512" height="805" alt="The path from Alice through Bob to Carol, with Bob selected and expansion filters set to outgoing Transfer edges" loading="lazy"></a><figcaption>Expanding Bob’s outgoing transfers adds Carol to the canvas. The original query still returns one row.</figcaption></figure>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="export">
+        <h2 id="export"><a href="#export">Work with larger results</a></h2>
+        
+<p>The workbench shows a bounded preview. Use cancellation for a query you no longer need. For complete results, enable <strong>Advanced → Keep full results</strong> before running and download Arrow IPC with query and export permissions. Re-executing for export reads the sources again. An export ticket expires after 60 seconds and can be used once. After the transfer begins, 60 seconds without progress releases the download slot. Use filters, hop bounds, and resource limits to keep exploratory queries predictable.</p>
+<p>Applications can use HTTP, Bolt, Gremlin WebSocket, the CLI, or embedded Rust. See the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/reference.zh-CN.md#查询语义与资源控制">query and protocol reference</a> and the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/reference.zh-CN.md#整图算法">graph algorithms reference</a> for shortest paths, PageRank, and community detection.</p>
+<p>For runnable shortest path, PageRank, and component examples, see <a href="../algorithms/">Graph algorithms and CSR</a>.</p>
+        
+      </section>
+        <nav class="pagination" aria-label="Docs navigation">
+          <a class="previous" href="../model/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Model a graph</span></a>
+          <a class="next" href="../query-recipes/"><small>Next</small><span>Query recipes<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#run">Run against a published model</a></li><li><a href="#parameters">Set Cypher parameters</a></li><li><a href="#views">Switch result views</a></li><li><a href="#graph">Expand one-hop neighbors</a></li><li><a href="#export">Work with larger results</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>本地表与同步 · GraphLake</title>
+<meta name="description" content="为外部表创建 Parquet 副本，在控制台配置全量或增量刷新，并跟踪同步任务。">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/zh/local-tables/">
+<link rel="alternate" hreflang="en" href="../../local-tables/">
+<link rel="alternate" hreflang="zh-CN" href="./">
+<link rel="icon" href="../../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+
+<script src="../../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">跳转到正文</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="主导航">
+      <div class="primary-links" id="primary-links">
+        <a href="../">产品概览</a><a href="../datasources/">数据源</a><a href="../use-cases/">使用场景</a><a href="../docs/" class="selected">文档</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="搜索文档" title="搜索文档"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索文档或连接器…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../../local-tables/" lang="en" hreflang="en" aria-label="English"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span><b aria-hidden="true">EN</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="深色模式" title="深色模式" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="主导航" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="搜索文档" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="未找到匹配指南。试试更短的关键词。" data-error="搜索索引加载失败，请重新打开搜索或浏览目录。" data-matches="找到 {count} 篇相关指南">
+        <label class="sr-only" for="guide-query">搜索文档</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="搜索文档或连接器…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>关闭</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="使用指南"><strong>使用指南</strong>
+        <a href="../first-model/">构建第一个图<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">数据源目录<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">查询示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+        <span><kbd>↵</kbd>打开</span>
+        <span><kbd>Esc</kbd>关闭</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>文档导航</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="文档导航"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>入门</summary>
+      <ul><li><a href="../docs/">文档首页</a></li><li><a href="../install/">Linux 安装</a></li><li><a href="../first-model/">构建第一个图</a></li><li><a href="../quickstart/">快速开始</a></li><li><a href="../concepts/">核心概念</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>使用指南</summary>
+      <ul><li><a href="../sources/">连接数据</a></li><li><a href="../datasources/">数据源目录</a></li><li><a href="../model/">建立图模型</a></li><li><a href="../query/">查询与探索</a></li><li><a href="../query-recipes/">查询示例</a></li><li><a href="../algorithms/">图算法与 CSR</a></li><li><a href="./" aria-current="page">本地表与同步</a></li><li><a href="../use-cases/">使用场景</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>应用接入与权限</summary>
+      <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="当前位置">
+            <ol><li><a href="../docs/">文档</a></li><li>使用指南</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>本地表与同步</h1>
+          <p class="lead">为外部表创建 Parquet 副本，在控制台配置全量或增量刷新，并跟踪同步任务。</p>
+        </header>
+        <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#load">创建并加载本地表</a></li><li><a href="#refresh">配置全量或增量刷新</a></li><li><a href="#status">查看同步状态与加载历史</a></li><li><a href="#use-copy">让图模型读取本地副本</a></li><li><a href="#recovery">维护快照</a></li><li><a href="#managed">在 HA 集群使用托管快照</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="load">
+        <h2 id="load"><a href="#load">创建并加载本地表</a></h2>
+        
+<ol>
+  <li>使用管理员账号<a href="../sources/">添加外部数据源并保存模型草稿</a>。在已保存的模型中打开<strong>数据源 → 本地表与同步</strong>。从画布进入时，选择<strong>浏览模型 → 本地表</strong>。</li>
+  <li>点击<strong>创建本地表</strong>并填写名称。在<strong>外部源表</strong>中浏览来源，选中表，再点击<strong>使用此表</strong>。</li>
+  <li>在<strong>加载字段与主键</strong>中保留模型所需的业务键、边端点和属性。跟练 SQLite 样例时，本地表名填 <code>accounts_local</code>，选择 <code>ledger.accounts</code>，保留 <code>id</code>、<code>name</code> 和 <code>updated_seq</code>。</li>
+  <li>按下一节设置更新方式。保留<strong>创建后立即加载</strong>的勾选，再点击<strong>创建本地表</strong>，首次加载会在后台执行。也可以稍后在表卡片上点击<strong>加载副本</strong>。</li>
+</ol>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="refresh">
+        <h2 id="refresh"><a href="#refresh">配置全量或增量刷新</a></h2>
+        
+<dl class="plain-list">
+  <dt>全量替换（Full replacement）</dt><dd>在<strong>更新方式</strong>中选择<strong>全量替换</strong>。每次读取源表中所选字段的全部记录，成功后替换副本，可反映物理删除和主键变更。</dd>
+  <dt>增量更新（Incremental refresh）</dt><dd>创建本地表时，在要用作键的字段右侧勾选<strong>主键</strong>，选择<strong>增量更新</strong>，再将<strong>增量字段</strong>设为非空的整数、日期或时间戳字段。样例用 <code>id</code> 作主键，用 <code>updated_seq</code> 作水位。</dd>
+  <dt>定时刷新（Scheduled refresh）</dt><dd>在<strong>运行计划</strong>中勾选<strong>启用定时刷新</strong>，填写刷新间隔，单位为秒，至少 <code>30</code> 秒。例如填 <code>3600</code> 每小时刷新一次。增量模式下，可以另填<strong>全量对账间隔</strong> <code>86400</code>，每天全量加载一次。也可设置单次加载超时。</dd>
+</dl>
+<p>首次加载会读取全表，即使选择了增量更新。后续增量会重读已提交的水位边界，再按主键合并。主键须稳定、唯一且非空。每次插入或更新都要推进水位。源表物理删除和重读窗口外的变更需要全量对账。</p>
+<p>创建增量表时，可以按增量字段的单位设置<strong>重读窗口</strong>，让任务重新读取更早的记录。来源用非空布尔列或整数列记录删除时，可选择<strong>软删除字段</strong>，让增量刷新移除标记为已删除的主键。</p>
+<p>已创建的表可以通过<strong>刷新配置 → 保存配置</strong>调整下一次任务使用的方式、间隔或超时。只有创建时配置了主键和增量字段的表才提供增量模式。更换来源、加载字段、主键或增量字段时应新建本地表。临时执行一次全量可选择<strong>更多操作 → 从源表全量加载</strong>。<strong>立即同步</strong>使用当前配置的刷新方式。</p>
+<figure><a class="screenshot" href="../../assets/zh/local-sync-settings.jpg?v=89ebcb9b71"><img src="../../assets/zh/local-sync-settings.jpg?v=89ebcb9b71" width="740" height="805" alt="创建本地表时选中 id 作为主键，增量字段为 updated_seq" loading="lazy"></a><figcaption>保留三个来源字段，将 <code>id</code> 勾选为<strong>主键</strong>，再将<strong>增量字段</strong>设为 <code>updated_seq</code>。</figcaption></figure>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="status">
+        <h2 id="status"><a href="#status">查看同步状态与加载历史</a></h2>
+        
+<p>进入当前模型的<strong>本地表与同步</strong>，按表名或来源找到表。卡片显示最新任务状态、最近成功行数、刷新策略、下次刷新时间和最近全量对账时间。顶部的<strong>副本已就绪</strong>统计已有可用快照的表。</p>
+<figure><a class="screenshot" href="../../assets/zh/local-tables.jpg?v=168c7d5e53"><img src="../../assets/zh/local-tables.jpg?v=168c7d5e53" width="1512" height="805" alt="本地表 transfers_local 已同步四行数据，每小时执行一次全量替换" loading="lazy"></a><figcaption>在 <code>transfers_local</code> 卡片上核对最近成功行数和下次刷新时间。打开<strong>加载历史</strong>查看每次任务的结果。</figcaption></figure>
+<p>点击表卡片上的<strong>加载历史</strong>（Load history），查看最近 20 次任务的刷新方式、触发来源、状态、耗时和行数。<strong>本次读取</strong>可能包含重读的水位边界行，<strong>提交后总计</strong>是副本合并后的行数。任务失败时，在表卡片或历史中查看报错，再按<a href="../troubleshoot/#sync">同步故障排查</a>处理。</p>
+<details class="example-details"><summary>用 SQLite 样例试一次增量更新</summary>
+<p>首次加载显示三行后，在样例数据库上执行以下命令。对 <code>accounts_local</code> 点击<strong>立即同步</strong>，再打开<strong>加载历史</strong>。重读窗口为默认值零时，本次读取两行（水位 <code>3</code> 和 <code>4</code>），提交后副本共有三行。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sqlite3 &quot;$catalog_dir/ledger.db&quot; \
+  &quot;UPDATE accounts SET name = &#39;Robert&#39;, updated_seq = 4 WHERE id = 2;&quot;</code></pre>
+  </div>
+</details>
+<figure><a class="screenshot" href="../../assets/zh/local-sync-history.jpg?v=1e6c0aafb2"><img src="../../assets/zh/local-sync-history.jpg?v=1e6c0aafb2" width="740" height="805" alt="accounts_local 加载历史中有两次全量加载和一次增量更新" loading="lazy"></a><figcaption>增量更新读取两行，提交后共三行。随后的全量加载同步了源表中的删除操作，副本剩下两行。</figcaption></figure>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="use-copy">
+        <h2 id="use-copy"><a href="#use-copy">让图模型读取本地副本</a></h2>
+        
+<p>副本就绪后，选择<strong>更多操作 → 加入模型数据源</strong>，再在节点或边的来源映射中选择 <code>local_&lt;名称&gt;.data</code>。若已有映射直接使用同一张外部表，可以点<strong>切换映射到本地</strong>。核对映射字段，保存草稿，再校验并发布，查询即可使用副本。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="recovery">
+        <h2 id="recovery"><a href="#recovery">维护快照</a></h2>
+        
+<p>加载在发布前失败时，上一份已提交副本仍可读取。文件模式下停机备份整个 catalog，包括 <code>.graphlake-local/</code>。Worker 读取文件副本需要相同的绝对路径。恢复、存储和并发限制见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/local-tables.zh-CN.md">本地表参考</a>。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="managed">
+        <h2 id="managed"><a href="#managed">在 HA 集群使用托管快照</a></h2>
+        
+<p>在<a href="../cluster/">启用 Coordinator 故障接管的集群</a>中，通过共享集群配置开启托管本地表。Coordinator 和 Worker 使用同一 etcd 命名空间与 S3 兼容存储前缀，Worker 可直接从对象存储读取托管快照。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>YAML</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>managed_local_tables: true
+local_snapshot_retention_seconds: 86400
+local_snapshot_gc_grace_seconds: 300</code></pre>
+  </div>
+<p>新建并加载托管表，将模型切换到 <code>local-table://&lt;表 UUID&gt;</code> 引用并发布。迁移期间已有映射可继续读取文件副本。GraphLake 回收符合条件的旧代次，并保留查询或备份仍在使用的快照。已提交清单包含表结构时，即使旧 Parquet 文件缺失，也可以从来源全量重建。增量加载需要上一代数据。备份时将控制 JSON 和匹配的 <code>local-&lt;id&gt;</code> 目录一同保存。托管同步取消或超时后，执行槽仍会保留至实际后台工作结束。桶生命周期规则适用于未完成的分段上传和非当前对象版本，活跃对象由 GraphLake 管理。</p>
+        
+      </section>
+        <nav class="pagination" aria-label="文档导航">
+          <a class="previous" href="../algorithms/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>图算法与 CSR</span></a>
+          <a class="next" href="../use-cases/"><small>下一篇</small><span>使用场景<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#load">创建并加载本地表</a></li><li><a href="#refresh">配置全量或增量刷新</a></li><li><a href="#status">查看同步状态与加载历史</a></li><li><a href="#use-copy">让图模型读取本地副本</a></li><li><a href="#recovery">维护快照</a></li><li><a href="#managed">在 HA 集群使用托管快照</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

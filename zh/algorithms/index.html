@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>图算法与 CSR · GraphLake</title>
+<meta name="description" content="构建分区图快照，查看已发布的 CSR 代次，并在四账户样例上运行和验证最短路径、PageRank 与弱连通分量。">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/zh/algorithms/">
+<link rel="alternate" hreflang="en" href="../../algorithms/">
+<link rel="alternate" hreflang="zh-CN" href="./">
+<link rel="icon" href="../../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+
+<script src="../../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">跳转到正文</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="主导航">
+      <div class="primary-links" id="primary-links">
+        <a href="../">产品概览</a><a href="../datasources/">数据源</a><a href="../use-cases/">使用场景</a><a href="../docs/" class="selected">文档</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="搜索文档" title="搜索文档"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索文档或连接器…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../../algorithms/" lang="en" hreflang="en" aria-label="English"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span><b aria-hidden="true">EN</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="深色模式" title="深色模式" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="主导航" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="搜索文档" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="未找到匹配指南。试试更短的关键词。" data-error="搜索索引加载失败，请重新打开搜索或浏览目录。" data-matches="找到 {count} 篇相关指南">
+        <label class="sr-only" for="guide-query">搜索文档</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="搜索文档或连接器…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>关闭</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="使用指南"><strong>使用指南</strong>
+        <a href="../first-model/">构建第一个图<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">数据源目录<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">查询示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+        <span><kbd>↵</kbd>打开</span>
+        <span><kbd>Esc</kbd>关闭</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>文档导航</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="文档导航"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>入门</summary>
+      <ul><li><a href="../docs/">文档首页</a></li><li><a href="../install/">Linux 安装</a></li><li><a href="../first-model/">构建第一个图</a></li><li><a href="../quickstart/">快速开始</a></li><li><a href="../concepts/">核心概念</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>使用指南</summary>
+      <ul><li><a href="../sources/">连接数据</a></li><li><a href="../datasources/">数据源目录</a></li><li><a href="../model/">建立图模型</a></li><li><a href="../query/">查询与探索</a></li><li><a href="../query-recipes/">查询示例</a></li><li><a href="./" aria-current="page">图算法与 CSR</a></li><li><a href="../local-tables/">本地表与同步</a></li><li><a href="../use-cases/">使用场景</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>应用接入与权限</summary>
+      <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="当前位置">
+            <ol><li><a href="../docs/">文档</a></li><li>使用指南</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>图算法与 CSR</h1>
+          <p class="lead">构建分区图快照，查看已发布的 CSR 代次，并在四账户样例上运行和验证最短路径、PageRank 与弱连通分量。</p>
+        </header>
+        <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#choose">准备样例图</a></li><li><a href="#build">创建 CSR 代次</a></li><li><a href="#status">查看构建状态和实际使用的代次</a></li><li><a href="#route">运行最短路径</a></li><li><a href="#rank">运行 PageRank</a></li><li><a href="#components">运行弱连通分量</a></li><li><a href="#csr">刷新 CSR 并验证变化</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="choose">
+        <h2 id="choose"><a href="#choose">准备样例图</a></h2>
+        
+<p>最短路径找出跳数最少的路线。PageRank 根据有向关系为节点打分。弱连通分量（WCC）忽略边的方向，将彼此相连的节点分组。样例包含三个相连账户和一个孤立账户。</p>
+<p>把<a href="../first-model/">转账样例</a>下载到新目录，并添加账号 <code>4</code>（Dana）。两笔转账为 Alice → Bob → Carol。实时查询和 CSR 示例使用同一组文件。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>demo_dir=$(mktemp -d)
+cd &quot;$demo_dir&quot;
+demo_base=https://samuelsupe.github.io/graphlake/assets/examples/transfer
+curl -fLO &quot;$demo_base/graph.yaml&quot;
+curl -fLO &quot;$demo_base/accounts.csv&quot;
+curl -fLO &quot;$demo_base/transfers.jsonl&quot;
+printf &#39;4,Dana\n&#39; &gt;&gt; accounts.csv</code></pre>
+  </div>
+<p>实时 Cypher 可在单机工作台或集群上运行，需先发布样例模型。分区 CSR 需要 GraphLake v1.1.11、etcd 网关、共享存储及 Worker，参见<a href="../cluster/">集群安装</a>。使用样例集群配置里的 <code>distributed_partitions: 4</code>。启动新的测试集群前，将三个文件放入其 catalog 目录，确保 Coordinator 与 Worker 可读。在<strong>图模型（Graph Models）</strong>中确认模型 ID 为 <code>graph</code>，状态为<strong>已发布（Published）</strong>。</p>
+<p>CSR（压缩稀疏行）将图的邻接关系保存为一个已发布的代次，同时记录构建时的图范围、数据源版本及模型发布版本。发布新代次前，快照内容保持固定。邻接扩展采用有界批次执行；需要排序、聚合或连接的查询计划仍可能读取全部匹配路径。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="build">
+        <h2 id="build"><a href="#build">创建 CSR 代次</a></h2>
+        
+<p><a href="../../assets/examples/algorithms/csr_demo.py" download>下载 csr_demo.py</a>，用 Python 3 运行。脚本提示输入内置 <code>admin</code> 密码，输入内容不回显。它通过 HTTP 会话认证，并发送同源的 <code>Origin</code> 请求头。用 <code>GRAPHLAKE_ORIGIN</code> 设置实际的 HTTPS 地址或转发后的回环地址，用 <code>GRAPHLAKE_MODEL</code> 设置已发布模型的 ID。默认值分别为 <code>http://127.0.0.1:7337</code> 和 <code>graph</code>。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python3 csr_demo.py build</code></pre>
+  </div>
+<ol>
+  <li>脚本先从 <code>GET /api/v1/models</code> 读取 <code>active_revision</code>，再把它作为 <code>model_revision</code> 提交到 <code>POST /api/v1/models/graph/csr</code>。首次创建和后续刷新使用同一接口。请使用管理员或对该模型拥有发布权限的已登录成员。</li>
+  <li>成功后，响应包含 <code>generation</code>、构建使用的 <code>model_revision</code> 和 <code>sources</code>、构建时间及节点边数。样例预期为 <strong>4 个节点、2 条边</strong>。构建成功后会自动发布新代次。</li>
+</ol>
+<p>脚本按模型的默认范围构建。若要刷新指定逻辑分区或历史时间的快照，在 API 请求中提供相应的 <code>graph_options</code>。示例的构建超时为 60 秒。大规模图可通过接口设置更长的超时，上限为 <code>600000</code> 毫秒。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="status">
+        <h2 id="status"><a href="#status">查看构建状态和实际使用的代次</a></h2>
+        
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python3 csr_demo.py status</code></pre>
+  </div>
+<dl class="plain-list">
+  <dt>构建记录</dt><dd><code>GET /api/v1/models/{id}/freshness</code> 的 <code>refresh.status</code> 可能为 <code>building</code>、<code>succeeded</code> 或 <code>failed</code>。失败原因在 <code>refresh.error</code>。当前进程没有构建记录时，<code>refresh</code> 可能为空。<code>csr: null</code> 表示当前模型版本还没有已发布代次。</dd>
+  <dt>已发布快照</dt><dd><code>GET /api/v1/models/{id}/csr</code> 返回当前代次、构建时间、节点边数、图范围和来源版本。一次构建失败后，旧代次仍可能处于发布状态。结合两个接口判断。</dd>
+  <dt>控制台健康检查</dt><dd>打开<strong>运行配置 → 健康检查 → 模型健康</strong>，对目标模型点击<strong>检查（Check）</strong>。启用了 CSR 刷新或已有快照时，可在这里查看刷新提示及构建时间。<strong>CSR matches the current local copy</strong> 检查的是本地表副本的新鲜度。外部 CSV、JSON Lines 或数据库变更后，应再核对快照构建时间和记录的来源版本。</dd>
+  <dt>查询实际使用的代次</dt><dd>在<strong>查询（Query）</strong>中选 Cypher，打开<strong>高级选项 → 使用已发布 CSR（Use published CSR）</strong>。运行后展开<strong>执行详情（Execution details）</strong>，将 <strong>CSR version</strong> 与当前代次 ID 对照。用<strong>切换至实时来源（Switch to live sources）</strong>恢复实时查询。</dd>
+</dl>
+<figure><a class="screenshot" href="../../assets/zh/csr-model-health.jpg?v=bfcee425b6"><img src="../../assets/zh/csr-model-health.jpg?v=bfcee425b6" width="1512" height="710" alt="模型健康检查结果列出已发布 CSR 快照的构建时间" loading="lazy"></a><figcaption>使用快照前，将 CSR 构建时间与来源最近一次更新时间对照。</figcaption></figure>
+<p>构建失败时，按尝试时间查 Coordinator 日志，检查来源访问、共享存储和可用内存，修复后重试。参见<a href="../monitoring/">健康检查与日志</a>。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="route">
+        <h2 id="route"><a href="#route">运行最短路径</a></h2>
+        
+<p>从 Alice（<code>1</code>）到 Carol（<code>3</code>）查找有向路径，限定最多四跳 <code>Transfer</code>。CSR 示例使用节点标签和业务键定位起点及终点。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python3 csr_demo.py shortest</code></pre>
+  </div>
+<p><strong>验证结果</strong> 预期 <code>hops: 2</code>，依次经过账号 <code>1 → 2 → 3</code> 和转账 <code>10、11</code>。这里按跳数求最短。在控制台选择<strong>使用已发布 CSR</strong>后运行下面的 Cypher，也可以切换到实时来源对照。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Cypher</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code><span class="keyword">MATCH</span> p = <span class="function">shortestPath</span>(
+  (a:Account {id: 1})-[:Transfer*1..4]-&gt;(b:Account {id: 3})
+)
+<span class="keyword">RETURN</span> p, [n IN <span class="function">nodes</span>(p) | n.name] <span class="keyword">AS</span> accounts, <span class="function">length</span>(p) <span class="keyword">AS</span> hops</code></pre>
+  </div>
+<p>在<strong>表格（Table）</strong>核对 <code>[Alice, Bob, Carol]</code> 及 <code>2</code> 跳，在<strong>图（Graph）</strong>中检查两条转账关系。</p>
+<figure><a class="screenshot" href="../../assets/zh/csr-shortest-result.jpg?v=fbbc103c96"><img src="../../assets/zh/csr-shortest-result.jpg?v=fbbc103c96" width="1512" height="805" alt="最短路径查询结果显示从 Alice 经 Bob 到 Carol 共两跳" loading="lazy"></a><figcaption>在<strong>表格</strong>中核对路径和跳数，打开<strong>执行详情</strong>查看本次查询使用的 CSR 代次。</figcaption></figure>
+<details class="example-details"><summary>用 CLI 按转账金额求路径</summary>
+<p>在样例目录中运行以下命令，预期路径成本为 <code>37.75</code>。<code>shortestPath()</code> 按跳数计算，这条命令使用映射的金额作为边权重。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>/opt/graphlake/current/bin/graphlake --catalog graph.yaml route \
+  --edge Transfer --weight amount \
+  --start-label Account --start 1 --target-label Account --target 3</code></pre>
+  </div>
+</details>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="rank">
+        <h2 id="rank"><a href="#rank">运行 PageRank</a></h2>
+        
+<p>根据四个账号的转账出边计算排名。CSR 示例使用阻尼系数 <code>0.85</code>、收敛容差 <code>1e-8</code>，最多迭代 100 次。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python3 csr_demo.py pagerank</code></pre>
+  </div>
+<p><strong>验证结果</strong> 账号 <code>3</code>（Carol）排第一，约 <code>0.400545</code>。<code>2</code>（Bob）排第二，约 <code>0.288050</code>。Alice 与孤立节点 Dana 并列，约为 <code>0.155703</code>。舍入前总和约为 1。</p>
+<p>要在控制台对照实时结果，若当前选中了 CSR，先点击<strong>切换至实时来源</strong>，然后运行这段 Cypher。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Cypher</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code><span class="keyword">CALL</span> algo.<span class="function">pagerank</span>({
+  relationshipTypes: [&#39;Transfer&#39;], damping: 0.85, tolerance: 0.00000001, maxIterations: 100
+})
+<span class="keyword">YIELD</span> id, rank
+<span class="keyword">RETURN</span> id.key <span class="keyword">AS</span> account, rank <span class="keyword">ORDER BY</span> rank <span class="keyword">DESC</span>, account</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="components">
+        <h2 id="components"><a href="#components">运行弱连通分量</a></h2>
+        
+<p>只要账户能通过转账关系连在一起，就归为同一组。CSR 示例使用无向邻接，最多迭代 20 次。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python3 csr_demo.py wcc</code></pre>
+  </div>
+<p><strong>验证结果</strong> 预期两个分量。代表键 <code>1</code> 对应账号 <code>1、2、3</code>，代表键 <code>4</code> 只有 Dana。分量 ID 用于标识分组。要确认沿某一方向能否到达，使用最短路径查询。</p>
+<p>在控制台选择实时来源后，可以用下面的 Cypher 对照。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Cypher</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code><span class="keyword">CALL</span> algo.<span class="function">wcc</span>({relationshipTypes: [&#39;Transfer&#39;]})
+<span class="keyword">YIELD</span> id, component
+<span class="keyword">RETURN</span> id.key <span class="keyword">AS</span> account, component.key <span class="keyword">AS</span> component_account <span class="keyword">ORDER BY</span> account</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="csr">
+        <h2 id="csr"><a href="#csr">刷新 CSR 并验证变化</a></h2>
+        
+<ol>
+  <li>先运行 <code>python3 csr_demo.py status</code>，记录当前代次 ID 和节点边数。演练时，在样例集群的 catalog 目录中向 <code>transfers.jsonl</code> 追加下面的记录一次。这会将 Carol 连到 Dana，模型映射保持原样。</li>
+</ol>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>printf &#39;%s\n&#39; &#39;{&quot;id&quot;:12,&quot;src&quot;:3,&quot;dst&quot;:4,&quot;amount&quot;:&quot;5.00&quot;}&#39; &gt;&gt; transfers.jsonl</code></pre>
+  </div>
+<ol start="2">
+  <li>再次运行 <code>python3 csr_demo.py build</code>。用 <code>status</code> 确认代次 ID 已变化、<code>transfers.jsonl</code> 的来源版本已更新、模型版本相同，节点边数为 <strong>4 个节点、3 条边</strong>。</li>
+  <li>运行 <code>python3 csr_demo.py wcc</code>，四个账号应位于同一个分量。每个算法请求都会固定当前代次，脚本也会核对响应中的代次。在控制台执行新查询前，先切换至实时来源，再选<strong>使用已发布 CSR</strong>，并在结果中检查新的 <strong>CSR version</strong>。</li>
+</ol>
+<p>来源数据或查询所需的图范围变化后，重新构建 CSR。发布新模型版本后，按新的生效版本构建。已经接单的查询可以继续使用原代次。新查询遇到 <code>409 csr_generation_conflict</code> 时，重新读取已发布代次，再重跑已知结果的查询。</p>
+<p>使用<a href="../local-tables/">本地表</a>的模型，可以在发布配置中启用 <code>freshness.auto_refresh_csr: true</code>，在本地副本提交新代次后刷新 CSR。外部文件和数据库的变更用本页的手动构建流程。完整请求格式和其他算法见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/cluster.md#分区图执行">分区图 API 参考</a>与<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/reference.zh-CN.md#整图算法">算法参考</a>。</p>
+        
+      </section>
+        <nav class="pagination" aria-label="文档导航">
+          <a class="previous" href="../query-recipes/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>查询示例</span></a>
+          <a class="next" href="../local-tables/"><small>下一篇</small><span>本地表与同步<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#choose">准备样例图</a></li><li><a href="#build">创建 CSR 代次</a></li><li><a href="#status">查看构建状态和实际使用的代次</a></li><li><a href="#route">运行最短路径</a></li><li><a href="#rank">运行 PageRank</a></li><li><a href="#components">运行弱连通分量</a></li><li><a href="#csr">刷新 CSR 并验证变化</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

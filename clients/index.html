@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>Developer integration · GraphLake</title>
+<meta name="description" content="Authenticate a service account and run the same read-only query against a published GraphLake model using HTTP, Bolt, or Gremlin.">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/clients/">
+<link rel="alternate" hreflang="en" href="./">
+<link rel="alternate" hreflang="zh-CN" href="../zh/clients/">
+<link rel="icon" href="../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+
+<script src="../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">Skip to content</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="Main navigation">
+      <div class="primary-links" id="primary-links">
+        <a href="../">Overview</a><a href="../datasources/">Data sources</a><a href="../use-cases/">Use cases</a><a href="../docs/" class="selected">Documentation</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="Search documentation" title="Search documentation"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>Search the docs…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../zh/clients/" lang="zh-CN" hreflang="zh-CN" aria-label="中文"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>中文</span><b aria-hidden="true">中文</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="Dark mode" title="Dark mode" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="Main navigation" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="Search documentation" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="No matching guides. Try a shorter term." data-error="Could not load search. Reopen search to retry or browse the guides." data-matches="Matching guides ({count})">
+        <label class="sr-only" for="guide-query">Search documentation</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="Search the docs…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>Close</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="Guides"><strong>Guides</strong>
+        <a href="../first-model/">Build your first graph<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">Data source catalog<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">Query recipes<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">Troubleshooting<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>Navigate</span>
+        <span><kbd>↵</kbd>Open</span>
+        <span><kbd>Esc</kbd>Close</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>Docs navigation</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="Docs navigation"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>Get started</summary>
+      <ul><li><a href="../docs/">Docs home</a></li><li><a href="../install/">Install on Linux</a></li><li><a href="../first-model/">Build your first graph</a></li><li><a href="../quickstart/">Quickstart</a></li><li><a href="../concepts/">Core concepts</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>Guides</summary>
+      <ul><li><a href="../sources/">Connect data</a></li><li><a href="../datasources/">Data source catalog</a></li><li><a href="../model/">Model a graph</a></li><li><a href="../query/">Query and explore</a></li><li><a href="../query-recipes/">Query recipes</a></li><li><a href="../algorithms/">Graph algorithms and CSR</a></li><li><a href="../local-tables/">Local tables</a></li><li><a href="../use-cases/">Use cases</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>Applications and access</summary>
+      <ul><li><a href="./" aria-current="page">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol><li><a href="../docs/">Docs</a></li><li>Applications and access</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>Developer integration</h1>
+          <p class="lead">Authenticate a service account and run the same read-only query against a published GraphLake model using HTTP, Bolt, or Gremlin.</p>
+        </header>
+        <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#prepare">Prepare a published model</a></li><li><a href="#auth">Create a service account and grant Query</a></li><li><a href="#http">HTTP API</a></li><li><a href="#bolt">Bolt</a></li><li><a href="#gremlin">Gremlin WebSocket</a></li><li><a href="#errors">Diagnose connection and query failures</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="prepare">
+        <h2 id="prepare"><a href="#prepare">Prepare a published model</a></h2>
+        
+<p>Use GraphLake v1.1.11 and Python 3.11 or later. If you already have a published transfer sample with model ID <code>graph</code>, use it and check the listeners below. To start from scratch, install the <a href="../install/">GraphLake package</a>, copy the sample into a fresh directory, then initialize the admin password and start the service.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>demo_dir=$(mktemp -d)
+cd &quot;$demo_dir&quot;
+demo_base=https://samuelsupe.github.io/graphlake/assets/examples/transfer
+curl -fLO &quot;$demo_base/graph.yaml&quot;
+curl -fLO &quot;$demo_base/accounts.csv&quot;
+curl -fLO &quot;$demo_base/transfers.jsonl&quot;</code></pre>
+  </div>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>/opt/graphlake/current/bin/graphlake-admin --catalog-dir &quot;$demo_dir&quot; auth init
+/opt/graphlake/current/bin/graphlake-admin --catalog-dir &quot;$demo_dir&quot; \
+  --assets-dir /opt/graphlake/current/web --port 7347 --driver-model graph --bolt-port 7687</code></pre>
+  </div>
+<p>Open <code>http://127.0.0.1:7347</code>, sign in as <code>admin</code>, and check <strong>Graph Models</strong>. The sample is displayed as <strong>text-files</strong> and its model ID is <code>graph</code>. Verify <strong>Published</strong> before connecting. For a new model built in the console, publish the draft (preview and confirm if business validation is required) and use its ID in the examples.</p>
+<figure><a class="screenshot" href="../assets/clients-published-model.jpg?v=ab3e328e50"><img src="../assets/clients-published-model.jpg?v=ab3e328e50" width="1512" height="472" alt="Graph Models lists text-files as published with model ID graph" loading="lazy"></a><figcaption>Use the ID <code>graph</code> shown under <code>text-files</code> in the client configuration. The account also needs query permission on this model.</figcaption></figure>
+<p>HTTP is available on the console listener. <code>--driver-model graph</code> enables Gremlin and sets the default driver model. <code>--bolt-port 7687</code> enables the separate Bolt listener. For an existing install, add the required flags to the service launch command and restart it.</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="auth">
+        <h2 id="auth"><a href="#auth">Create a service account and grant Query</a></h2>
+        
+<ol>
+  <li>Generate a dedicated token with <code>openssl rand -hex 32</code> and keep it in the application's secret store. In <strong>Access Control → Members → New member</strong>, select <strong>Service account</strong>. Enter <code>analytics</code> as the <strong>Service account name</strong>, enter the token in <strong>Initial token</strong> and <strong>Confirm token</strong>. Clear <strong>Allow MCP access</strong> for this driver-only account, then select <strong>Save member</strong>.</li>
+  <li>Open <strong>Roles → New role</strong> and name it <code>analytics-reader</code>. Add <code>svc/analytics</code> to the role and check <strong>Query</strong> on model <code>graph</code> under <strong>Permissions by model</strong>. Save the role. In <strong>Members</strong>, confirm the account is <strong>Enabled</strong> with <strong>Drivers / API</strong> access and that role assigned.</li>
+  <li>In a second terminal, set these values and enter the same token at the hidden prompt. The three examples share the same service account and read permissions. For your own model, set <code>GRAPHLAKE_MODEL</code> to its ID and adapt the query and expected result.</li>
+</ol>
+<figure><a class="screenshot" href="../assets/clients-service-account.jpg?v=a22dd7cf20"><img src="../assets/clients-service-account.jpg?v=a22dd7cf20" width="1512" height="514" alt="Enabled service account svc/analytics with Drivers / API access and the analytics-reader role" loading="lazy"></a><figcaption>Before connecting, check the username, access method, and assigned role in <strong>Members</strong>.</figcaption></figure>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>export GRAPHLAKE_ORIGIN=http://127.0.0.1:7347
+export GRAPHLAKE_BOLT_URI=bolt://127.0.0.1:7687
+export GRAPHLAKE_GREMLIN_URL=ws://127.0.0.1:7347/gremlin
+export GRAPHLAKE_USERNAME=svc/analytics
+export GRAPHLAKE_MODEL=graph
+printf &#39;GraphLake service token: &#39;
+read -rs GRAPHLAKE_TOKEN
+printf &#39;\n&#39;
+export GRAPHLAKE_TOKEN</code></pre>
+  </div>
+<p>Use these loopback URLs on the service host or over SSH forwarding. In production, set the client variables to your <code>https://</code> origin, direct <code>bolt+s://</code> listener, and <code>wss://</code> URL ending in <code>/gremlin</code>. The HTTPS proxy preserves <code>Host</code> and <code>Origin</code>, forwards WebSocket upgrades, and matches the service’s <code>--public-url</code>. See <a href="../deploy/">deployment and HTTPS</a> and <a href="../access/">model permissions</a>.</p>
+<p>If you use Bolt or Gremlin, create and activate a virtual environment before installing the driver. The HTTP example only needs the Python standard library.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python3 -m venv .venv
+. .venv/bin/activate</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="http">
+        <h2 id="http"><a href="#http">HTTP API</a></h2>
+        
+<p>Authenticate with <strong>HTTP Basic</strong> using <code>svc/analytics</code> and its token. <code>GET /api/v1/models</code> lists the published models visible to that account. Read the model’s <code>active_revision</code>, then send it as <code>model_revision</code> to <code>POST /api/v1/models/{id}/query</code>, with a new UUID as <code>request_id</code>. The script sends Cypher parameters as a JSON-encoded string in <code>parameters_json</code>.</p>
+<p><a href="../assets/examples/clients/http_query.py" download>Download http_query.py</a></p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Python</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>import base64
+import json
+import os
+import uuid
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+
+origin = os.environ.get(&quot;GRAPHLAKE_ORIGIN&quot;, &quot;http://127.0.0.1:7347&quot;).rstrip(&quot;/&quot;)
+username = os.environ.get(&quot;GRAPHLAKE_USERNAME&quot;, &quot;svc/analytics&quot;)
+model_id = os.environ.get(&quot;GRAPHLAKE_MODEL&quot;, &quot;graph&quot;)
+credentials = f&quot;{username}:{os.environ[&#39;GRAPHLAKE_TOKEN&#39;]}&quot;
+authorization = &quot;Basic &quot; + base64.b64encode(credentials.encode()).decode()
+
+
+def request(path, body=None):
+    headers = {} if body is None else {
+        &quot;Content-Type&quot;: &quot;application/json&quot;,
+        &quot;Origin&quot;: origin,
+    }
+    data = None if body is None else json.dumps(body).encode()
+    req = Request(f&quot;{origin}/api/v1{path}&quot;, data=data, headers=headers)
+    req.add_unredirected_header(&quot;Authorization&quot;, authorization)
+    try:
+        with urlopen(req, timeout=15) as response:
+            return json.load(response)
+    except HTTPError as error:
+        raise SystemExit(f&quot;HTTP {error.code} from {path}: {error.read().decode(errors=&#39;replace&#39;)}&quot;) from None
+
+
+revision = next(
+    (model.get(&quot;active_revision&quot;) for model in request(&quot;/models&quot;) if model[&quot;id&quot;] == model_id),
+    None,
+)
+if not revision:
+    raise SystemExit(f&quot;No published model {model_id!r} is visible to {username!r}.&quot;)
+
+result = request(f&quot;/models/{quote(model_id, safe=&#39;&#39;)}/query&quot;, {
+    &quot;request_id&quot;: str(uuid.uuid4()),
+    &quot;model_revision&quot;: revision,
+    &quot;language&quot;: &quot;cypher&quot;,
+    &quot;query&quot;: &quot;MATCH (a:Account) WHERE a.name = $name RETURN a.name AS name&quot;,
+    &quot;parameters_json&quot;: json.dumps({&quot;name&quot;: &quot;Alice&quot;}),
+    &quot;timeout_ms&quot;: 10000,
+})
+if result[&quot;model_revision&quot;] != revision or result[&quot;truncated&quot;] or result[&quot;rows&quot;] != [[&quot;Alice&quot;]]:
+    raise SystemExit(&quot;Unexpected revision or result. Check the published transfer sample.&quot;)
+print([row[0] for row in result[&quot;rows&quot;]])
+print(f&quot;Verified model {model_id} at revision {revision}&quot;)</code></pre>
+  </div>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python3 http_query.py</code></pre>
+  </div>
+<p><strong>Verify</strong> The script checks that the preview has exactly one row, <code>[["Alice"]]</code>, is complete, and matches the requested revision. It prints <code>['Alice']</code> and the verified revision. HTTP preview cells are strings or null. A complete export requires the model’s separate <strong>Export</strong> permission.</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="bolt">
+        <h2 id="bolt"><a href="#bolt">Bolt</a></h2>
+        
+<p>Use a direct <code>bolt://</code> connection for the loopback demo and <code>bolt+s://</code> for a remote TLS listener. Pass the same service username and token to the Neo4j driver, then set <code>session(database="graph")</code> to choose the published model. This example uses a read-only auto-commit query, which works with the CSV sample.</p>
+<p><a href="../assets/examples/clients/bolt_query.py" download>Download bolt_query.py</a></p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Python</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>import os
+
+from neo4j import GraphDatabase, READ_ACCESS
+
+
+uri = os.environ.get(&quot;GRAPHLAKE_BOLT_URI&quot;, &quot;bolt://127.0.0.1:7687&quot;)
+auth = (os.environ.get(&quot;GRAPHLAKE_USERNAME&quot;, &quot;svc/analytics&quot;), os.environ[&quot;GRAPHLAKE_TOKEN&quot;])
+model_id = os.environ.get(&quot;GRAPHLAKE_MODEL&quot;, &quot;graph&quot;)
+
+with GraphDatabase.driver(uri, auth=auth, connection_timeout=10) as driver:
+    with driver.session(database=model_id, default_access_mode=READ_ACCESS) as session:
+        records = session.run(
+            &quot;MATCH (a:Account) WHERE a.name = $name RETURN a.name AS name&quot;,
+            name=&quot;Alice&quot;,
+        )
+        names = [record[&quot;name&quot;] for record in records]
+
+if names != [&quot;Alice&quot;]:
+    raise SystemExit(f&quot;Expected [&#39;Alice&#39;], received {names!r}.&quot;)
+print(names)</code></pre>
+  </div>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python -m pip install &#39;neo4j==5.28.2&#39;
+python bolt_query.py</code></pre>
+  </div>
+<p><strong>Verify</strong> Expect <code>['Alice']</code>. Consuming the result verifies that the client reached the Bolt listener, authenticated, selected the database, and could read the mapped data. GraphLake supports direct Bolt 5.1–5.4 connections.</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="gremlin">
+        <h2 id="gremlin"><a href="#gremlin">Gremlin WebSocket</a></h2>
+        
+<p>Connect to <code>/gremlin</code> with the same service username and token over SASL PLAIN. Pass <code>graph</code> as the traversal source to select that model explicitly. GraphLake maps the alias <code>g</code> to the default model. The example uses GraphSON 3 and a read-only bytecode traversal.</p>
+<p><a href="../assets/examples/clients/gremlin_query.py" download>Download gremlin_query.py</a></p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Python</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>import os
+
+from gremlin_python.driver.driver_remote_connection import DriverRemoteConnection
+from gremlin_python.driver.serializer import GraphSONSerializersV3d0
+from gremlin_python.process.anonymous_traversal import traversal
+
+
+url = os.environ.get(&quot;GRAPHLAKE_GREMLIN_URL&quot;, &quot;ws://127.0.0.1:7347/gremlin&quot;)
+connection = DriverRemoteConnection(
+    url,
+    os.environ.get(&quot;GRAPHLAKE_MODEL&quot;, &quot;graph&quot;),
+    username=os.environ.get(&quot;GRAPHLAKE_USERNAME&quot;, &quot;svc/analytics&quot;),
+    password=os.environ[&quot;GRAPHLAKE_TOKEN&quot;],
+    message_serializer=GraphSONSerializersV3d0(),
+)
+try:
+    names = traversal().with_remote(connection).V().has(&quot;Account&quot;, &quot;name&quot;, &quot;Alice&quot;).values(&quot;name&quot;).to_list()
+finally:
+    connection.close()
+
+if names != [&quot;Alice&quot;]:
+    raise SystemExit(f&quot;Expected [&#39;Alice&#39;], received {names!r}.&quot;)
+print(names)</code></pre>
+  </div>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>python -m pip install &#39;gremlinpython==3.7.4&#39;
+python gremlin_query.py</code></pre>
+  </div>
+<p><strong>Verify</strong> Expect <code>['Alice']</code>. The traversal proves that the WebSocket upgrade, authentication, traversal-source alias, and model read succeeded.</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="errors">
+        <h2 id="errors"><a href="#errors">Diagnose connection and query failures</a></h2>
+        
+<dl class="plain-list">
+  <dt>Authentication fails</dt><dd>Check the <code>svc/</code> prefix, token, and enabled state. Open a fresh connection after a token or role change.</dd>
+  <dt>Model is missing or forbidden</dt><dd>Confirm it is published, use its ID, and check the account’s role, Query grant, and tenant scope. Test model discovery with the same service account.</dd>
+  <dt>HTTP revision changed</dt><dd>For <code>active_revision_changed</code>, fetch <code>/api/v1/models</code> again. After confirming the new revision is acceptable, submit the read with that revision and a fresh request ID.</dd>
+  <dt>Bolt or Gremlin refuses the connection</dt><dd>Check the configured listener, protocol scheme, and TLS trust. For Gremlin, confirm the proxy upgrades the WebSocket on <code>/gremlin</code>. Try the same known-result query through the deployment endpoint.</dd>
+</dl>
+<p>See <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/README.md#客户端接入">the protocol reference</a> for supported driver features and <a href="../troubleshoot/">Troubleshooting</a> for service and source errors.</p>
+        
+      </section>
+        <nav class="pagination" aria-label="Docs navigation">
+          <a class="previous" href="../use-cases/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Use cases</span></a>
+          <a class="next" href="../access/"><small>Next</small><span>Users and permissions<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#prepare">Prepare a published model</a></li><li><a href="#auth">Create a service account and grant Query</a></li><li><a href="#http">HTTP API</a></li><li><a href="#bolt">Bolt</a></li><li><a href="#gremlin">Gremlin WebSocket</a></li><li><a href="#errors">Diagnose connection and query failures</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

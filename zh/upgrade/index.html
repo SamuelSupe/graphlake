@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>版本升级与回滚 · GraphLake</title>
+<meta name="description" content="保留可恢复的检查点，升级 GraphLake 单机或集群，然后用同一模型版本和已知查询验收。">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/zh/upgrade/">
+<link rel="alternate" hreflang="en" href="../../upgrade/">
+<link rel="alternate" hreflang="zh-CN" href="./">
+<link rel="icon" href="../../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+
+<script src="../../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">跳转到正文</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="主导航">
+      <div class="primary-links" id="primary-links">
+        <a href="../">产品概览</a><a href="../datasources/">数据源</a><a href="../use-cases/">使用场景</a><a href="../docs/" class="selected">文档</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="搜索文档" title="搜索文档"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索文档或连接器…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../../upgrade/" lang="en" hreflang="en" aria-label="English"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span><b aria-hidden="true">EN</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="深色模式" title="深色模式" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="主导航" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="搜索文档" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="未找到匹配指南。试试更短的关键词。" data-error="搜索索引加载失败，请重新打开搜索或浏览目录。" data-matches="找到 {count} 篇相关指南">
+        <label class="sr-only" for="guide-query">搜索文档</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="搜索文档或连接器…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>关闭</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="使用指南"><strong>使用指南</strong>
+        <a href="../first-model/">构建第一个图<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">数据源目录<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">查询示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+        <span><kbd>↵</kbd>打开</span>
+        <span><kbd>Esc</kbd>关闭</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>文档导航</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="文档导航"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>入门</summary>
+      <ul><li><a href="../docs/">文档首页</a></li><li><a href="../install/">Linux 安装</a></li><li><a href="../first-model/">构建第一个图</a></li><li><a href="../quickstart/">快速开始</a></li><li><a href="../concepts/">核心概念</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>使用指南</summary>
+      <ul><li><a href="../sources/">连接数据</a></li><li><a href="../datasources/">数据源目录</a></li><li><a href="../model/">建立图模型</a></li><li><a href="../query/">查询与探索</a></li><li><a href="../query-recipes/">查询示例</a></li><li><a href="../algorithms/">图算法与 CSR</a></li><li><a href="../local-tables/">本地表与同步</a></li><li><a href="../use-cases/">使用场景</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>应用接入与权限</summary>
+      <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="./" aria-current="page">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="当前位置">
+            <ol><li><a href="../docs/">文档</a></li><li>运维</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>版本升级与回滚</h1>
+          <p class="lead">保留可恢复的检查点，升级 GraphLake 单机或集群，然后用同一模型版本和已知查询验收。</p>
+        </header>
+        <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#plan">规划维护窗口并准备安装包</a></li><li><a href="#backup">备份同一检查点的数据和配置</a></li><li><a href="#standalone">升级单机服务</a></li><li><a href="#cluster">滚动升级 HA 集群</a></li><li><a href="#verify">通过业务入口验收</a></li><li><a href="#rollback">升级失败时回滚</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="plan">
+        <h2 id="plan"><a href="#plan">规划维护窗口并准备安装包</a></h2>
+        
+<p>命令以 Debian 12、systemd 和 <code>/opt/graphlake/releases/</code> 布局为例，演示从 <code>v1.1.10</code> 升至 <code>v1.1.11</code>。先核对<a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">目标版本发行说明</a>，确认旧版能否读取维护窗口中可能写入的状态。若使用其他目标版本，同时替换安装包名、下载地址和验收的构建字符串。</p>
+<p>先在隔离环境用已知数据演练升级和恢复。列出各主机的 Coordinator 和 Worker 单元、共用 <code>/opt/graphlake/current</code> 的服务、实际业务入口，以及需要验收的协议。在各主机用 Bash 执行，保留当前终端供后续命令使用 <code>target</code> 和 <code>checkpoint</code>。</p>
+<p><a href="../../assets/examples/upgrade/graphlake-release.sh" download>下载 graphlake-release.sh</a>。下面的命令也可下载它。脚本校验归档、解压到独立目录，在指定服务停止期间原子切换链接。此示例沿用现有 systemd 单元、启动参数和覆盖配置。其他版本若要求修改单元，请先确认差异再重启。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>set -euo pipefail
+work_dir=$(mktemp -d)
+cd &quot;$work_dir&quot;
+docs=https://samuelsupe.github.io/graphlake/assets/examples
+curl -fSLO &quot;$docs/upgrade/graphlake-release.sh&quot;
+curl -fSLO &quot;$docs/clients/http_query.py&quot;</code></pre>
+  </div>
+<p>在每台主机执行下载及准备命令。命令按 Linux 架构选择安装包，并使用官方 SHA-256 文件校验。保留旧安装包、校验文件和解压目录，直到回滚演练通过。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>artifact=graphlake-v1.1.11-1ae4b67c7555-linux-$(uname -m)
+download=https://github.com/SamuelSupe/graphlake/releases/download/v1.1.11
+curl -fSLO &quot;$download/$artifact.tar.gz&quot;
+curl -fSLO &quot;$download/$artifact.tar.gz.sha256&quot;
+target=$(sudo bash graphlake-release.sh stage &quot;$artifact.tar.gz&quot;)
+printf &#39;%s\n&#39; &quot;$target&quot;
+cat &quot;$target/BUILD-INFO&quot;</code></pre>
+  </div>
+<p>目录布局见<a href="../install/">Linux 安装</a>，示例单元名见<a href="../cluster/">集群安装</a>。</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="backup">
+        <h2 id="backup"><a href="#backup">备份同一检查点的数据和配置</a></h2>
+        
+<ul class="task-list">
+  <li><strong>所有主机。</strong>记录旧链接目标，保留旧包、校验文件及 <code>BUILD-INFO</code>。备份环境变量文件、TLS 和源凭据、集群 YAML、systemd 单元与覆盖配置、遥测设置，以及 <code>/etc/graphlake</code> 之外的入口配置和证书。</li>
+  <li><strong>单机或单 Coordinator。</strong>暂停写入和定时同步，停机后备份整个 catalog，包含隐藏的认证文件、本地表、审计和模型版本归档。外部数据库、挂载文件和对象存储版本应单独做快照。</li>
+  <li><strong>HA 集群。</strong>暂停模型、权限及本地表写入。用旧版工具导出控制状态和已提交的本地表。将 <code>control.json</code>、配套 <code>local-&lt;id&gt;</code> 目录、外部数据快照和恢复清单保存在同一业务检查点。如果基础设施恢复依赖 etcd 和对象存储快照，一并保存相互匹配的副本。在独立故障域保留并校验一份副本。</li>
+</ul>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>checkpoint=$(sudo mktemp -d /var/backups/graphlake.XXXXXXXX)
+printf &#39;%s\n&#39; &quot;$checkpoint&quot;
+readlink -e /opt/graphlake/current | sudo tee &quot;$checkpoint/previous-release&quot; &gt;/dev/null
+sudo bash -c &#39;
+  set -e
+  umask 077
+  cd /
+  shopt -s nullglob
+  tar --acls --xattrs --numeric-owner -cpf &quot;$1/node-config.tar&quot; \
+    etc/graphlake etc/systemd/system/graphlake*
+  cd &quot;$1&quot;
+  sha256sum node-config.tar &gt; node-config.tar.sha256
+&#39; _ &quot;$checkpoint&quot;</code></pre>
+  </div>
+<p>先从客户端实际使用的入口记录升级前结果。以下使用<a href="../clients/">开发者接入指南</a>中的 <code>graph</code> 模型与服务账号。样例脚本返回 <code>['Alice']</code> 和发布版本。使用自己的模型时，修改脚本中的查询和预期结果。HA 集群将命令中的 <code>GRAPHLAKE_ORIGIN</code> 改成业务 HTTPS 地址，并在同一台验收主机保留升级前后的记录。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>export GRAPHLAKE_ORIGIN=http://127.0.0.1:7337
+export GRAPHLAKE_USERNAME=svc/analytics
+export GRAPHLAKE_MODEL=graph
+printf &#39;GraphLake service token: &#39;
+read -rs GRAPHLAKE_TOKEN
+printf &#39;\n&#39;
+export GRAPHLAKE_TOKEN
+
+curl -fsS &quot;$GRAPHLAKE_ORIGIN/healthz&quot; | sudo tee &quot;$checkpoint/health-before.json&quot;
+curl -fsS &quot;$GRAPHLAKE_ORIGIN/readyz&quot;
+python3 http_query.py | sudo tee &quot;$checkpoint/query-before.txt&quot;</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="standalone">
+        <h2 id="standalone"><a href="#standalone">升级单机服务</a></h2>
+        
+<p>在维护窗口将流量切出，并暂停计划任务对来源的变更。先停止 GraphLake，归档包含隐藏文件的 catalog 并校验两份本地备份，再启动已准备的新版本。二进制和控制台资源来自同一版本目录。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo systemctl stop graphlake.service
+sudo bash -c &#39;
+  set -e
+  umask 077
+  tar --acls --xattrs --numeric-owner -cpf &quot;$1/catalog.tar&quot; \
+    -C /var/lib/graphlake catalog
+  cd &quot;$1&quot;
+  tar -tf catalog.tar &gt;/dev/null
+  sha256sum catalog.tar &gt; catalog.tar.sha256
+  sha256sum -c catalog.tar.sha256 node-config.tar.sha256
+&#39; _ &quot;$checkpoint&quot;</code></pre>
+  </div>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo bash graphlake-release.sh activate &quot;$target&quot; graphlake.service</code></pre>
+  </div>
+<p>单 Coordinator 集群需要停机窗口。备份前停止 Coordinator 和使用共享 catalog 的 Worker，并保存 etcd 和共享存储快照。同一主机上的 Coordinator 和两个 Worker 共用 <code>current</code> 时，保持 Coordinator 停止，把两个 Worker 单元放在同一条切换命令里，等 Worker 启动后再启动 Coordinator。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell · 单主机集群</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo bash graphlake-release.sh activate &quot;$target&quot; \
+  graphlake-worker@7441.service graphlake-worker@7442.service
+systemctl is-active graphlake-worker@7441.service graphlake-worker@7442.service
+sudo systemctl start graphlake.service</code></pre>
+  </div>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="cluster">
+        <h2 id="cluster"><a href="#cluster">滚动升级 HA 集群</a></h2>
+        
+<p>维护窗口内先保持已发布模型和角色配置稳定，暂停本地表定时同步及 CSR 构建。在仍运行旧版的活动 Coordinator 上完成下面的导出与校验，再替换节点。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo install -d -m 0700 -o graphlake -g graphlake /var/lib/graphlake-backups
+export_dir=$(sudo -u graphlake mktemp -d /var/lib/graphlake-backups/pre-upgrade.XXXXXXXX)
+sudo systemd-run --wait --pipe --collect --quiet \
+  -p User=graphlake -p Group=graphlake \
+  -p EnvironmentFile=/etc/graphlake/graphlake.env \
+  -E GRAPHLAKE_BACKUP_CATALOG_DIR=/var/lib/graphlake/catalog \
+  /opt/graphlake/current/bin/graphlake-admin \
+  --cluster-config /etc/graphlake/cluster.yaml backup export \
+  --file &quot;$export_dir/control.json&quot;
+sudo -u graphlake /opt/graphlake/current/bin/graphlake-admin \
+  backup verify --file &quot;$export_dir/control.json&quot;
+printf &#39;%s\n&#39; &quot;$export_dir&quot;</code></pre>
+  </div>
+<p>将整个检查点复制到异地，用旧版工具复核。按<a href="../recovery/">备份与恢复指南</a>准备匹配的数据快照和清单。</p>
+<ol>
+  <li><strong>逐台升级 Worker。</strong>每次只处理一台，将示例中的端口单元名改成该主机的实际服务。重启后在模型健康中确认该 Worker 已恢复，并用原 Coordinator 重跑基线查询。通过后再处理下一台。</li>
+</ol>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo bash graphlake-release.sh activate &quot;$target&quot; graphlake-worker@7441.service
+systemctl is-active graphlake-worker@7441.service
+sudo journalctl -u graphlake-worker@7441.service -n 30 --no-pager</code></pre>
+  </div>
+<ol start="2">
+  <li><strong>升级备用 Coordinator。</strong>全部 Worker 正常后，在备用主机执行以下命令。旧主仍持有租约时，备用节点的私有状态端口 <code>7338</code> 通常返回 <code>role: candidate</code>、<code>ready: false</code>。保持备用节点运行，准备交接。</li>
+</ol>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo bash graphlake-release.sh activate &quot;$target&quot; graphlake.service
+curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:7338/status
+sudo journalctl -u graphlake.service -n 30 --no-pager</code></pre>
+  </div>
+<ol start="3">
+  <li><strong>交接主权。</strong>先通过入口将旧主的流量排空，再在旧主停止服务。等待候选节点报告 <code>role: leader</code>、<code>ready: true</code>，从实际业务入口运行验收。已有 Bolt 和 Gremlin 客户端可能需要重连。</li>
+</ol>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell · 旧主</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>sudo systemctl stop graphlake.service</code></pre>
+  </div>
+<ol start="4">
+  <li><strong>升级原主节点。</strong>新主验收通过后，在原主执行同一组 Coordinator 升级命令，确认它以候选节点加入。复查所有节点后再恢复模型、角色和本地表写入。混合版本窗口内保持旧版仍能读取的状态格式。</li>
+</ol>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="verify">
+        <h2 id="verify"><a href="#verify">通过业务入口验收</a></h2>
+        
+<p>在记录基线的终端执行以下命令。它核对 <code>/healthz</code> 的精确构建字符串、<code>/readyz</code> 的就绪状态，再比较查询输出中的结果和发布版本。检查其他版本或回滚时，将 <code>expected_build</code> 改为对应值，例如 <code>health-before.json</code> 中记录的旧构建。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>expected_build=&quot;v1.1.11+src.1ae4b67c7555&quot;
+curl -fsS --retry 10 --retry-all-errors --retry-delay 1 \
+  &quot;$GRAPHLAKE_ORIGIN/healthz&quot; -o health-after.json
+python3 - &quot;$expected_build&quot; &lt;&lt;&#39;PY&#39;
+import json
+import sys
+with open(&quot;health-after.json&quot;) as response:
+    build = json.load(response)[&quot;build&quot;]
+if build != sys.argv[1]:
+    raise SystemExit(f&quot;Expected {sys.argv[1]}, got {build}&quot;)
+print(build)
+PY
+curl -fsS --retry 10 --retry-all-errors --retry-delay 1 &quot;$GRAPHLAKE_ORIGIN/readyz&quot;
+python3 http_query.py &gt; query-after.txt
+sudo diff -u &quot;$checkpoint/query-before.txt&quot; query-after.txt</code></pre>
+  </div>
+<ol>
+  <li>登录控制台，打开<strong>运行配置 → 健康检查 → 模型健康</strong>，点击<strong>检查</strong>后展开结果。核对同一发布版本的来源和预期 Worker 数。</li>
+  <li>在<strong>查询</strong>工作台的<strong>表格</strong>中核对已知结果，展开<strong>执行详情</strong>查看模型版本与来源。已为应用开启 Bolt 或 Gremlin 时，重连并运行<a href="../clients/">对应客户端示例</a>。</li>
+  <li>检查异常请求、适用的本地表及 CSR 新鲜度和备份任务。全部通过后再恢复业务流量和定时任务。</li>
+</ol>
+<figure><a class="screenshot" href="../../assets/zh/upgrade-model-health.jpg?v=dfb8be8997"><img src="../../assets/zh/upgrade-model-health.jpg?v=dfb8be8997" width="1512" height="658" alt="升级后检查 text-files，两个数据源均可用，两个 Worker 均正常" loading="lazy"></a><figcaption>升级后重新检查模型健康，对照升级前的记录核对数据源和 Worker 数量。</figcaption></figure>
+<figure><a class="screenshot" href="../../assets/zh/upgrade-query-result.jpg?v=3a4b5e3d53"><img src="../../assets/zh/upgrade-query-result.jpg?v=3a4b5e3d53" width="1512" height="805" alt="升级验收查询返回样例账户 Alice" loading="lazy"></a><figcaption>确认查询仍返回 <code>Alice</code>，再将<strong>执行详情</strong>中的模型版本与升级前的记录对照。</figcaption></figure>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="rollback">
+        <h2 id="rollback"><a href="#rollback">升级失败时回滚</a></h2>
+        
+<p>构建、就绪、来源、权限或已知查询验收失败时，保持业务入口隔离。保留失败节点日志和升级后的状态。恢复检查点前记录此后发生的写入，便于恢复后对账或重放。</p>
+<p><strong>单机。</strong>下面恢复旧二进制及停机前备份的 catalog。命令会校验备份，在同一文件系统解包，并保留被替换的目录。如果变更过单元文件或环境配置，激活前先校验 <code>node-config.tar.sha256</code>，恢复对应配置文件。外部数据有变更时按同一检查点恢复。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>previous=$(sudo cat &quot;$checkpoint/previous-release&quot;)
+sudo systemctl stop graphlake.service
+sudo bash -c &#39;
+  set -e
+  cd &quot;$1&quot;
+  sha256sum -c catalog.tar.sha256
+  restore=$(mktemp -d /var/lib/graphlake/.restore.XXXXXXXX)
+  tar --acls --xattrs --numeric-owner -xpf catalog.tar -C &quot;$restore&quot;
+  test -d &quot;$restore/catalog/.graphlake-auth&quot;
+  mv /var/lib/graphlake/catalog &quot;$restore/before-restore&quot;
+  if ! mv &quot;$restore/catalog&quot; /var/lib/graphlake/catalog; then
+    mv &quot;$restore/before-restore&quot; /var/lib/graphlake/catalog
+    exit 1
+  fi
+  printf &quot;Replaced catalog retained at %s/before-restore\n&quot; &quot;$restore&quot;
+&#39; _ &quot;$checkpoint&quot;
+sudo bash graphlake-release.sh activate &quot;$previous&quot; graphlake.service</code></pre>
+  </div>
+<p><strong>集群状态仍兼容。</strong>保持入口隔离并停止所有 Coordinator。先确认旧版能读取当前的控制状态、本地表快照和 CSR，再在 Worker 主机切回各自记录的旧版。共用链接的所有 Worker 单元应在同一条命令中切换，Worker 未就绪前保持 Coordinator 停止。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell · Worker 主机</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>previous=$(sudo cat &quot;$checkpoint/previous-release&quot;)
+sudo bash graphlake-release.sh activate &quot;$previous&quot; graphlake-worker@7441.service</code></pre>
+  </div>
+<p>Worker 恢复后启动旧 Coordinator。HA 集群等第一台 Coordinator 就绪后再启动备用节点。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell · Coordinator 主机</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>previous=$(sudo cat &quot;$checkpoint/previous-release&quot;)
+sudo bash graphlake-release.sh activate &quot;$previous&quot; graphlake.service</code></pre>
+  </div>
+<p><strong>集群状态已不兼容。</strong>使用升级前匹配的二进制和已校验的检查点，在新集群命名空间和独立对象存储前缀恢复。在恢复主机使用旧工具验证异地副本，必要时将 <code>export_dir</code> 设为副本目录。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>previous=$(sudo cat &quot;$checkpoint/previous-release&quot;)
+sudo &quot;$previous/bin/graphlake-admin&quot; backup verify --file &quot;$export_dir/control.json&quot;</code></pre>
+  </div>
+<p>优先按<a href="../recovery/">备份与恢复指南</a>在隔离目标的 HTTPS <code>/recovery</code> 页面恢复。若走离线 CLI，先还原匹配的数据文件和数据库，准备包含全新集群名与存储前缀的 <code>recovery.yaml</code>，并将目标站凭据放入 <code>recovery.env</code>。所有目标 Coordinator 停止、且检查点目录已准备好时，导入控制归档及清单。</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>Shell</span>
+      <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>restore_dir=/srv/graphlake-restore/pre-upgrade
+previous=$(sudo cat &quot;$checkpoint/previous-release&quot;)
+sudo systemd-run --wait --pipe --collect --quiet \
+  -p User=graphlake -p Group=graphlake \
+  -p EnvironmentFile=/etc/graphlake/recovery.env \
+  &quot;$previous/bin/graphlake-admin&quot; --cluster-config /etc/graphlake/recovery.yaml \
+  backup restore --file &quot;$restore_dir/control.json&quot; --recovery-dir &quot;$restore_dir&quot;</code></pre>
+  </div>
+<p>用 CLI 导入时，启动 Coordinator 前把 <code>GRAPHLAKE_RECOVERY_DIR</code> 指向 <code>restore_dir</code>，并配置目标站恢复令牌。完成目标站验收后再切流。按恢复要求重新分配角色并签发新的服务令牌。用旧构建和恢复的数据重新验证健康、权限及已知查询，通过后再开放流量。</p>
+        
+      </section>
+        <nav class="pagination" aria-label="文档导航">
+          <a class="previous" href="../cluster/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>集群安装</span></a>
+          <a class="next" href="../monitoring/"><small>下一篇</small><span>监控与排障<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#plan">规划维护窗口并准备安装包</a></li><li><a href="#backup">备份同一检查点的数据和配置</a></li><li><a href="#standalone">升级单机服务</a></li><li><a href="#cluster">滚动升级 HA 集群</a></li><li><a href="#verify">通过业务入口验收</a></li><li><a href="#rollback">升级失败时回滚</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

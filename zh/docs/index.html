@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>GraphLake 文档</title>
+<meta name="description" content="从三条账户记录和两笔转账开始，学会建模、查询，再接入自己的数据。">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/zh/docs/">
+<link rel="alternate" hreflang="en" href="../../docs/">
+<link rel="alternate" hreflang="zh-CN" href="./">
+<link rel="icon" href="../../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+
+<script src="../../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">跳转到正文</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="主导航">
+      <div class="primary-links" id="primary-links">
+        <a href="../">产品概览</a><a href="../datasources/">数据源</a><a href="../use-cases/">使用场景</a><a href="./" aria-current="page">文档</a>
+      </div>
+      <a class="nav-search" data-search-link href="./#guide-query" aria-label="搜索文档" title="搜索文档"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索文档或连接器…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../../docs/" lang="en" hreflang="en" aria-label="English"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>English</span><b aria-hidden="true">EN</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="深色模式" title="深色模式" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="主导航" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+
+<main class="doc-index doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <div>
+            <h1>GraphLake 文档</h1>
+            <p class="lead">从三条账户记录和两笔转账开始，学会建模、查询，再接入自己的数据。</p>
+          </div>
+          <search class="doc-search" hidden>
+      <form action="./" data-index="./index.json" data-empty="未找到匹配指南。试试更短的关键词。" data-error="搜索索引加载失败，请重新打开搜索或浏览目录。" data-matches="找到 {count} 篇相关指南">
+        <label class="sr-only" for="guide-query">搜索文档</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="搜索文档或连接器…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="submit">搜索</button>
+        </div>
+      </form>
+      
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      
+    </search>
+        </header>
+        
+      <section class="doc-section" aria-labelledby="start-here">
+        <h2 id="start-here"><a href="#start-here">从这里开始</a></h2>
+        <ul class="guide-links">
+    <li><a href="../install/">
+      <svg class="guide-art" viewBox="0 0 116 90" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+    <path class="solid" d="M14 45 58 23l44 22v10L58 77 14 55z"/>
+    <path d="m14 45 44 22 44-22M58 67v10m27-21 9-4.5"/>
+    <path class="sheet" d="M14 32 58 10l44 22-44 22z"/>
+    <path d="M14 32v13m88-13v13M58 54v13" stroke-dasharray="2 4"/>
+    <path class="solid" d="m46 33 12 6 12-6M58 39V4" stroke-width="2.5"/> 
+  </svg>
+      <strong>安装 Linux 服务<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>下载并校验发行包，启动服务，登录工作台。</span>
+    </a></li>
+    <li><a href="../first-model/">
+      <svg class="guide-art" viewBox="0 0 116 90" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+    <path class="sheet" d="M5 51 58 24l53 27-53 27z"/>
+    <path d="M26 44v8m32-31v31m31 1v-9" stroke-dasharray="2 4"/>
+    <path d="m26 44 32-24 31 24-31 16zM58 20v40"/>
+    <circle class="solid" cx="26" cy="44" r="7"/><circle class="solid" cx="89" cy="44" r="7"/>
+    <circle class="solid" cx="58" cy="60" r="7"/><circle class="node" cx="58" cy="20" r="10"/> 
+  </svg>
+      <strong>构建第一个图<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>已有命令行工具？用两个小文件查询账户间的转账。</span>
+    </a></li>
+    <li><a href="../quickstart/">
+      <svg class="guide-art" viewBox="0 0 116 90" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+    <path class="sheet" d="m10 55 36-18 60 30-36 18z"/>
+    <path class="solid" d="M28 7 94 40v41L28 48z"/>
+    <path class="solid" d="M22 10 88 43v41L22 51z"/>
+    <path d="m22 10 6-3m60 36 6-3m-6 44 6-3M22 21l66 33"/>
+    <path d="m29 19 0.3.15m5 2.5.3.15m5 2.5.3.15" stroke-width="2.6"/>
+    <path d="m35 37 9 11-9 2m15 6 16 8" stroke-width="2.4"/> 
+  </svg>
+      <strong>从源码运行示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>生成 Parquet 数据，在浏览器里展开转账路径。</span>
+    </a></li></ul>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="model-and-query">
+        <h2 id="model-and-query"><a href="#model-and-query">建模与查询</a></h2>
+        <ul class="guide-links">
+    <li><a href="../concepts/">
+      
+      <strong>核心概念<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>了解业务键、关系和模型版本。</span>
+    </a></li>
+    <li><a href="../datasources/">
+      
+      <strong>数据源目录<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>查找连接类型、配置项和依赖。</span>
+    </a></li>
+    <li><a href="../sources/">
+      
+      <strong>连接数据<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>配置只读连接并检查表结构。</span>
+    </a></li>
+    <li><a href="../local-tables/">
+      
+      <strong>本地表与同步<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>加载副本，定时刷新指定字段。</span>
+    </a></li>
+    <li><a href="../model/">
+      
+      <strong>建立图模型<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>在画布上配置映射，校验并发布。</span>
+    </a></li>
+    <li><a href="../query/">
+      
+      <strong>查询与探索<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>绑定参数，展开邻居，导出结果。</span>
+    </a></li>
+    <li><a href="../query-recipes/">
+      
+      <strong>查询示例<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>对照三种语言的查询和预期结果。</span>
+    </a></li>
+    <li><a href="../algorithms/">
+      
+      <strong>图算法与 CSR<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>计算最短路径、PageRank 和弱连通分量。</span>
+    </a></li>
+    <li><a href="../use-cases/">
+      
+      <strong>使用场景<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>追踪转账、会话、服务依赖和数据血缘。</span>
+    </a></li></ul>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="integrate-and-operate">
+        <h2 id="integrate-and-operate"><a href="#integrate-and-operate">应用接入与运维</a></h2>
+        <ul class="guide-links">
+    <li><a href="../clients/">
+      
+      <strong>开发者接入<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>调用 HTTP、Bolt 或 Gremlin 接口。</span>
+    </a></li>
+    <li><a href="../mcp/">
+      
+      <strong>连接 AI 客户端<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>启用 MCP，配置令牌并验证工具。</span>
+    </a></li>
+    <li><a href="../access/">
+      
+      <strong>用户与权限<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>分配模型角色，限定租户范围。</span>
+    </a></li>
+    <li><a href="../deploy/">
+      
+      <strong>部署与运维<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>选择部署方式，检查服务是否就绪。</span>
+    </a></li>
+    <li><a href="../cluster/">
+      
+      <strong>集群安装<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>启动 Worker 并配置故障接管。</span>
+    </a></li>
+    <li><a href="../upgrade/">
+      
+      <strong>版本升级与回滚<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>备份状态，分步升级并验证结果。</span>
+    </a></li>
+    <li><a href="../monitoring/">
+      
+      <strong>监控与排障<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>检查数据源、模型和 Worker 的健康状态。</span>
+    </a></li>
+    <li><a href="../recovery/">
+      
+      <strong>备份与恢复<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>创建恢复点，恢复后核对业务结果。</span>
+    </a></li>
+    <li><a href="../troubleshoot/">
+      
+      <strong>故障排查<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong>
+      <span>按错误和现象查找修复步骤。</span>
+    </a></li></ul>
+        
+      </section>
+      </main>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="./">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

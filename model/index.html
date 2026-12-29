@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<script>
+try {
+  if (localStorage.getItem("graphlake:theme") === "dark") {
+    document.documentElement.dataset.theme = "dark";
+    document.querySelector('meta[name="color-scheme"]').content = "dark";
+  }
+} catch {}
+</script>
+<title>Model a graph · GraphLake</title>
+<meta name="description" content="Build an account transfer graph in the console. Connect two files, map nodes and directed edges on the canvas, then publish and verify the result.">
+<link rel="canonical" href="https://samuelsupe.github.io/graphlake/model/">
+<link rel="alternate" hreflang="en" href="./">
+<link rel="alternate" hreflang="zh-CN" href="../zh/model/">
+<link rel="icon" href="../assets/graphlake-logo.png" type="image/png" sizes="512x512">
+<link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
+<link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
+<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+
+<script src="../assets/site.js?v=d542eb4e85" defer></script>
+</head>
+<body class="handbook">
+<a href="#main" class="skip">Skip to content</a>
+<header class="site-header">
+  <div class="shell topbar">
+    <a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a>
+    <nav class="primary-nav" aria-label="Main navigation">
+      <div class="primary-links" id="primary-links">
+        <a href="../">Overview</a><a href="../datasources/">Data sources</a><a href="../use-cases/">Use cases</a><a href="../docs/" class="selected">Documentation</a>
+      </div>
+      <a class="nav-search" data-search-link href="../docs/#guide-query" aria-label="Search documentation" title="Search documentation"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>Search the docs…</span><kbd>/</kbd></a>
+      <a class="github" href="https://github.com/SamuelSupe/graphlake" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+      <a class="language-link" data-language href="../zh/model/" lang="zh-CN" hreflang="zh-CN" aria-label="中文"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>中文</span><b aria-hidden="true">中文</b></a>
+      <button class="nav-icon theme-toggle" type="button" aria-label="Dark mode" title="Dark mode" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.5 6.5 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+      </button>
+      <button class="primary-toggle nav-icon" type="button" popovertarget="primary-links" aria-controls="primary-links" aria-label="Main navigation" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </nav>
+  </div>
+</header>
+<dialog aria-label="Search documentation" class="search-dialog"><search class="doc-search" hidden>
+      <form action="../docs/" data-index="../docs/index.json" data-empty="No matching guides. Try a shorter term." data-error="Could not load search. Reopen search to retry or browse the guides." data-matches="Matching guides ({count})">
+        <label class="sr-only" for="guide-query">Search documentation</label>
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="guide-query" name="q" type="search" placeholder="Search the docs…" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" data-close>Close</button>
+        </div>
+      </form>
+      <nav class="search-suggestions" aria-label="Guides"><strong>Guides</strong>
+        <a href="../first-model/">Build your first graph<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../datasources/">Data source catalog<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../query-recipes/">Query recipes<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a href="../troubleshoot/">Troubleshooting<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+      </nav>
+      <p class="search-status" role="status"></p>
+      <ul class="search-results" hidden></ul>
+      <div class="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd><kbd>↓</kbd>Navigate</span>
+        <span><kbd>↵</kbd>Open</span>
+        <span><kbd>Esc</kbd>Close</span>
+      </div>
+    </search></dialog>
+<div class="doc-layout">
+      <div class="doc-rail">
+        <button class="guide-toggle" type="button" popovertarget="guide-menu" aria-controls="guide-menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>Docs navigation</button>
+        <nav class="guide-menu" id="guide-menu" aria-label="Docs navigation"><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6c2 0 3 1 3 2 0-1 1-2 3-2h6v14h-6c-2 0-3 1-3 2 0-1-1-2-3-2H3zM12 7v13"/></svg>Get started</summary>
+      <ul><li><a href="../docs/">Docs home</a></li><li><a href="../install/">Install on Linux</a></li><li><a href="../first-model/">Build your first graph</a></li><li><a href="../quickstart/">Quickstart</a></li><li><a href="../concepts/">Core concepts</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>Guides</summary>
+      <ul><li><a href="../sources/">Connect data</a></li><li><a href="../datasources/">Data source catalog</a></li><li><a href="./" aria-current="page">Model a graph</a></li><li><a href="../query/">Query and explore</a></li><li><a href="../query-recipes/">Query recipes</a></li><li><a href="../algorithms/">Graph algorithms and CSR</a></li><li><a href="../local-tables/">Local tables</a></li><li><a href="../use-cases/">Use cases</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg>Applications and access</summary>
+      <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
+    </details><details class="nav-group" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+    </details></nav>
+      </div>
+      <main class="doc" id="main" tabindex="-1">
+        <header class="doc-heading">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <ol><li><a href="../docs/">Docs</a></li><li>Guides</li></ol>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+          </nav>
+          <h1>Model a graph</h1>
+          <p class="lead">Build an account transfer graph in the console. Connect two files, map nodes and directed edges on the canvas, then publish and verify the result.</p>
+        </header>
+        <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#ui-start">1. Open a new model</a></li><li><a href="#ui-sources">2. Connect the two source files</a></li><li><a href="#ui-node">3. Map the Account node label</a></li><li><a href="#ui-edge">4. Draw and map the Transfer edge</a></li><li><a href="#publish">5. Save, validate, and publish</a></li><li><a href="#keys">Adapt keys and mappings to your data</a></li><li><a href="#versions">Manage model revisions</a></li></ul></details>
+        
+      <section class="doc-section" aria-labelledby="ui-start">
+        <h2 id="ui-start"><a href="#ui-start">1. Open a new model</a></h2>
+        
+<p>Follow the <a href="../install/">installation guide</a> to start the console. Sign in as an administrator and open <strong>Graph Models</strong>. Once you save a model, its header lets you switch between <strong>Graph Models</strong>, <strong>Data Sources</strong>, and <strong>Query</strong> according to your <a href="../access/">permissions</a>.</p>
+<p>With an empty directory, you can try the order example in your browser before creating anything. Select <code>O101</code> to see Alice’s order paid by Bob, or <code>O102</code> to see an order with no matching payment. Choose <strong>Explore the example → View source records</strong> to inspect the rows. To use your own data, choose <strong>Connect a data source</strong> or <strong>Import YAML</strong>.</p>
+<ol>
+  <li>Download <a href="../assets/examples/transfer/accounts.csv" download>accounts.csv</a> and <a href="../assets/examples/transfer/transfers.jsonl" download>transfers.jsonl</a>. Put both files in the running server’s catalog directory, set by <code>--catalog-dir</code>. For a separate playground, use the catalog in <a href="../first-model/">the first graph tutorial</a>, which already contains the files.</li>
+  <li>In <strong>Graph Models</strong>, select <strong>New model</strong> (or <strong>Create a blank model</strong> if this is your first model). Enter <code>Transfer demo</code> for <strong>Name</strong> and <code>transfer-demo</code> for <strong>Model ID</strong>. Select <strong>Continue</strong>. The ID identifies the model in API calls and client connections.</li>
+</ol>
+<p>The setup guide tracks four steps through the first publication. Expand the step number to see the sequence. Use the suggested action to return to an incomplete mapping.</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="ui-sources">
+        <h2 id="ui-sources"><a href="#ui-sources">2. Connect the two source files</a></h2>
+        
+<p>Select <strong>Add data source</strong> in the setup guide. For the second source, use <strong>More tools → Add data source</strong> in the modeling toolbar. In a saved model, use <strong>Data Sources</strong>.</p>
+<dl class="plain-list">
+  <dt>CSV accounts</dt><dd>Select the <strong>CSV</strong> connector. Set the source name to <code>people</code>. Under <strong>Table mappings</strong>, use <strong>Add CSV table</strong> to create <code>accounts</code>. Set <strong>File path</strong> to <code>accounts.csv</code>. Declare <code>id</code> as <code>Int64</code> and <code>name</code> as <code>Utf8</code>, in that order.</dd>
+  <dt>JSON Lines transfers</dt><dd>Select the <strong>JSON Lines</strong> connector. Set the source name to <code>payments</code>. Use <strong>Add JSON Lines table</strong> to create <code>transfers</code> with file path <code>transfers.jsonl</code>. Declare <code>id</code>, <code>src</code>, and <code>dst</code> as <code>Int64</code>, and <code>amount</code> as <code>Decimal128(18, 2)</code>.</dd>
+</dl>
+<p>Use <strong>Add column</strong> to enter each additional field. Leave <strong>Allow nulls</strong> cleared for both <code>id</code> columns. Select <strong>Add to draft</strong> after configuring each source. File paths refer to files on the GraphLake server.</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="ui-node">
+        <h2 id="ui-node"><a href="#ui-node">3. Map the Account node label</a></h2>
+        
+<ol>
+  <li>In the modeling toolbar, select <strong>Add node</strong>. Enter <code>Account</code> and select <strong>Add</strong>.</li>
+  <li>In <strong>Configuration details</strong>, set <strong>Source table</strong> to <code>people.accounts</code> and <strong>Business key</strong> to <code>id</code>. The key must uniquely identify an account within the <code>Account</code> label.</li>
+  <li>Under <strong>Properties</strong>, select <strong>+</strong> and enter <code>name</code>. Use <strong>Browse tables and columns</strong> when you need to check a field name or type.</li>
+</ol>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="ui-edge">
+        <h2 id="ui-edge"><a href="#ui-edge">4. Draw and map the Transfer edge</a></h2>
+        
+<ol>
+  <li>Select <strong>Draw edge</strong>, then select <code>Account</code> as both the start and end label. Enter <code>Transfer</code> and select <strong>Create edge</strong>.</li>
+  <li>Set <strong>Source table</strong> to <code>payments.transfers</code>. Under <strong>Business key</strong>, use <strong>+</strong> to add <code>id</code>, the unique identifier of a transfer.</li>
+  <li>Under <strong>Endpoint mapping</strong>, enter <code>src</code> for <strong>Start</strong> and <code>dst</code> for <strong>End</strong>. The <code>id</code> shown to the right of each arrow is the matching key column on <code>Account</code>. Under <strong>Properties</strong>, add <code>amount</code>.</li>
+</ol>
+<p>The canvas shows labels and edge types. The loop means that both endpoints have the <code>Account</code> label. The values in each transfer row determine which two account records it connects.</p>
+<figure><a class="screenshot" href="../assets/model-editor.jpg?v=194b47485c"><img src="../assets/model-editor.jpg?v=194b47485c" width="1512" height="805" alt="Transfer edge selected on the canvas with src and dst mapped to Account.id" loading="lazy"></a><figcaption>Select <code>Transfer</code> to check the direction. The sender comes from <code>src</code> and the recipient from <code>dst</code>.</figcaption></figure>
+<p>On wider screens, search <strong>Structure</strong> by node label or edge type. Each node lists its business key, and each edge shows its start and end labels. Choose a name to inspect the mapping or use <strong>+</strong> beside a group to add a type. Use <strong>Toggle structure panel</strong> to give the canvas more room. On narrow screens, open <strong>Browse model → Nodes</strong> or <strong>Edges</strong>.</p>
+<p>For a larger model, drag a node or use the arrow keys to reposition it. Use <strong>Layout</strong> and the zoom controls to adjust the view. These controls change the drawing while preserving the mappings.</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="publish">
+        <h2 id="publish"><a href="#publish">5. Save, validate, and publish</a></h2>
+        
+<ol>
+  <li>Select <strong>Save draft</strong> to keep the mapping. In <strong>More tools</strong>, use <strong>Validate schema</strong> to check the mapping and <strong>Validate data</strong> to check the source rows. For example, check for duplicate keys or transfers whose endpoints have no matching account.</li>
+  <li>For this first publication, choose <strong>Publish model</strong> in the setup guide. For later edits, choose <strong>Save and publish</strong> or <strong>Publish draft</strong>. If the model requires business validation, use <strong>Preview and publish</strong>, review the scenario findings, and confirm. The model header shows the active revision. If an action is unavailable, check the setup guide and your <a href="../access/">permissions</a>.</li>
+  <li>Open <strong>Query</strong> in the <code>Transfer demo</code> workspace and select <strong>Cypher</strong>, then paste and run this query.</li>
+</ol>
+<div class="code-block">
+    <div class="code-head">
+      <span>Cypher</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code><span class="keyword">MATCH</span> (a:Account)-[t:Transfer]-&gt;(b:Account)
+<span class="keyword">WHERE</span> a.id = 1
+<span class="keyword">RETURN</span> a.name <span class="keyword">AS</span> sender, b.name <span class="keyword">AS</span> recipient, t.amount <span class="keyword">AS</span> amount
+<span class="keyword">ORDER BY</span> t.id</code></pre>
+  </div>
+<p class="note"><strong>Expected result</strong> The table shows one row with Alice as the sender, Bob as the recipient, and 12.25 as the amount.</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="keys">
+        <h2 id="keys"><a href="#keys">Adapt keys and mappings to your data</a></h2>
+        
+<p>Choose a row identifier for each node label. Include tenant identity in the key when account IDs repeat across tenants. A relationship maps its source and destination columns to the full node keys in the same order.</p>
+<p>In this mapping excerpt, <code>Account</code> rows come from PostgreSQL and <code>Transfer</code> rows come from Parquet. <code>amount</code> and <code>event_time</code> can be returned or filtered in queries.</p>
+<div class="code-block">
+    <div class="code-head">
+      <span>YAML</span>
+      <button type="button" class="copy" data-copied="Copied" data-error="Select to copy" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>Copy</span></button>
+      <span class="sr-only" role="status"></span>
+    </div>
+    <pre tabindex="0"><code>nodes:
+  Account:
+    source: crm.public.accounts
+    key: [tenant_id, account_id]
+    properties: [status]
+edges:
+  Transfer:
+    source: lake.finance.transfers
+    key: [tenant_id, transfer_id]
+    from: {node: Account, columns: [tenant_id, from_account_id]}
+    to: {node: Account, columns: [tenant_id, to_account_id]}
+    properties: [amount, event_time]</code></pre>
+  </div>
+<p>Switch between <strong>Canvas</strong> and <strong>YAML</strong> in the model toolbar to inspect, edit, or download the same draft. The <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/examples/finance.yaml">complete example</a> includes the source definitions.</p>
+        
+      </section>
+      <section class="doc-section" aria-labelledby="versions">
+        <h2 id="versions"><a href="#versions">Manage model revisions</a></h2>
+        
+<p>Queries use the active revision while you edit. Open <strong>Version history</strong> directly from the modeling toolbar. <strong>Release changes</strong> shows the selected server-confirmed operation relative to the preceding record, including added, modified, and removed types and a YAML diff. Use <strong>Compare with draft</strong> to include current edits. A publisher can select a previous mapping and confirm rollback without discarding the working draft. If business validation is required, preview and confirm the rollback. A publisher can also take a model offline. Restoring source data requires a separate backup.</p>
+<p>For multi-table mappings, filters, and business-time rules, see the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/reference.zh-CN.md#多表图映射与业务时间">model reference</a>.</p>
+        
+      </section>
+        <nav class="pagination" aria-label="Docs navigation">
+          <a class="previous" href="../datasources/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Data source catalog</span></a>
+          <a class="next" href="../query/"><small>Next</small><span>Query and explore<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
+        </nav>
+      </main>
+      <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#ui-start">1. Open a new model</a></li><li><a href="#ui-sources">2. Connect the two source files</a></li><li><a href="#ui-node">3. Map the Account node label</a></li><li><a href="#ui-edge">4. Draw and map the Transfer edge</a></li><li><a href="#publish">5. Save, validate, and publish</a></li><li><a href="#keys">Adapt keys and mappings to your data</a></li><li><a href="#versions">Manage model revisions</a></li></ul></nav></aside>
+    </div>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+</body>
+</html>

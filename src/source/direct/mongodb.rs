@@ -230,7 +230,7 @@ impl Driver {
             None => self.client.list_database_names().await?,
         };
         names.sort();
-        names.truncate(2001);
+        names.truncate(crate::source::browse_fetch_limit());
         Ok(names)
     }
 

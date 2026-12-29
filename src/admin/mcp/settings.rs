@@ -37,10 +37,20 @@ impl Default for Config {
 
 impl Config {
     pub(in crate::admin) fn validate(&self) -> ApiResult<()> {
-        if !(1..=500).contains(&self.max_rows) || !(1..=60_000).contains(&self.timeout_ms) {
+        let limits = &crate::runtime::limits().service;
+        self.validate_bounds(limits.mcp_max_rows, limits.max_timeout_ms)
+    }
+
+    // Existing directories and backups remain readable after lowering the live caps.
+    pub(in crate::admin) fn validate_stored(&self) -> ApiResult<()> {
+        self.validate_bounds(100_000, 3_600_000)
+    }
+
+    fn validate_bounds(&self, rows: usize, timeout: u64) -> ApiResult<()> {
+        if !(1..=rows).contains(&self.max_rows) || !(1..=timeout).contains(&self.timeout_ms) {
             return Err(Error::invalid(
                 "invalid_mcp_limits",
-                "MCP 返回行数须为 1 至 500，查询超时须为 1 至 60000 毫秒",
+                format!("MCP 返回行数须为 1 至 {rows}，查询超时须为 1 至 {timeout} 毫秒"),
             ));
         }
         if self.publish && !self.modeling {

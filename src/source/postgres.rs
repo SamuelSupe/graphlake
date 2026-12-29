@@ -335,18 +335,23 @@ impl Snapshot {
 
     #[cfg(feature = "admin")]
     pub(crate) async fn browse(&self, schema: Option<&str>) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         let rows = if let Some(schema) = schema {
             self.request(self.client.query(
-                "SELECT table_name::text FROM information_schema.tables WHERE table_schema = $1
-                 ORDER BY table_name LIMIT 2001",
+                &format!(
+                    "SELECT table_name::text FROM information_schema.tables WHERE table_schema = $1
+                 ORDER BY table_name LIMIT {limit}"
+                ),
                 &[&schema],
             ))
             .await?
         } else {
             self.request(self.client.query(
-                "SELECT DISTINCT table_schema::text FROM information_schema.tables
+                &format!(
+                    "SELECT DISTINCT table_schema::text FROM information_schema.tables
                  WHERE table_schema NOT IN ('pg_catalog','information_schema')
-                 ORDER BY 1 LIMIT 2001",
+                 ORDER BY 1 LIMIT {limit}"
+                ),
                 &[],
             ))
             .await?

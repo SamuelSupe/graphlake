@@ -13,12 +13,19 @@ def ident(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    directory = parser.parse_args().directory
+    parser.add_argument("--custom", action="store_true", help="include a model-defined device investigation")
+    args = parser.parse_args()
+    directory = args.directory
     directory.mkdir(parents=True)
     example = Path(__file__).resolve().parent
     shutil.copyfile(example / "model.yaml", directory / "security.yaml")
     shutil.copyfile(example / "fixture.json", directory / ".tasks-security.json")
     suite = json.loads((example / "fixture.json").read_text())
+    if args.custom:
+        model = (example / "model.yaml").read_text()
+        (directory / "security.yaml").write_text(model + "\n" + (example / "custom.yaml").read_text())
+        suite["cases"].append(json.loads((example / "custom-case.json").read_text()))
+        (directory / ".tasks-security.json").write_text(json.dumps(suite, indent=2))
     with sqlite3.connect(directory / "security.sqlite") as db:
         for reference, table in suite["tables"].items():
             name = ident(reference.split(".", 1)[1])

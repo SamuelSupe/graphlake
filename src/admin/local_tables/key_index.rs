@@ -12,7 +12,7 @@ use bytes::Bytes;
 use datafusion::{
     arrow::{
         array::{Array, AsArray, BooleanArray, RecordBatch, RecordBatchReader},
-        compute::{cast, filter_record_batch, not},
+        compute::{filter_record_batch, not},
         datatypes::{DataType, Int64Type, Schema},
         row::{RowConverter, Rows, SortField},
     },
@@ -38,6 +38,7 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 use super::{
+    deletion::DeleteMarker,
     load::{staging_file, writer_properties},
     overlay::{self, Prepared},
     store::now,
@@ -179,7 +180,7 @@ pub(super) fn compact(
     delta: &NamedTempFile,
     output: File,
     keys: &[String],
-    deleted: Option<&str>,
+    deleted: Option<&DeleteMarker<'_>>,
     scope: &QueryScope,
 ) -> Result<u64> {
     let cache_kib = (scope.options.memory_bytes / 8192).clamp(32, 8192);
@@ -472,21 +473,12 @@ pub(super) fn compact(
         let mut batch = batch?;
         batch_memory.try_resize(batch.get_array_memory_size().saturating_mul(2))?;
         if let Some(deleted) = deleted {
-            let marks = cast(
-                batch
-                    .column_by_name(deleted)
-                    .context("missing deletion column")?,
-                &DataType::Boolean,
-            )?;
-            let marks = marks
-                .as_any()
-                .downcast_ref::<BooleanArray>()
-                .context("invalid deletion column")?;
+            let marks = deleted.flags(&batch)?;
             if marks.true_count() == marks.len() {
                 continue;
             }
             if marks.true_count() > 0 {
-                batch = filter_record_batch(&batch, &not(marks)?)?;
+                batch = filter_record_batch(&batch, &not(&marks)?)?;
             }
         }
         append(batch)?;
@@ -505,35 +497,17 @@ pub(super) fn incremental(
     keys: &[String],
     column: &str,
     value: &ScalarValue,
-    deleted_column: Option<&str>,
+    marker: Option<&DeleteMarker<'_>>,
     run_id: Uuid,
     scope: &QueryScope,
 ) -> Result<Option<u64>> {
     match incremental_inner(
-        anchor,
-        managed,
-        previous,
-        file,
-        keys,
-        column,
-        value,
-        deleted_column,
-        run_id,
-        scope,
+        anchor, managed, previous, file, keys, column, value, marker, run_id, scope,
     ) {
         Err(error) if is_corrupt(&error) => {
             reset(anchor, managed)?;
             incremental_inner(
-                anchor,
-                managed,
-                previous,
-                file,
-                keys,
-                column,
-                value,
-                deleted_column,
-                run_id,
-                scope,
+                anchor, managed, previous, file, keys, column, value, marker, run_id, scope,
             )
         }
         result => result,
@@ -549,7 +523,7 @@ fn incremental_inner(
     keys: &[String],
     column: &str,
     value: &ScalarValue,
-    deleted_column: Option<&str>,
+    marker: Option<&DeleteMarker<'_>>,
     run_id: Uuid,
     scope: &QueryScope,
 ) -> Result<Option<u64>> {
@@ -627,8 +601,8 @@ fn incremental_inner(
         .iter()
         .map(|name| delta_meta.schema().index_of(name))
         .collect::<Result<Vec<_>, _>>()?;
-    if let Some(del_col) = deleted_column {
-        let del_index = delta_meta.schema().index_of(del_col)?;
+    if let Some(marker) = marker {
+        let del_index = delta_meta.schema().index_of(marker.column)?;
         if !projected_roots.contains(&del_index) {
             projected_roots.push(del_index);
         }
@@ -650,25 +624,7 @@ fn incremental_inner(
             scope.check()?;
             let batch = batch?;
             let encoded = key_codec.rows(&batch)?;
-            let marks = if let Some(del_col) = deleted_column {
-                let marks = cast(
-                    batch
-                        .column_by_name(del_col)
-                        .context("missing deletion column")?,
-                    &DataType::Boolean,
-                )?;
-                Some(marks)
-            } else {
-                None
-            };
-            let marks_bool = marks
-                .as_ref()
-                .map(|m| {
-                    m.as_any()
-                        .downcast_ref::<BooleanArray>()
-                        .context("invalid deletion column")
-                })
-                .transpose()?;
+            let marks = marker.map(|marker| marker.flags(&batch)).transpose()?;
             for (local_i, key) in encoded.iter().enumerate() {
                 scope.check()?;
                 let index = row_offset + local_i;
@@ -677,7 +633,7 @@ fn incremental_inner(
                         Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
                     })
                     .optional()?;
-                let is_tombstone = marks_bool.is_some_and(|m| m.value(local_i));
+                let is_tombstone = marks.as_ref().is_some_and(|m| m.value(local_i));
                 if let Some((ref part, row)) = prev {
                     memory.try_grow(48)?;
                     ensure!(
@@ -812,7 +768,7 @@ fn incremental_inner(
 
     // Pure soft-delete batch (0 surviving incoming rows): mark tombstones in
     // existing parts and advance the manifest watermark without rewriting base.
-    if deleted_column.is_some() && live_count == 0 {
+    if marker.is_some() && live_count == 0 {
         let total_deleted: usize = parts.iter().map(|part| part.deleted.len()).sum();
         if total_deleted > MAX_DELETED {
             return Ok(None);
@@ -843,50 +799,40 @@ fn incremental_inner(
 
     // If soft-delete tombstones exist alongside live upserts, filter them out
     // into a clean live delta file before passing to overlay::finish.
-    let filtered_live: Option<(NamedTempFile, ArrowReaderMetadata)> =
-        if let Some(del_col) = deleted_column {
-            let live_file = staging_file(anchor.parent().context("local table directory")?)?;
-            let mut writer = ArrowWriter::try_new(
-                live_file.reopen()?,
-                delta_meta.schema().clone(),
-                Some(writer_properties()),
-            )?;
-            let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(
-                counted(file.reopen()?, scope),
-                delta_meta.clone(),
-            )
-            .with_batch_size(scope.options.batch_size)
-            .build()?;
-            for batch in reader {
-                scope.check()?;
-                let batch = batch?;
-                let marks = cast(
-                    batch
-                        .column_by_name(del_col)
-                        .context("missing deletion column")?,
-                    &DataType::Boolean,
-                )?;
-                let marks = marks
-                    .as_any()
-                    .downcast_ref::<BooleanArray>()
-                    .context("invalid deletion column")?;
-                let kept = filter_record_batch(&batch, &not(marks)?)?;
-                if kept.num_rows() > 0 {
-                    writer.write(&kept)?;
-                    if writer.memory_size() > scope.options.memory_bytes / 8 {
-                        writer.flush()?;
-                    }
+    let filtered_live: Option<(NamedTempFile, ArrowReaderMetadata)> = if let Some(marker) = marker {
+        let live_file = staging_file(anchor.parent().context("local table directory")?)?;
+        let mut writer = ArrowWriter::try_new(
+            live_file.reopen()?,
+            delta_meta.schema().clone(),
+            Some(writer_properties()),
+        )?;
+        let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(
+            counted(file.reopen()?, scope),
+            delta_meta.clone(),
+        )
+        .with_batch_size(scope.options.batch_size)
+        .build()?;
+        for batch in reader {
+            scope.check()?;
+            let batch = batch?;
+            let marks = marker.flags(&batch)?;
+            let kept = filter_record_batch(&batch, &not(&marks)?)?;
+            if kept.num_rows() > 0 {
+                writer.write(&kept)?;
+                if writer.memory_size() > scope.options.memory_bytes / 8 {
+                    writer.flush()?;
                 }
             }
-            writer.close()?;
-            let meta = ArrowReaderMetadata::load(
-                &counted(live_file.reopen()?, scope),
-                ArrowReaderOptions::new(),
-            )?;
-            Some((live_file, meta))
-        } else {
-            None
-        };
+        }
+        writer.close()?;
+        let meta = ArrowReaderMetadata::load(
+            &counted(live_file.reopen()?, scope),
+            ArrowReaderOptions::new(),
+        )?;
+        Some((live_file, meta))
+    } else {
+        None
+    };
     let (append_file, append_meta) = match &filtered_live {
         Some((live_file, live_meta)) => (live_file, live_meta),
         None => (file, &delta_meta),

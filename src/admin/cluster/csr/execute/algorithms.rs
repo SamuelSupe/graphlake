@@ -151,7 +151,8 @@ async fn bfs(
     max_hops: u32,
     path_limit: usize,
 ) -> Result<(Depth, Predecessors)> {
-    ensure!(max_hops <= MAX_HOPS, "max_hops must be at most {MAX_HOPS}");
+    let limit = crate::runtime::limits().cluster.csr_max_hops;
+    ensure!(max_hops <= limit, "max_hops must be at most {limit}");
     let graph = &execution.graph;
     let count = graph.manifest.partitions.len();
     let mut depth = BTreeMap::from([(start, 0)]);

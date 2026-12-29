@@ -64,13 +64,14 @@ impl Databricks {
 
     #[cfg(feature = "admin")]
     pub(crate) async fn browse(&self, namespace: Option<&str>) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         let sql = match namespace {
             None => format!(
-                "SELECT schema_name AS name FROM {}.information_schema.schemata ORDER BY schema_name LIMIT 2001",
+                "SELECT schema_name AS name FROM {}.information_schema.schemata ORDER BY schema_name LIMIT {limit}",
                 ident(&self.catalog)
             ),
             Some(namespace) => format!(
-                "SELECT table_name AS name FROM {}.information_schema.tables WHERE table_schema={} ORDER BY table_name LIMIT 2001",
+                "SELECT table_name AS name FROM {}.information_schema.tables WHERE table_schema={} ORDER BY table_name LIMIT {limit}",
                 ident(&self.catalog),
                 literal(namespace)
             ),

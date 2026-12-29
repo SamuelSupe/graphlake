@@ -89,11 +89,12 @@ pub(super) fn router(
     let shutdown = CancellationToken::new();
     let active_jobs = Arc::new(AtomicUsize::new(0));
     let drained = Arc::new(tokio::sync::Notify::new());
+    let limits = crate::runtime::limits();
     let capacity = config.process_memory_mib / config.memory_mib;
     let reserve = usize::from(config.distributed_partitions > 0);
     let slots = slots.min(capacity - reserve);
     let remote = if reserve > 0 {
-        (capacity - slots).clamp(1, 4)
+        (capacity - slots).clamp(1, limits.cluster.remote_stage_slots)
     } else {
         0
     };
@@ -108,7 +109,7 @@ pub(super) fn router(
         source_dir,
         models: Default::default(),
         slots: Arc::new(Semaphore::new(slots)),
-        probes: Semaphore::new(2),
+        probes: Semaphore::new(limits.service.model_probe_slots),
         stage_slots: Arc::new(Semaphore::new(remote)),
         admission: Arc::new(
             crate::engine::Admission::new(crate::EngineLimits {
@@ -120,8 +121,9 @@ pub(super) fn router(
         ),
         probe_admission: Arc::new(
             crate::engine::Admission::new(crate::EngineLimits {
-                max_queries: 2,
-                memory_bytes: 2 * super::super::ops::MODEL_PROBE_MEMORY_BYTES,
+                max_queries: limits.service.model_probe_slots,
+                memory_bytes: limits.service.model_probe_slots
+                    * super::super::ops::model_probe_memory_bytes(),
                 spill_bytes: 0,
             })
             .expect("validated worker probe capacity"),
@@ -497,7 +499,13 @@ impl Worker {
     ) {
         let mut publication = self.publish_result(id, job, state).await;
         drop(slot);
-        let abandon_ms = job.deadline_ms.saturating_add(super::RESULT_TTL * 1000);
+        let abandon_ms = job.deadline_ms.saturating_add(
+            crate::runtime::limits()
+                .query
+                .snapshot_ttl_seconds
+                .max(crate::runtime::limits().query.ticket_ttl_seconds)
+                * 1000,
+        );
         while publication == Publication::Unknown {
             if now_ms() >= abandon_ms {
                 return;
@@ -563,9 +571,10 @@ impl Worker {
     }
 
     async fn maintain_lease(&self, id: Uuid, job: &Job, token: &CancellationToken) {
-        const HEARTBEAT: Duration = Duration::from_secs(2);
+        let heartbeat =
+            Duration::from_millis(crate::runtime::limits().cluster.heartbeat_interval_ms);
         const OWNERSHIP_POLL: Duration = Duration::from_millis(500);
-        let mut next_heartbeat = Instant::now() + HEARTBEAT;
+        let mut next_heartbeat = Instant::now() + heartbeat;
         loop {
             let ownership = tokio::select! {
                 biased;
@@ -590,7 +599,7 @@ impl Worker {
                             .metadata
                             .replace(id, saved.revision, &current)
                             .await;
-                        next_heartbeat = Instant::now() + HEARTBEAT;
+                        next_heartbeat = Instant::now() + heartbeat;
                     }
                 }
                 Ok(_) => {

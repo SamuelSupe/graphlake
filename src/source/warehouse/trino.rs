@@ -96,6 +96,7 @@ impl Trino {
 
     #[cfg(feature = "admin")]
     pub(crate) async fn browse(&self, namespace: Option<&str>) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         let (sql, prefix) = match (self.catalog.as_deref(), namespace) {
             (None, None) => ("SHOW CATALOGS".to_owned(), None),
             (Some(catalog), None) => (format!("SHOW SCHEMAS FROM {}", ident(catalog)), None),
@@ -127,7 +128,7 @@ impl Trino {
                     } else {
                         name
                     });
-                    if names.len() == 2001 {
+                    if names.len() == limit {
                         return Ok(names);
                     }
                 }

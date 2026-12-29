@@ -182,6 +182,13 @@ impl Default for QueryOptions {
 }
 
 impl QueryOptions {
+    pub(super) fn low_memory_spill(&self) -> bool {
+        let threshold = crate::runtime::limits().low_memory_mib;
+        threshold > 0
+            && self.spill_bytes > 0
+            && self.memory_bytes <= threshold.saturating_mul(1024 * 1024)
+    }
+
     /// Bind a JSON object of Cypher parameters.
     pub fn with_parameters_json(mut self, parameters: &str) -> Result<Self> {
         self.parameters =
@@ -195,6 +202,8 @@ pub struct QueryResult {
     pub versions: Vec<SourceVersion>,
     pub physical_plan: String,
     pub batches: SendableRecordBatchStream,
+    target_partitions: usize,
+    batch_size: usize,
     pub(super) scope: Arc<QueryScope>,
     #[cfg(feature = "admin")]
     pub(crate) graph_output: super::query_graph::GraphOutput,
@@ -321,6 +330,16 @@ impl Drop for Lease {
 }
 
 #[derive(Debug, Serialize)]
+pub struct ExecutionSettings {
+    /// Settings supplied to the query before session-level planning adjustments.
+    pub requested_partitions: usize,
+    pub requested_batch_size: usize,
+    /// Effective session targets. Individual operators can emit smaller batches or use fewer partitions.
+    pub target_partitions: usize,
+    pub batch_size: usize,
+}
+
+#[derive(Debug, Serialize)]
 pub struct QueryMetrics {
     pub elapsed_ms: u64,
     pub first_batch_ms: Option<u64>,
@@ -356,6 +375,16 @@ impl QueryResult {
     #[cfg(feature = "admin")]
     pub(crate) fn graph_scope(&self) -> Arc<QueryScope> {
         self.scope.clone()
+    }
+
+    /// Requested and effective settings for the session executing this result.
+    pub fn execution_settings(&self) -> ExecutionSettings {
+        ExecutionSettings {
+            requested_partitions: self.scope.options.partitions,
+            requested_batch_size: self.scope.options.batch_size,
+            target_partitions: self.target_partitions,
+            batch_size: self.batch_size,
+        }
     }
 
     /// Return the metrics accumulated so far. Consume the stream to completion for final counts.
@@ -547,7 +576,7 @@ impl QueryScope {
             .with_batch_size(self.options.batch_size);
         // The generated list comprehensions use SQL lambdas.
         config.options_mut().sql_parser.dialect = datafusion::config::Dialect::DuckDB;
-        if self.options.memory_bytes <= 32 * 1024 * 1024 && self.options.spill_bytes > 0 {
+        if self.options.low_memory_spill() {
             config
                 .options_mut()
                 .optimizer
@@ -558,7 +587,12 @@ impl QueryScope {
         let execution = &mut config.options_mut().execution;
         // Concurrent wide aggregation and external merge each need space
         // for several input batches, even when their state is spillable.
-        let workers = (self.options.memory_bytes / (16 * 1024 * 1024)).max(1);
+        let workers = (self.options.memory_bytes
+            / crate::runtime::limits()
+                .engine
+                .partition_memory_mib
+                .saturating_mul(1024 * 1024))
+        .max(1);
         execution.target_partitions = execution.target_partitions.min(workers);
         let per_sort = self.options.memory_bytes / execution.target_partitions.saturating_mul(32);
         execution.sort_spill_reservation_bytes = execution
@@ -632,7 +666,10 @@ impl QueryScope {
         };
         #[cfg(not(feature = "admin"))]
         let physical_plan = displayable(plan.as_ref()).indent(false).to_string();
-        let batches = execute_stream(Arc::clone(&plan), context.task_ctx())?;
+        let task = context.task_ctx();
+        let target_partitions = task.session_config().target_partitions();
+        let batch_size = task.session_config().batch_size();
+        let batches = execute_stream(Arc::clone(&plan), task)?;
         let batches = match export {
             Some(destination) => destination.write(batches, Arc::clone(self)),
             None => batches,
@@ -680,6 +717,8 @@ impl QueryScope {
             graph: graph.to_owned(),
             versions: prepared.versions,
             physical_plan,
+            target_partitions,
+            batch_size,
             #[cfg(feature = "admin")]
             graph_output: Default::default(),
             #[cfg(feature = "admin")]

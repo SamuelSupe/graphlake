@@ -561,9 +561,10 @@ impl Traversers<'_> {
         match end {
             Some(("times", arg, before)) => {
                 let times = super::integer(arg)?;
+                let round_limit = u64::from(crate::runtime::limits().max_traversal_hops);
                 ensure!(
-                    times <= super::MAX_REPEAT_ROUNDS,
-                    "repeat() is limited to 256 iterations"
+                    times <= round_limit,
+                    "repeat() is limited to {round_limit} iterations"
                 );
                 let rounds = if before { times } else { times.max(1) };
                 if emit.is_none() && rounds == 0 {
@@ -846,8 +847,8 @@ impl Traversers<'_> {
         ensure!(
             [&initial, &body, &checked]
                 .into_iter()
-                .all(|sql| sql.len() <= 256 * 1024),
-            "Gremlin repeat plan exceeds 256 KiB"
+                .all(|sql| sql.len() <= crate::runtime::limits().engine.gremlin_max_plan_kib * 1024),
+            "Gremlin repeat plan exceeds {} KiB", crate::runtime::limits().engine.gremlin_max_plan_kib
         );
         self.stages
             .borrow_mut()

@@ -8,7 +8,9 @@ use datafusion::{
     },
 };
 
-const MAX_SCANS: usize = 512;
+fn max_scans() -> usize {
+    crate::runtime::limits().engine.gremlin_max_scans
+}
 
 #[derive(Default)]
 struct Frame {
@@ -45,7 +47,7 @@ impl Visitor for Expansion {
 
     fn post_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
         let scans = self.stack.pop().unwrap().scans.max(1);
-        if scans > MAX_SCANS {
+        if scans > max_scans() {
             // DataFusion plans each CTE even when no later query reads it.
             return ControlFlow::Break(());
         }
@@ -53,7 +55,7 @@ impl Visitor for Expansion {
             if let Some(name) = parent.definitions.remove(&(query as *const Query)) {
                 parent.visible.insert(name, scans);
             } else {
-                parent.scans = (parent.scans + scans).min(MAX_SCANS + 1);
+                parent.scans = (parent.scans + scans).min(max_scans() + 1);
             }
         }
         ControlFlow::Continue(())
@@ -70,7 +72,7 @@ impl Visitor for Expansion {
             _ => None,
         };
         if let Some(frame) = self.stack.last_mut() {
-            frame.scans = (frame.scans + cost.unwrap_or(1)).min(MAX_SCANS + 1);
+            frame.scans = (frame.scans + cost.unwrap_or(1)).min(max_scans() + 1);
         }
         ControlFlow::Continue(())
     }

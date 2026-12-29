@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
 import { t } from './locale.ts';
 import type { FreshnessPolicy } from './api';
+import { useServiceOptions } from './runtimeLimits';
 import { queryLimitErrors } from './queryParameters';
 import { Modal } from './ui';
 
@@ -44,7 +45,8 @@ export default function QueryAdvanced({
   const [draftFreshness, setDraftFreshness] = useState<FreshnessPolicy>({ ...freshness });
   const [selectingCsr, setSelectingCsr] = useState(false);
 
-  const limits = queryLimitErrors(draftTimeout, draftFreshness);
+  const maxTimeout = useServiceOptions()?.runtime_limits.service.max_timeout_ms;
+  const limits = queryLimitErrors(draftTimeout, draftFreshness, maxTimeout ?? Infinity);
   const timeoutValid = !limits.timeout;
   const agesValid = !limits.max_observation_age_seconds && !limits.max_reconciliation_age_seconds;
   const hasAny = Boolean(
@@ -84,13 +86,13 @@ export default function QueryAdvanced({
         <fieldset className="form-fields mapping-options">
           <legend>{t('执行与导出')}</legend>
           <label className="query-timeout">{t('超时（毫秒）')}
-            <input type="number" min={1} max={60_000} step={1} value={draftTimeout}
+            <input type="number" min={1} max={maxTimeout} step={1} value={draftTimeout}
               data-initial-focus disabled={running}
               aria-invalid={!timeoutValid} aria-describedby={timeoutValid ? undefined : formId + '-timeout-error'}
               placeholder={defaultTimeout ? String(defaultTimeout) : t('服务器默认')}
               onChange={event => setDraftTimeout(event.target.value)} />
           </label>
-          {!timeoutValid && <p className="inline-error" id={formId + '-timeout-error'} role="alert">{t('请输入 1 至 60000 毫秒的整数。')}</p>}
+          {!timeoutValid && <p className="inline-error" id={formId + '-timeout-error'} role="alert">{maxTimeout ? t('请输入 1 至 {0} 毫秒的整数。', maxTimeout) : t('请输入正整数。')}</p>}
           {canExport && <label className="check-label">
             <input type="checkbox" checked={draftCapture} onChange={event => setDraftCapture(event.target.checked)} />
             {t('保留完整结果')}

@@ -1,4 +1,5 @@
 import { t } from './locale.ts';
+import { useServiceOptions } from './runtimeLimits';
 import { useEffect, useId, useRef, useState } from 'react';
 import { api, errorText } from './api';
 import { ConnectorIcon } from './ConnectorIcon';
@@ -49,6 +50,7 @@ export function StorageConfig({ item, path, edit, form, modelId }: {
 }
 
 function ObjectList({ modelId, item, path, edit }: { modelId: string; item: Record<string, unknown>; path: string[]; edit: Edit }) {
+  const browseLimit = useServiceOptions()?.runtime_limits.browse_items;
   const [prefix, setPrefix] = useState('');
   const [table, setTable] = useState('');
   const [result, setResult] = useState<{ objects: string[]; truncated: boolean }>();
@@ -79,7 +81,7 @@ function ObjectList({ modelId, item, path, edit }: { modelId: string; item: Reco
     </form>
     {error && <p role="alert" className="inline-error">{error}</p>}
     {result && <>
-      <p className="muted small" role="status">{result.objects.length}{t(' 个对象{0}', result.truncated ? t('，已达到 2000 条上限，请缩小前缀范围') : '')}</p>
+      <p className="muted small" role="status">{result.objects.length}{t(' 个对象{0}', result.truncated ? browseLimit ? t('，已达到 {0} 条上限，请缩小前缀范围', browseLimit) : t('，结果已截断，请缩小前缀范围') : '')}</p>
       {selected ? <label>{t('添加到表')}<select value={selected} onChange={event => setTable(event.target.value)}>{Object.keys(tables).map(name => <option key={name}>{name}</option>)}</select></label>
         : <p className="muted small">{t('先添加表映射，即可选择对象加入文件列表。')}</p>}
       <ul className="storage-objects">{result.objects.map(object => {

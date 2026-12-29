@@ -74,10 +74,12 @@ impl SourceProbe {
     }
 }
 
-pub(super) const MODEL_PROBE_MEMORY_BYTES: usize = 32 * 1024 * 1024;
+pub(super) fn model_probe_memory_bytes() -> usize {
+    crate::runtime::limits().service.model_probe_memory_mib * 1024 * 1024
+}
 
 pub(super) fn limit_model_probe(options: &mut crate::QueryOptions) {
-    options.memory_bytes = options.memory_bytes.min(MODEL_PROBE_MEMORY_BYTES);
+    options.memory_bytes = options.memory_bytes.min(model_probe_memory_bytes());
     options.spill_bytes = 0;
 }
 

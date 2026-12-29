@@ -20,6 +20,7 @@ use datafusion::{
         runtime_env::RuntimeEnv,
         session_state::SessionStateBuilder,
     },
+    logical_expr::cast,
     prelude::{ParquetReadOptions, SessionContext, col, lit},
 };
 use futures::TryStreamExt;
@@ -27,6 +28,7 @@ use parquet::{arrow::ArrowWriter, file::properties::WriterProperties};
 use rustc_hash::FxHashSet;
 
 use super::{
+    deletion::DeleteMarker,
     key_index, overlay, row_groups,
     store::{Mode, Table},
 };
@@ -210,14 +212,29 @@ async fn load(
         scope,
     )
     .await?;
-    // Preserve the configured order even when a connector sorts its projection.
-    incoming = incoming.select(
-        config
-            .columns
-            .iter()
-            .map(|name| col(ident(name)))
-            .collect::<Vec<_>>(),
-    )?;
+    // Filtering tombstones on the first full load can write DataFusion's view
+    // types. Keep later parts in that same Arrow representation without
+    // accepting changes to the source's logical types.
+    let committed = snapshot.as_ref().and_then(Snapshot::committed_schema);
+    let projection = config
+        .columns
+        .iter()
+        .map(|name| {
+            let expr = col(ident(name));
+            let Some(field) = committed.and_then(|schema| schema.field_with_name(name).ok()) else {
+                return Ok(expr);
+            };
+            let source = incoming.schema().field_with_unqualified_name(name)?;
+            Ok(match (source.data_type(), field.data_type()) {
+                (DataType::Utf8 | DataType::LargeUtf8, DataType::Utf8View)
+                | (DataType::Binary | DataType::LargeBinary, DataType::BinaryView) => {
+                    cast(expr, field.data_type().clone()).alias(name)
+                }
+                _ => expr,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    incoming = incoming.select(projection)?;
     if let Some(name) = &config.watermark_column {
         let field = incoming.schema().field_with_unqualified_name(name)?;
         ensure!(
@@ -245,6 +262,14 @@ async fn load(
             incoming = incoming.filter(col(ident(name)).gt_eq(lit(value.clone())))?;
         }
     }
+    let marker = config
+        .deleted_column
+        .as_deref()
+        .map(|name| {
+            let field = incoming.schema().field_with_unqualified_name(name)?;
+            DeleteMarker::bind(name, field.data_type(), config.deleted_value.as_ref())
+        })
+        .transpose()?;
     let root = path.parent().context("missing local table directory")?;
     let delta = staging_file(root)?;
     let write_stats = write_observed(
@@ -254,7 +279,7 @@ async fn load(
         Some(ObserveSpec {
             key_columns: &config.key_columns,
             watermark_column: config.watermark_column.as_deref(),
-            deleted_column: config.deleted_column.as_deref(),
+            marker: marker.as_ref(),
         }),
     )
     .await?;
@@ -325,19 +350,9 @@ async fn load(
     if config.watermark_column.is_some() {
         ensure!(!write_stats.watermark_null, "增量字段不能包含空值");
     }
-    let deleted = if let Some(column) = &config.deleted_column {
-        let field = incoming.schema().field_with_unqualified_name(column)?;
-        let column = ident(column);
-        let condition = match field.data_type() {
-            DataType::Boolean => column.clone(),
-            kind if kind.is_integer() => format!("{column} <> 0"),
-            _ => anyhow::bail!("删除标记必须是布尔值或整数"),
-        };
-        ensure!(!write_stats.deleted_null, "删除标记不能包含空值");
-        write_stats.has_deleted.then_some(condition)
-    } else {
-        None
-    };
+    ensure!(!write_stats.deleted_null, "删除标记不能包含空值");
+    let active_marker = marker.as_ref().filter(|_| write_stats.has_deleted);
+    let deleted = active_marker.map(DeleteMarker::condition);
     let candidate = if let Some(column) = config.watermark_column.as_deref()
         && key_index::supports(
             incoming.schema().as_arrow(),
@@ -370,7 +385,6 @@ async fn load(
         && loaded > 0
         && delta_bytes <= overlay::MAX_DELTA_BYTES
     {
-        let deleted_column = deleted.as_ref().and(config.deleted_column.as_deref());
         match tokio::task::block_in_place(|| {
             key_index::incremental(
                 path,
@@ -380,7 +394,7 @@ async fn load(
                 &config.key_columns,
                 column,
                 next,
-                deleted_column,
+                active_marker,
                 run_id,
                 scope,
             )
@@ -496,7 +510,7 @@ async fn load(
                     &delta,
                     output.reopen()?,
                     &config.key_columns,
-                    config.deleted_column.as_deref(),
+                    active_marker,
                     scope,
                 )
             })?;
@@ -709,7 +723,7 @@ async fn any(context: &SessionContext, sql: &str) -> Result<bool> {
 struct ObserveSpec<'a> {
     key_columns: &'a [String],
     watermark_column: Option<&'a str>,
-    deleted_column: Option<&'a str>,
+    marker: Option<&'a DeleteMarker<'a>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -733,34 +747,6 @@ enum KeyTracker {
     Int64(usize, FxHashSet<i64>),
     Bytes(Vec<usize>, RowConverter, AHashSet<Box<[u8]>>),
     Done(KeyDupState),
-}
-
-fn batch_has_deleted(col: &dyn Array) -> bool {
-    if col.is_empty() || col.null_count() == col.len() {
-        return false;
-    }
-    macro_rules! check_int {
-        ($ty:ty) => {{
-            let arr = col.as_primitive::<$ty>();
-            if arr.null_count() == 0 {
-                arr.values().iter().any(|&v| v != 0)
-            } else {
-                arr.iter().any(|v| matches!(v, Some(x) if x != 0))
-            }
-        }};
-    }
-    match col.data_type() {
-        DataType::Boolean => col.as_boolean().true_count() > 0,
-        DataType::Int8 => check_int!(Int8Type),
-        DataType::Int16 => check_int!(Int16Type),
-        DataType::Int32 => check_int!(Int32Type),
-        DataType::Int64 => check_int!(Int64Type),
-        DataType::UInt8 => check_int!(UInt8Type),
-        DataType::UInt16 => check_int!(UInt16Type),
-        DataType::UInt32 => check_int!(UInt32Type),
-        DataType::UInt64 => check_int!(UInt64Type),
-        _ => false,
-    }
 }
 
 fn batch_max_watermark(col: &dyn Array) -> Option<ScalarValue> {
@@ -856,10 +842,11 @@ async fn write_observed(
         .as_ref()
         .and_then(|spec| spec.watermark_column)
         .and_then(|name| schema.index_of(name).ok());
-    let deleted_index = observe
+    let deletion = observe
         .as_ref()
-        .and_then(|spec| spec.deleted_column)
-        .and_then(|name| schema.index_of(name).ok());
+        .and_then(|spec| spec.marker)
+        .map(|marker| schema.index_of(marker.column).map(|idx| (idx, marker)))
+        .transpose()?;
     let key_budget =
         MemoryConsumer::new("local table key validation").register(&scope.runtime.memory_pool);
     let key_cap = scope.options.memory_bytes / 8;
@@ -1014,13 +1001,16 @@ async fn write_observed(
                             max_watermark = Some(candidate);
                         }
                     }
-                    if let Some(idx) = deleted_index {
-                        let col = batch.column(idx);
-                        if col.null_count() > 0 {
-                            deleted_null = true;
-                        }
-                        if !has_deleted && batch_has_deleted(col.as_ref()) {
-                            has_deleted = true;
+                    if let Some((idx, marker)) = deletion {
+                        deleted_null |= batch.column(idx).null_count() > 0;
+                        if !has_deleted {
+                            match marker.flags(&batch) {
+                                Ok(flags) => has_deleted = flags.true_count() > 0,
+                                Err(error) => {
+                                    stream_err = Some(error);
+                                    break;
+                                }
+                            }
                         }
                     }
                 }

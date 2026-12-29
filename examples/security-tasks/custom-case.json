@@ -1,0 +1,24 @@
+{
+  "id": "alert_device_users",
+  "task": "device_users",
+  "tenant_id": "t1",
+  "parameters": {
+    "incident": "a1",
+    "window_start": "1970-01-01T00:00:14Z",
+    "window_end": "1970-01-01T00:00:15Z"
+  },
+  "expected": {
+    "subject": "found",
+    "anchor": {"label": "Alert", "tenant_id": "t1", "source_system": "synthetic", "record_id": "alert-1", "observed_at_ms": 20000, "source_version": "fixture-1"},
+    "findings": [
+      {
+        "kind": "laptop_activity",
+        "values": {"account": "okta:bob", "device": "laptop", "time_ms": "14000"},
+        "evidence": [
+          {"label": "ALERT_DEVICE", "tenant_id": "t1", "source_system": "synthetic", "record_id": "ad1", "observed_at_ms": 20000, "source_version": "fixture-1"},
+          {"label": "USED_DEVICE", "tenant_id": "t1", "source_system": "synthetic", "record_id": "ud2", "observed_at_ms": 20000, "source_version": "fixture-1"}
+        ]
+      }
+    ]
+  }
+}

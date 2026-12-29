@@ -180,12 +180,10 @@ impl Repeat {
                 )
                 .await?;
         }
+        let limit = crate::runtime::limits().max_traversal_hops;
         let mut rounds = 0;
         while active {
-            anyhow::ensure!(
-                rounds < super::MAX_REPEAT_ROUNDS,
-                "repeat() is limited to 256 iterations"
-            );
+            anyhow::ensure!(rounds < limit, "repeat() is limited to {limit} iterations");
             rounds += 1;
             scope.check()?;
             let mut next = buffer(scope);

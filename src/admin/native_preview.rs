@@ -82,7 +82,10 @@ pub(super) async fn run(
             .table
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("missing native table"))?;
-        let read = driver.read(name, &[], 64, None, false, Some(50)).await?;
+        let limits = &crate::runtime::limits().service;
+        let read = driver
+            .read(name, &[], 64, None, false, Some(limits.native_preview_rows))
+            .await?;
         let columns = read
             .schema
             .fields()
@@ -105,7 +108,11 @@ pub(super) async fn run(
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 bytes += row.iter().flatten().map(String::len).sum::<usize>();
-                anyhow::ensure!(bytes <= 1024 * 1024, "native preview exceeds 1 MiB");
+                anyhow::ensure!(
+                    bytes <= limits.native_preview_bytes,
+                    "{}",
+                    preview_size_error()
+                );
                 rows.push(row);
             }
         }
@@ -134,55 +141,65 @@ fn source_connection(source: &Source) -> Option<(bool, &str)> {
     }
 }
 
+fn preview_size_error() -> String {
+    let bytes = crate::runtime::limits().service.native_preview_bytes;
+    if bytes == 1024 * 1024 {
+        "native preview exceeds 1 MiB".into()
+    } else {
+        format!("native preview exceeds {bytes} bytes")
+    }
+}
+
 fn preview_error(error: &anyhow::Error) -> String {
     for cause in error.chain() {
         if cause.downcast_ref::<reqwest::Error>().is_some() {
             continue;
         }
         let message = cause.to_string();
-        if matches!(
-            message.as_str(),
-            "missing native table"
-                | "native preview exceeds 1 MiB"
-                | "invalid measurement"
-                | "table needs an explicit column schema"
-                | "native query exceeds 64 KiB"
-                | "DQL requires an absolute time_range in milliseconds"
-                | "time_range is only valid for DQL"
-                | "comments, escapes and multiple statements are unsupported"
-                | "unbalanced native query"
-                | "expected a ScopeQL read pipeline"
-                | "expected a read-only ScopeQL pipeline"
-                | "expected a DQL namespace selection"
-                | "unsupported DQL namespace"
-                | "expected DQL source and projection"
-                | "invalid DQL source"
-                | "DQL time, workspace overrides and subqueries are unsupported"
-                | "expected uppercase connection profile name"
-                | "invalid column Arrow type"
-                | "duplicate DQL column"
-                | "DQL row width mismatch"
-        ) || [
-            "unsupported DQL function ",
-            "invalid or reserved native relation name ",
-            "invalid native relation ",
-            "unknown native relation ",
-            "duplicate column ",
-            "unsupported column type ",
-            "decimal requires ",
-            "missing Guance column ",
-            "Guance column ",
-            "missing DQL column ",
-            "DQL tag and column name collision: ",
-            "reserved DQL column ",
-            "missing ScopeDB column ",
-            "ScopeDB type changed for ",
-            "ScopeDB Arrow type changed for ",
-            "unsupported ScopeDB catalog type ",
-            "duplicate ScopeDB ",
-        ]
-        .iter()
-        .any(|prefix| message.starts_with(prefix))
+        if message == preview_size_error()
+            || matches!(
+                message.as_str(),
+                "missing native table"
+                    | "invalid measurement"
+                    | "table needs an explicit column schema"
+                    | "native query exceeds 64 KiB"
+                    | "DQL requires an absolute time_range in milliseconds"
+                    | "time_range is only valid for DQL"
+                    | "comments, escapes and multiple statements are unsupported"
+                    | "unbalanced native query"
+                    | "expected a ScopeQL read pipeline"
+                    | "expected a read-only ScopeQL pipeline"
+                    | "expected a DQL namespace selection"
+                    | "unsupported DQL namespace"
+                    | "expected DQL source and projection"
+                    | "invalid DQL source"
+                    | "DQL time, workspace overrides and subqueries are unsupported"
+                    | "expected uppercase connection profile name"
+                    | "invalid column Arrow type"
+                    | "duplicate DQL column"
+                    | "DQL row width mismatch"
+            )
+            || [
+                "unsupported DQL function ",
+                "invalid or reserved native relation name ",
+                "invalid native relation ",
+                "unknown native relation ",
+                "duplicate column ",
+                "unsupported column type ",
+                "decimal requires ",
+                "missing Guance column ",
+                "Guance column ",
+                "missing DQL column ",
+                "DQL tag and column name collision: ",
+                "reserved DQL column ",
+                "missing ScopeDB column ",
+                "ScopeDB type changed for ",
+                "ScopeDB Arrow type changed for ",
+                "unsupported ScopeDB catalog type ",
+                "duplicate ScopeDB ",
+            ]
+            .iter()
+            .any(|prefix| message.starts_with(prefix))
         {
             return message;
         }

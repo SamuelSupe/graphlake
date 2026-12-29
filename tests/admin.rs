@@ -3,6 +3,9 @@
 #[path = "admin/mcp.rs"]
 mod mcp;
 
+#[path = "admin/runtime_limits.rs"]
+mod runtime_limits;
+
 #[path = "admin/local_tables.rs"]
 mod local_tables;
 
@@ -3855,6 +3858,20 @@ edges:
         StatusCode::UNAUTHORIZED
     );
     drop(coordinator);
+    // A narrower canvas cannot safely resume the saved four-element graph page.
+    let limits = root.path().join("recovery-limits.yml");
+    fs::write(&limits, "canvas_elements: 3\n")?;
+    let mut limited_args = arguments.to_vec();
+    limited_args.extend(["--runtime-config", limits.to_str().unwrap()]);
+    let mut limited = Server::start_with(root.path(), "", 0, &limited_args)?;
+    limited.login().await?;
+    let expired = limited
+        .request(Method::GET, &format!("queries/{first_id}"))
+        .send()
+        .await?;
+    assert_eq!(expired.status(), StatusCode::NOT_FOUND);
+    assert_eq!(expired.json::<Value>().await?["code"], "result_expired");
+    drop(limited);
     let mut coordinator = Server::start_with(root.path(), "", 0, &arguments)?;
     coordinator.login().await?;
     let resumed: Value = coordinator

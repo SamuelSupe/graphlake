@@ -10,10 +10,10 @@ use anyhow::Context;
 use arrow_pyarrow::ToPyArrow;
 use futures::TryStreamExt;
 use graphlake_engine::{
-    CancellationToken, Catalog, Direction, Engine, EngineLimits, GraphAlgorithm, GraphOptions,
-    GraphProjection, Language, ProjectionAlgorithm, QueryOptions, QueryResult, Route, ScalarValue,
-    SourceVersion, Traversal, TraversalKind, TraversalStrategy, VertexKey,
-    arrow::datatypes::SchemaRef,
+    CancellationToken, Direction, Engine, EngineLimits, GraphAlgorithm, GraphOptions,
+    GraphProjection, Language, ModelCatalog as Catalog, ProjectionAlgorithm, QueryOptions,
+    QueryResult, Route, ScalarValue, SourceVersion, Traversal, TraversalKind, TraversalStrategy,
+    VertexKey, arrow::datatypes::SchemaRef,
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -105,7 +105,7 @@ impl PyEngine {
                     memory_bytes: defaults.memory_bytes.max(memory_bytes),
                     ..defaults
                 };
-                let mut engine = Engine::new_with_limits(Catalog::load(catalog)?, limits)?;
+                let mut engine = Engine::from_model(Catalog::load(catalog)?, limits)?;
                 if let (Some(dir), Some(scope)) = (cache_dir, cache_scope) {
                     engine = engine.with_cache(dir, &scope)?;
                 }

@@ -41,6 +41,7 @@ The result is account `30`, with two paths and a sum of `600` across their final
 | **Query and explore** | Inspect properties and expand neighbors in the graph view. Set query timeouts, inspect model and source versions, and export results as Arrow IPC. |
 | **Analyze** | Run bounded traversals, shortest paths, PageRank, weakly connected components, community detection, and Node2Vec through the engine. Cluster CSR supports a subset of these operations. |
 | **Connect AI** | Use [separate MCP services for querying and modeling](docs/mcp.md). Personal AI tokens inherit the owner’s current model permissions and tenant scope. |
+| **Run business tasks** | Enable built-in investigations or define read-only tasks in the model YAML. Check their findings and evidence against fixed scenarios before publication or rollback. |
 | **Sync locally** | Load selected source columns into managed Parquet tables and refresh them incrementally by key and watermark. |
 | **Operate** | Manage users, service accounts, and model-level roles. Collect audit events, Prometheus metrics, and OTLP signals. Restore from an off-site checkpoint. |
 
@@ -100,6 +101,8 @@ flowchart LR
 
 Use one `graphlake-admin` process for a standalone deployment. A distributed deployment adds Workers for supported scans, joins, aggregations, and graph operations. Coordinator failover uses etcd for leadership and S3-compatible storage for published control state. Queries are read-only against the mapped sources. Model publication, synchronization into managed Parquet, and result export write GraphLake-managed data or configured destinations.
 
+Both `graphlake` and `graphlake-admin` accept an optional `--runtime-config FILE` at startup. Copy the [example YAML](deploy/runtime.example.yaml) and keep only the limits you want to change. Omitted settings retain their defaults.
+
 ## Documentation
 
 | Guide | Covers |
@@ -108,10 +111,11 @@ Use one `graphlake-admin` process for a standalone deployment. A distributed dep
 | [Quickstart](docs/quickstart.md) | Build from source, run the Parquet demo, and open the browser workbench |
 | [Deployment](docs/deployment.md) | Linux installation, TLS, upgrade and rollback, monitoring, and recovery |
 | [Cluster reference](deploy/cluster.md) | Coordinator and Worker configuration, distributed execution, failover, and recovery manifests |
+| [Service limits](docs/admin-limits.zh-CN.md) and [engine limits](docs/engine-limits.zh-CN.md) | Service budgets, result retention, source browsing, canvas size, cluster topology, traversal depth, and low-memory execution |
 | [Monitoring reference](deploy/monitoring.md) | Service, source, ingress, telemetry, and backup probes |
 | [Technical reference](docs/reference.zh-CN.md) | Modeling, connectors, query behavior, algorithms, APIs, and bindings |
 | [MCP server](docs/mcp.md) | AI client connection, query and modeling tools, permissions, and protocol scope |
 | [Local tables and data sync](docs/local-tables.zh-CN.md) | Full loads, incremental refresh, scheduling, and snapshot recovery |
-| [Business tasks and validation](docs/security-tasks.md) | Evidence-backed tasks, fixed fixtures, and publication and rollback checks |
+| [Business tasks and validation](docs/security-tasks.md) | Built-in and custom task definitions, evidence, fixed scenarios, and publication and rollback checks |
 | [Production optimization records](docs/production-optimization-plan.zh-CN.md) | Original design, staged implementation notes, and historical validation evidence |
 | [Changelog](CHANGELOG.md) | Release highlights and runtime boundaries |

@@ -17,6 +17,12 @@ use anyhow::{Context, Result, ensure};
 use datafusion::arrow::array::RecordBatch;
 use serde::Serialize;
 
+// Fetch one extra name so the browser can distinguish an exact fit from truncation.
+#[cfg(feature = "admin")]
+pub(crate) fn browse_fetch_limit() -> usize {
+    crate::runtime::limits().browse_items + 1
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SourceVersion {
     pub source: String,

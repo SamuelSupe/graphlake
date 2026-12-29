@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use super::super::query::{
     explore::exploration_key_match,
     graph::{Identity, Kind, identity, text_key},
-    paths::list,
+    paths::{key_list, path_list},
     query_error,
 };
 use super::{ApiResult, Error, result_limit, value_at};
@@ -109,12 +109,12 @@ pub(super) fn value<'a>(
                     .as_any()
                     .downcast_ref::<StructArray>()
                     .ok_or_else(invalid)?;
-                let nodes = list(
+                let nodes = path_list(
                     record.column_by_name("nodes").ok_or_else(invalid)?.as_ref(),
                     row,
                 )
                 .ok_or_else(invalid)?;
-                let edges = list(
+                let edges = path_list(
                     record
                         .column_by_name("relationships")
                         .ok_or_else(invalid)?
@@ -133,7 +133,7 @@ pub(super) fn value<'a>(
             }
             Some(GraphColumn::Path { labels: None }) => {
                 // GraphSON Path permits vertices, edges, and scalar steps in the same list.
-                let steps = list(array.as_ref(), row).ok_or_else(invalid)?;
+                let steps = path_list(array.as_ref(), row).ok_or_else(invalid)?;
                 let record = steps
                     .as_any()
                     .downcast_ref::<StructArray>()
@@ -172,7 +172,7 @@ pub(super) fn value<'a>(
                             values.push(cached(source, id, budget)?.ok_or_else(invalid)?);
                         }
                         None => {
-                            let keys = list(
+                            let keys = key_list(
                                 record.column_by_name("key").ok_or_else(invalid)?.as_ref(),
                                 i,
                             )
@@ -301,7 +301,7 @@ fn tagged(catalog: &Catalog, node: bool, record: &StructArray, row: usize) -> Ap
         .column_by_name("label")
         .and_then(|array| text_key(array.as_ref(), row))
         .ok_or_else(invalid)?;
-    let keys = list(
+    let keys = key_list(
         record.column_by_name("key").ok_or_else(invalid)?.as_ref(),
         row,
     )
@@ -579,12 +579,12 @@ fn collect_path_ids(
                     .as_any()
                     .downcast_ref::<StructArray>()
                     .ok_or_else(invalid)?;
-                let nodes = list(
+                let nodes = path_list(
                     record.column_by_name("nodes").ok_or_else(invalid)?.as_ref(),
                     row,
                 )
                 .ok_or_else(invalid)?;
-                let edges = list(
+                let edges = path_list(
                     record
                         .column_by_name("relationships")
                         .ok_or_else(invalid)?
@@ -596,7 +596,7 @@ fn collect_path_ids(
                 ids.extend(nodes);
                 ids.extend(edges);
             } else {
-                let steps = list(column.as_ref(), row).ok_or_else(invalid)?;
+                let steps = path_list(column.as_ref(), row).ok_or_else(invalid)?;
                 let record = steps
                     .as_any()
                     .downcast_ref::<StructArray>()

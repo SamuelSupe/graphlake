@@ -4,9 +4,11 @@
 
 同一个管理后台二进制也支持[多 Worker 部署](cluster.md)。
 
+可选的[运行配置示例](runtime.example.yaml)列出原有默认值。将所需字段复制到模型目录之外的 YAML 文件，在服务启动参数中添加 `--runtime-config /etc/graphlake/runtime.yaml` 并重启。使用随包的 systemd 单元时，可改在 `/etc/graphlake/graphlake.env` 中设置 `GRAPHLAKE_RUNTIME_CONFIG=/etc/graphlake/runtime.yaml`，供主服务和定时备份共用。所有 Worker、手动备份和恢复命令也应读取同一份配置。`graphlake-admin` 优先使用显式参数，其次读取非空环境变量。均未指定或省略单个字段时沿用相应默认值。模型的业务任务规则和本地表的软删除值分别保存在模型和表定义中。
+
 ## 构建与安装
 
-Linux 安装包以 Debian 12（glibc 2.36）为兼容基线，提供 ARM64 和 x86_64 两种架构。构建时在 Debian 12 安装 Rust 1.95 或更新版本、C/C++ 工具链、binutils、LLD、Git 和 Node.js 24，在仓库根目录运行 `RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.12 dist`。输出文件名包含发行标签、源归档 SHA-256 的前 12 位和架构。可设置 `GRAPHLAKE_BUILD_TARGET` 指定 `aarch64-unknown-linux-gnu` 或 `x86_64-unknown-linux-gnu`，交叉构建使用对应 Rust 目标和 Debian 12 的目标链接器及系统库。可用 `GRAPHLAKE_WEB_DIST` 复用同一份前端产物。打包会拒绝要求高于 glibc 2.36 的二进制。
+Linux 安装包以 Debian 12（glibc 2.36）为兼容基线，提供 ARM64 和 x86_64 两种架构。构建时在 Debian 12 安装 Rust 1.95 或更新版本、C/C++ 工具链、binutils、LLD、Git 和 Node.js 24，在仓库根目录运行 `RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.13 dist`。输出文件名包含发行标签、源归档 SHA-256 的前 12 位和架构。可设置 `GRAPHLAKE_BUILD_TARGET` 指定 `aarch64-unknown-linux-gnu` 或 `x86_64-unknown-linux-gnu`，交叉构建使用对应 Rust 目标和 Debian 12 的目标链接器及系统库。可用 `GRAPHLAKE_WEB_DIST` 复用同一份前端产物。打包会拒绝要求高于 glibc 2.36 的二进制。
 
 包内含两个 Rust 可执行文件、构建后的网页、systemd 单元和 `BUILD-INFO`。构建信息记录基础提交、完整工作树源归档的摘要、目标、打包环境的工具链以及产物哈希。两个二进制的 `--version` 与 HTTP `/healthz` 的 `build` 字段带同一个构建标识。带未提交改动的构建也会附上对应源码归档。复用 `GRAPHLAKE_BIN_DIR` 时，打包会校验二进制的目标架构和构建标识，并在 `binary_origin` 标记为 `prebuilt`。
 
@@ -134,7 +136,7 @@ Bolt 按 `PULL` 传输结果，Gremlin 以状态 206 传输中间批次，每批
 | `GET /api/v1/models/{id}/readiness` | 检查生效版本的来源访问和跨源映射类型。集群要求所有已配置的 Worker 通过同版本检查。全部通过返回 200，发现故障返回 503，未发布返回 409 |
 | `GET /metrics` | Prometheus 文本。进程运行时长、查询槽、共享槽内活跃和排队查询、管理 HTTP 状态类别及总耗时、驱动查询按协议和结果计数 |
 
-查询最多排队 16 个。导出有一个执行槽，下载有两个执行槽，同一身份最多占用一个下载槽。导出和下载各最多排队 4 个。每个阶段等待上限 500 毫秒，并计入请求超时。队列已满或到达等待上限返回 429。请求在自己的期限内耗尽时间时返回超时。未领取的导出文件最多保留 4 份、合计 1 GiB，超过预算时可淘汰同一身份最早生成的文件，其他身份已占满配额时本次导出返回繁忙。票据最多有效 60 秒。已开始的下载在连续 60 秒无数据进展时释放下载槽。
+下列为[运行配置](../docs/admin-limits.zh-CN.md)的默认值。查询最多排队 16 个。导出有一个执行槽，下载有两个执行槽，同一身份最多占用一个下载槽。导出和下载各最多排队 4 个。每个阶段等待上限 500 毫秒，并计入请求超时。队列已满或到达等待上限返回 429。请求在自己的期限内耗尽时间时返回超时。未领取的导出文件最多保留 4 份、合计 1 GiB，超过预算时可淘汰同一身份最早生成的文件，其他身份已占满配额时本次导出返回繁忙。票据最多有效 60 秒。已开始的下载在连续 60 秒无数据进展时释放下载槽。
 
 `/readyz` 是服务级探针，降级时给出 `published_models` 和 `unavailable_models` 数量。模型探针需要有该模型探针权限的会话或查询服务账号，返回 `model_revision` 和按来源别名组织的布尔值。它检查映射的表、字段、Parquet 对象元数据和关系端点类型。PostgreSQL 执行零行只读查询以验证权限。集群的 `workers` 按配置顺序返回每个 Worker 的检查结果，Worker 从共享存储读取发布归档，并使用自己的来源凭据和路径。探针使用独立执行槽，单次预算最多五秒。这些检查覆盖来源读取与映射结构，数据完整性检查走模型的数据校验流程。
 

@@ -1,3 +1,4 @@
+import { useServiceOptions } from './runtimeLimits';
 import { t } from './locale.ts';
 import { useState } from 'react';
 import { ArrowDown, ArrowRight, ArrowUp, Pencil, Plus, Trash2, X } from 'lucide-react';
@@ -64,6 +65,7 @@ export function Inspector({ model, selected, edit, select, openYaml, columns, id
   canConfigure?: boolean;
   canPreview?: boolean;
 }) {
+  const service = useServiceOptions();
   const { section, name } = selected;
   const item = model[section][name];
   const [renaming, setRenaming] = useState(false);
@@ -171,7 +173,8 @@ export function Inspector({ model, selected, edit, select, openYaml, columns, id
       } else if (Object.hasOwn(model.nodes, next) || Object.hasOwn(model.edges, next)) {
         throw new Error(t('标签或边类型已存在'));
       }
-      edit(doc => rename(doc, model, section, name, next));
+      if (!service && model.tasks.length && section !== 'sources') throw new Error(t('请先重试读取运行配置。'));
+      edit(doc => rename(doc, model, section, name, next, service?.builtin_tasks));
       select({ section, name: next });
     }} />}
 

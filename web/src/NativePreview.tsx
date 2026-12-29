@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useServiceOptions } from './runtimeLimits';
 import { api, errorText } from './api';
 import { nativePreviewPayload } from './nativeTables';
 import { t } from './locale';
@@ -7,6 +8,7 @@ type Preview = { columns: string[]; rows: (string | null)[][]; partial: boolean;
 type Measurement = { fields: { name: string; value_type?: string; tags?: string[] }[] };
 
 export function NativePreview({ model, source, table }: { model: string; source: Record<string, unknown>; table: string }) {
+  const rows = useServiceOptions()?.runtime_limits.service.native_preview_rows;
   const [result, setResult] = useState<Preview>();
   const [measurement, setMeasurement] = useState('');
   const [fields, setFields] = useState<Measurement['fields']>();
@@ -41,7 +43,7 @@ export function NativePreview({ model, source, table }: { model: string; source:
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
   return <section className="form-fields" aria-label={t('查询预览')}>
-    <button className="button" type="button" disabled={busy} onClick={() => run()}>{busy ? t('正在查询…') : t('预览前 50 行')}</button>
+    <button className="button" type="button" disabled={busy} onClick={() => run()}>{busy ? t('正在查询…') : rows ? t('预览前 {0} 行', rows) : t('查询预览')}</button>
     {source.type === 'guance' && table === 'measurements' && <>
       <label>{t('指标集')}<input value={measurement} onChange={e => {setMeasurement(e.target.value); setFields(undefined);}} /></label>
       <button className="button" type="button" disabled={!measurement.trim() || busy} onClick={() => run(measurement.trim())}>{t('读取指标字段')}</button>

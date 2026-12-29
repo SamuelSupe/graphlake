@@ -19,12 +19,13 @@ pub(super) fn bounds(range: Option<RangeLiteral>) -> Result<(usize, usize)> {
     } else {
         range.min
     };
+    let limit = i64::from(crate::runtime::limits().max_traversal_hops);
     ensure!(
-        (0..=256).contains(&min),
+        (0..=limit).contains(&min),
         "invalid shortest path lower bound"
     );
     if let Some(max) = max {
-        ensure!((min..=256).contains(&max), "invalid shortest path range");
+        ensure!((min..=limit).contains(&max), "invalid shortest path range");
         Ok((min as usize, max as usize))
     } else {
         ensure!(

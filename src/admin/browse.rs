@@ -11,7 +11,7 @@ use datafusion::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Catalog, Source,
+    ModelCatalog as Catalog, Source,
     source::{ReadStats, parquet::ParquetTable, postgres::Snapshot},
 };
 
@@ -100,6 +100,7 @@ async fn read(
     model: &str,
 ) -> anyhow::Result<Listing> {
     let mut listing = Listing::default();
+    let limit = crate::runtime::limits().browse_items;
     let stats = Arc::new(ReadStats::default());
     let timeout = app.options.timeout;
     let runtime = Arc::new(
@@ -203,13 +204,13 @@ async fn read(
                     let path = object.location.to_string();
                     budget.try_grow(path.len() + 64)?;
                     listing.objects.push(path);
-                    if listing.objects.len() > 2000 {
+                    if listing.objects.len() > limit {
                         listing.truncated = true;
                         break;
                     }
                 }
                 listing.objects.sort();
-                listing.objects.truncate(2000);
+                listing.objects.truncate(limit);
                 return Ok(listing);
             }
             if let Some(name) = relation {
@@ -243,7 +244,7 @@ async fn read(
                     .0
                 });
             } else {
-                listing.tables = tables.keys().cloned().collect();
+                listing.tables = tables.keys().take(limit + 1).cloned().collect();
             }
         }
         Source::Sqlite { path } => {
@@ -313,7 +314,7 @@ async fn read(
                 .await?;
                 provider = Some(Arc::new(table));
             } else {
-                listing.tables = tables.keys().take(2001).cloned().collect();
+                listing.tables = tables.keys().take(limit + 1).cloned().collect();
             }
         }
         Source::Csv { tables } | Source::Jsonl { tables } => {
@@ -334,7 +335,7 @@ async fn read(
                     .0,
                 );
             } else {
-                listing.tables = tables.keys().take(2001).cloned().collect();
+                listing.tables = tables.keys().take(limit + 1).cloned().collect();
             }
         }
         Source::Delta { tables } => {
@@ -349,7 +350,9 @@ async fn read(
                         .0,
                 );
             } else {
-                listing.tables.extend(tables.keys().take(2001).cloned());
+                listing
+                    .tables
+                    .extend(tables.keys().take(limit + 1).cloned());
             }
         }
         Source::Iceberg {
@@ -385,7 +388,7 @@ async fn read(
                         .list_tables(&namespace)
                         .await?
                         .into_iter()
-                        .take(2001)
+                        .take(limit + 1)
                         .map(|table| table.name().to_owned()),
                 );
             } else {
@@ -394,7 +397,7 @@ async fn read(
                         .list_namespaces(None)
                         .await?
                         .into_iter()
-                        .take(2001)
+                        .take(limit + 1)
                         .map(|name| name.as_ref().join(".")),
                 );
             }
@@ -518,7 +521,7 @@ async fn read(
                 .await?;
                 listing.tables = session.browse(namespace).await?;
             } else {
-                listing.schemas = mapped_namespaces(catalog, &request.source);
+                listing.schemas = mapped_namespaces(catalog, &request.source, limit);
             }
         }
         Source::Snowflake { .. } | Source::Bigquery { .. } => {
@@ -541,7 +544,7 @@ async fn read(
                 .await?;
                 listing.tables = session.browse(namespace).await?;
             } else {
-                listing.schemas = mapped_namespaces(catalog, &request.source);
+                listing.schemas = mapped_namespaces(catalog, &request.source, limit);
             }
         }
     }
@@ -554,13 +557,13 @@ async fn read(
                 nullable: field.is_nullable(),
             }));
     }
-    listing.truncated = listing.schemas.len() > 2000 || listing.tables.len() > 2000;
-    listing.schemas.truncate(2000);
-    listing.tables.truncate(2000);
+    listing.truncated = listing.schemas.len() > limit || listing.tables.len() > limit;
+    listing.schemas.truncate(limit);
+    listing.tables.truncate(limit);
     Ok(listing)
 }
 
-fn mapped_namespaces(catalog: &Catalog, source: &str) -> Vec<String> {
+fn mapped_namespaces(catalog: &Catalog, source: &str, limit: usize) -> Vec<String> {
     use std::collections::BTreeSet;
     catalog
         .nodes
@@ -580,6 +583,6 @@ fn mapped_namespaces(catalog: &Catalog, source: &str) -> Vec<String> {
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .take(2001)
+        .take(limit + 1)
         .collect()
 }

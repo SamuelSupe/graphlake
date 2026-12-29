@@ -1,12 +1,13 @@
 import { t } from './locale.ts';
+import { useRuntimeLimits } from './runtimeLimits';
 import { memo, useDeferredValue, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { Box, CircleHelp, Crosshair, Maximize, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import { api, ApiError, errorText, type ExplorationMatch, type ExplorationSearch, type GraphElement, type GraphExploration, type GraphSchema, type NeighborFilter, type QueryGraphPage, type QueryResult } from './api';
 import { GraphSearchMatches } from './GraphSearchMatches';
 import { GraphLegend } from './GraphLegend';
 import { NeighborControls } from './NeighborControls';
-import { appendGraph, combineVersions, focusNeighborhood, graphCaption, graphLabel, graphType, maxElements, mergePage, removeElement, searchCanvas, visibleGraphElements } from './graphExploration';
-import { edgeCurve, edgeLanes, forceVertexLimit, packPaths, positions, scene, type Layout, type Point } from './graphLayout';
+import { appendGraph, combineVersions, focusNeighborhood, graphCaption, graphLabel, graphType, mergePage, removeElement, searchCanvas, visibleGraphElements } from './graphExploration';
+import { edgeCurve, edgeLanes, packPaths, positions, scene, type Layout, type Point } from './graphLayout';
 
 const tones = ['#15718e', '#008576', '#6562ca', '#1659e8', '#b75f12', '#c44475'];
 const layoutNames = { radial: t('径向布局'), layered: t('分层布局'), force: t('力导向布局') } as const;
@@ -56,6 +57,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
   id: string; page: QueryResult; schema?: GraphSchema; activeRevision: string; timeout?: number; busy: boolean; reload: () => void; rerun?: () => void;
   ref?: Ref<GraphExplorerHandle>;
 }) {
+  const { canvas_elements: maxElements, force_vertices: forceVertexLimit, query: { search_page_size: searchPage } } = useRuntimeLimits();
   const [elements, setElements] = useState(page.graph.elements);
   const [steps, setSteps] = useState(page.graph.steps);
   const [graphTruncated, setGraphTruncated] = useState(page.graph.truncated && page.graph_next === undefined);
@@ -106,7 +108,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
   const suppressClick = useRef(false);
   const arrow = useId();
   const graph = useMemo(() => scene(elements, steps), [elements, steps]);
-  const placement = useMemo(() => positions(graph, layout), [graph, layout]);
+  const placement = useMemo(() => positions(graph, layout, forceVertexLimit), [graph, layout, forceVertexLimit]);
   const vertices = useMemo(() => graph.vertices.filter(element => visibleIds.has(element.id)), [graph.vertices, visibleIds]);
   const lanes = useMemo(() => edgeLanes(graph.edges), [graph.edges]);
   const dense = visibleElements.length > 400;
@@ -144,7 +146,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
     const prefix = crypto.randomUUID() + ':';
     const incoming = result.graph.elements.map(element => !result.csr_generation && element.transient && element.kind === 'edge'
       ? { ...element, id: prefix + element.id } : element);
-    const next = appendGraph(elements, incoming);
+    const next = appendGraph(elements, incoming, maxElements);
     if (!next) return t('追加结果会超过画布上限。移除部分元素后再试。');
     const nextSteps = [...new Map([...steps, ...result.graph.steps].map(step => [JSON.stringify(step), step])).values()];
     setElements(next);
@@ -155,7 +157,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
       setContinuations(previous => [...previous, { snapshot, next, prefix }]);
     }
     setAddedFrom(versions);
-    fit(positions(scene(next, nextSteps), layout));
+    fit(positions(scene(next, nextSteps), layout, forceVertexLimit));
   } }));
 
   useEffect(() => () => {
@@ -230,7 +232,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
       setMessage({ text: t('在当前数据源中未找到该元素。'), error: true });
       return;
     }
-    const merged = mergePage(batchMode ? [result.selected] : canvas, result.selected, result.graph.elements);
+    const merged = mergePage(batchMode ? [result.selected] : canvas, result.selected, result.graph.elements, maxElements);
     if (batchMode) {
       if (!original) setOriginal({ elements, selected, camera, autoFit: autoFit.current, overrides, expansions, focused, searchScope, layout, search, searchResult });
       changeCanvas(merged.elements);
@@ -239,7 +241,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
     } else setElements(merged.elements);
     setAddedFrom(previous => [...new Map([...previous, ...result.sources].map(source => [source.source, source])).values()]);
     if (filter) {
-      if (canvas.length <= 2 && merged.added) fit(positions(scene(merged.elements, steps), layout));
+      if (canvas.length <= 2 && merged.added) fit(positions(scene(merged.elements, steps), layout, forceVertexLimit));
       const id = result.selected.id;
       if (result.page_cursor) {
         setSearchScope({ anchor: result.selected, filter, cursor: result.page_cursor, key: JSON.stringify([id, filter]) });
@@ -367,7 +369,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
       if (controller.signal.aborted) return;
       const incoming = response.graph.elements.map(element => !page.csr_generation && current.prefix && element.transient && element.kind === 'edge'
         ? { ...element, id: current.prefix + element.id } : element);
-      const next = appendGraph(replace ? [] : elements, incoming);
+      const next = appendGraph(replace ? [] : elements, incoming, maxElements);
       if (!next) {
         setContinuations(previous => [{ ...current, loaded: response }, ...previous.slice(1)]);
         setQueryGraphError(t('下一批超过画布上限。移除元素或聚焦子图后可继续加载。'));
@@ -386,7 +388,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
       const remaining = response.next === null ? [] : [{ ...current, next: response.next, loaded: undefined }];
       setContinuations(previous => [...remaining, ...previous.slice(1)]);
       if (response.next === null) setGraphTruncated(previous => previous || response.incomplete);
-      if (replace || !elements.length) fit(positions(scene(next, response.graph.steps), layout));
+      if (replace || !elements.length) fit(positions(scene(next, response.graph.steps), layout, forceVertexLimit));
     } catch (cause) {
       if (!controller.signal.aborted) setQueryGraphError(errorText(cause));
     } finally {
@@ -403,7 +405,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
     setExpansions(previous => new Map([...previous].filter(([id]) => retained.has(id))));
     setOverrides(new Map());
     setMessage(undefined);
-    fit(positions(scene(next, steps), layout));
+    fit(positions(scene(next, steps), layout, forceVertexLimit));
   }
 
   function restoreCanvas() {
@@ -598,7 +600,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
         const next = event.target.value as Layout;
         setOverrides(new Map());
         setLayout(next);
-        fit(new Map([...positions(graph, next)].filter(([id]) => visibleIds.has(id))));
+        fit(new Map([...positions(graph, next, forceVertexLimit)].filter(([id]) => visibleIds.has(id))));
       }}>{Object.entries(layoutNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
       {layout === 'force' && graph.vertices.length > forceVertexLimit && <span className="muted small">{t('节点较多，使用径向布局')}</span>}
       <div className="explorer-zoom">
@@ -642,11 +644,11 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
               return loaded ? labelFor(loaded) : match.label;
             }} />
           : !crossSearch && matches.length > 0 && <GraphSearchMatches key={deferredSearch} matches={matches} locate={locate} label={labelFor} />}
-        {crossSearch && crossSearch.total > 100 && <div className="explorer-search-controls">
+        {crossSearch && crossSearch.total > searchPage && <div className="explorer-search-controls">
           <button className="button compact" disabled={searching || crossSearch.offset === 0}
-            onClick={() => void searchBatches(crossSearch.offset - 100)}>{t('上一组匹配')}</button>
-          <button className="button compact" disabled={searching || crossSearch.offset + 100 >= crossSearch.total}
-            onClick={() => void searchBatches(crossSearch.offset + 100)}>{t('下一组匹配')}</button>
+            onClick={() => void searchBatches(crossSearch.offset - searchPage)}>{t('上一组匹配')}</button>
+          <button className="button compact" disabled={searching || crossSearch.offset + searchPage >= crossSearch.total}
+            onClick={() => void searchBatches(crossSearch.offset + searchPage)}>{t('下一组匹配')}</button>
         </div>}
       </div>
       <GraphLegend elements={elements} schema={schema} hidden={hiddenTypes} labels={displayLabels} color={color}
@@ -682,7 +684,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
       {queryGraphError && <span role="alert">{queryGraphError}</span>}
     </div>}
     {graphTruncated && !focused && !continuations.length && <p className="explorer-help">{t('查询图可能未包含全部元素。可从当前节点继续探索。')}</p>}
-    {(held || elements.length === maxElements) && <div className="explorer-notice" role="status">
+    {(held || elements.length >= maxElements) && <div className="explorer-notice" role="status">
       <span>{held
         ? t('画布空间不足。可切换到当前批次，或腾出空间后继续加入。')
         : t('画布已满（{0} 个元素）。移除节点或聚焦子图后可继续加入。', maxElements)}</span>
@@ -758,7 +760,7 @@ export function GraphExplorer({ id, page, schema, activeRevision, timeout, busy,
             const next = focusNeighborhood(elements, steps, item.id);
             changeCanvas(next);
             setFocused(true);
-            if (next.length === elements.length && elements.length === maxElements) {
+            if (next.length === elements.length && elements.length >= maxElements) {
               setMessage({ text: t('当前元素都在此节点的一跳内，可移除节点腾出空间。') });
             }
           }}><Crosshair size={14} />{t('聚焦子图')}</button>}

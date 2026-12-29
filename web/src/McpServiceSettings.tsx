@@ -1,4 +1,5 @@
 import { t } from './locale.ts';
+import { useServiceOptions } from './runtimeLimits';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, errorText } from './api';
 import type { McpConfig, McpSnapshot } from './mcp';
@@ -14,6 +15,8 @@ function editableSnapshot(snapshot: McpSnapshot): McpSnapshot {
 export default function McpServiceSettings({ locked, visible, onDirty }: {
   locked: boolean; visible: boolean; onDirty: (value: boolean) => void;
 }) {
+  const limits = useServiceOptions()?.runtime_limits;
+  const effectiveRows = limits && Math.min(limits.preview_rows, limits.service.mcp_max_rows);
   const [snapshot, setSnapshot] = useState<McpSnapshot>();
   const [config, setConfig] = useState<McpConfig>();
   const [busy, setBusy] = useState(false);
@@ -71,9 +74,10 @@ export default function McpServiceSettings({ locked, visible, onDirty }: {
               <div><label htmlFor="mcp-query">{t('启用查询服务')}</label><p id="mcp-query-help" className="settings-hint"><code>/mcp/query</code>{t(' · 只读查询已发布模型，支持 Cypher、SQL 和 Gremlin。')}</p></div>
             </div>
             <div className="settings-grid">
-              <div className="mcp-field"><label htmlFor="mcp-max-rows">{t('最多返回行数（必填）')}</label><input id="mcp-max-rows" type="number" name="max_rows" min="1" max="500" step="1" required aria-describedby="mcp-rows-help" value={Number.isNaN(config.max_rows) ? '' : config.max_rows} onChange={event => change('max_rows', event.target.valueAsNumber)} /><small id="mcp-rows-help" className="settings-hint">{t('1–500 行，超出时标记截断')}</small></div>
-              <div className="mcp-field"><label htmlFor="mcp-timeout">{t('查询超时（毫秒，必填）')}</label><input id="mcp-timeout" type="number" name="timeout_ms" min="1" max="60000" step="1" required aria-describedby="mcp-timeout-help" value={Number.isNaN(config.timeout_ms) ? '' : config.timeout_ms} onChange={event => change('timeout_ms', event.target.valueAsNumber)} /><small id="mcp-timeout-help" className="settings-hint">{t('1–60000 毫秒，服务上限 {0} 毫秒', snapshot.server_timeout_ms)}</small></div>
+              <div className="mcp-field"><label htmlFor="mcp-max-rows">{t('最多返回行数（必填）')}</label><input id="mcp-max-rows" type="number" name="max_rows" min="1" max={limits?.service.mcp_max_rows} step="1" required aria-describedby="mcp-rows-help" value={Number.isNaN(config.max_rows) ? '' : config.max_rows} onChange={event => change('max_rows', event.target.valueAsNumber)} /><small id="mcp-rows-help" className="settings-hint">{limits && t('1–{0} 行，超出时标记截断', limits.service.mcp_max_rows)}</small></div>
+              <div className="mcp-field"><label htmlFor="mcp-timeout">{t('查询超时（毫秒，必填）')}</label><input id="mcp-timeout" type="number" name="timeout_ms" min="1" max={limits?.service.max_timeout_ms} step="1" required aria-describedby="mcp-timeout-help" value={Number.isNaN(config.timeout_ms) ? '' : config.timeout_ms} onChange={event => change('timeout_ms', event.target.valueAsNumber)} /><small id="mcp-timeout-help" className="settings-hint">{limits && t('1–{0} 毫秒，服务上限 {1} 毫秒', limits.service.max_timeout_ms, snapshot.server_timeout_ms)}</small></div>
             </div>
+            {effectiveRows !== undefined && config.max_rows > effectiveRows && <p className="settings-hint">{t('受预览上限限制，查询最多返回 {0} 行。', effectiveRows)}</p>}
             {config.timeout_ms > snapshot.server_timeout_ms && <p className="settings-hint">{t('受服务上限限制，实际超时为 {0} 毫秒。', snapshot.server_timeout_ms)}</p>}
           </fieldset>
           <fieldset className="settings-fields" disabled={blocked}>

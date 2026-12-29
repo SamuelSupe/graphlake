@@ -528,6 +528,22 @@ def main():
             ):
                 login(base, password)
                 verify(base, fixture)
+
+            # Native previews have a separate row and payload budget.
+            limits = root / "limits.yaml"
+            for byte_limit, expected_status in [(4096, 200), (1, 422)]:
+                limits.write_text(f"preview_rows: 1\nservice: {{native_preview_rows: 2, native_preview_bytes: {byte_limit}}}\n")
+                fixture.fault = ""
+                with (
+                    patch.dict(os.environ, env),
+                    process([*command, "--runtime-config", limits], root / f"preview-{byte_limit}.log", "GraphLake admin http") as (_, base),
+                ):
+                    login(base, password)
+                    status, response = call(base, "/api/v1/models/releases/native-preview",
+                                            {"source": {"type": "guance", "connection": "RELEASE"}, "table": "services"})
+                    assert status == expected_status, (status, response)
+                    if status == 200:
+                        assert len(response["rows"]) == 2 and response["partial"], response
         finally:
             fixture.shutdown()
 

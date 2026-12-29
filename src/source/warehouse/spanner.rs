@@ -95,8 +95,9 @@ impl Client {
 impl Snapshot {
     #[cfg(feature = "admin")]
     pub(crate) async fn browse(&self) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         use futures::TryStreamExt;
-        let (_, result) = self.query("SELECT TABLE_SCHEMA AS schema_name, TABLE_NAME AS table_name FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_CATALOG = '' AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_SCHEMA, TABLE_NAME LIMIT 2001".into(), &[]).await?;
+        let (_, result) = self.query(format!("SELECT TABLE_SCHEMA AS schema_name, TABLE_NAME AS table_name FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_CATALOG = '' AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_SCHEMA, TABLE_NAME LIMIT {limit}"), &[]).await?;
         let mut rows = std::pin::pin!(rows(result));
         let mut names = Vec::new();
         while let Some(row) = rows.try_next().await? {

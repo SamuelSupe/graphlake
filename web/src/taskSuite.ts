@@ -1,3 +1,4 @@
+import { record, text, type ModelMap } from './model.ts';
 import { t } from './locale.ts';
 import { isMap, isSeq, parseDocument, type Document } from 'yaml';
 
@@ -6,7 +7,22 @@ const windowParameters = [
   { key: 'window_end', label: t('窗口结束时间'), time: true },
 ];
 
-export const tasks = [
+export type TaskView = {
+  id: string; name: string; description: string;
+  parameters: { key: string; label: string; time?: boolean }[];
+};
+
+export function modelTasks(definitions: ModelMap): TaskView[] {
+  return Object.entries(definitions).map(([id, definition]) => {
+    const windowed = Array.isArray(definition.steps) && definition.steps.some(step => text(record(step).event_time));
+    return { id, name: id, description: text(definition.description), parameters: [
+      ...Object.keys(record(definition.parameters)).map(key => ({ key, label: key })),
+      ...(windowed ? windowParameters : []),
+    ] };
+  });
+}
+
+export const tasks: TaskView[] = [
   {
     id: 'offboarded_account_exposure', name: t('离职账号残留授权'), description: t('核对残留授权与离职后访问记录。'),
     parameters: [
@@ -20,7 +36,7 @@ export const tasks = [
     id: 'alert_identity_device_context', name: t('告警关联身份与设备'), description: t('追溯告警时点的身份归属、设备活动和共享 IP 线索。'),
     parameters: [{ key: 'alert_id', label: t('告警标识') }, ...windowParameters],
   },
-] as const;
+];
 
 export const taskName = (id: string) => tasks.find(task => task.id === id)?.name ?? id;
 export const subjects: Record<string, string> = { found: t('找到主体'), not_found: t('未找到主体'), no_departure_at_as_of: t('指定时点尚未离职') };
@@ -37,7 +53,7 @@ const findingNames: Record<string, string> = {
   account_device_correlation: t('通过设备关联的账号'),
   shared_ip_correlation: t('共享 IP 线索'),
 };
-export const findingName = (kind: string) => Object.hasOwn(findingNames, kind) ? findingNames[kind] : kind;
+export const findingName = (kind: string, task: string) => tasks.some(item => item.id === task) && Object.hasOwn(findingNames, kind) ? findingNames[kind] : kind;
 
 export type SuiteDraft = { tables: string; cases: string[] };
 export const emptySuite: SuiteDraft = { tables: '{}', cases: [] };

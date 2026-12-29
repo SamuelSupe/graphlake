@@ -108,21 +108,22 @@ function Case({ result }: { result: ImpactCase }) {
         <Outcome label={t('候选版本')} subject={result.candidate_subject} matches={result.candidate_matches}
           count={result.candidate_findings} evidence={result.candidate_anchor} />
       </div>
-      {same && !result.issue && <p className="muted small">{t('结果与证据无变化。')}</p>}
-      <Findings label={t('新增结果')} findings={result.added} />
-      <Findings label={t('移除结果')} findings={result.removed} />
+      {result.baseline_inapplicable && <p className="muted small">{t('该场景超出旧版本允许的事件窗口，仅校验候选版本。')}</p>}
+      {same && !result.issue && !result.baseline_inapplicable && <p className="muted small">{t('结果与证据无变化。')}</p>}
+      <Findings task={result.task} label={t('新增结果')} findings={result.added} />
+      <Findings task={result.task} label={t('移除结果')} findings={result.removed} />
       {result.changed.length > 0 && <section className="form-fields">
         <h4>{t('结果或证据变化（{0}）', result.changed.length)}</h4>
         {result.changed.map(([before, after], index) => <div className="business-comparison" key={index}>
-          <Findings label={t('变更前')} findings={[before]} />
-          <Findings label={t('变更后')} findings={[after]} />
+          <Findings task={result.task} label={t('变更前')} findings={[before]} />
+          <Findings task={result.task} label={t('变更后')} findings={[after]} />
         </div>)}
       </section>}
       {result.expected_on_mismatch && <details className="form-disclosure">
         <summary>{t('预期结果')}</summary>
         <Outcome label={t('固定场景预期')} subject={result.expected_on_mismatch.subject} matches={null}
           count={result.expected_on_mismatch.findings.length} evidence={result.expected_on_mismatch.anchor} />
-        <Findings label={t('预期发现')} findings={result.expected_on_mismatch.findings} />
+        <Findings task={result.task} label={t('预期发现')} findings={result.expected_on_mismatch.findings} />
       </details>}
       <details className="form-disclosure"><summary>{t('运行参数')}</summary><pre className="business-parameters">{JSON.stringify(result.parameters, null, 2)}</pre></details>
     </div>
@@ -141,13 +142,13 @@ function Outcome({ label, subject, matches, count, evidence }: {
   </section>;
 }
 
-function Findings({ label, findings }: { label: string; findings: Finding[] }) {
+function Findings({ label, findings, task }: { label: string; findings: Finding[]; task: string }) {
   if (!findings.length) return null;
   return <section className="form-fields">
     <h4>{t('{0}（{1}）', label, findings.length)}</h4>
     <ol className="business-findings">
       {findings.map((finding, index) => <li key={index}>
-        <strong>{findingName(finding.kind)}</strong>
+        <strong>{findingName(finding.kind, task)}</strong>
         <dl>{Object.entries(finding.values).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value ?? '—'}</dd></div>)}</dl>
         {finding.evidence.map((evidence, position) => <EvidenceDetails key={position} evidence={evidence} />)}
       </li>)}

@@ -252,7 +252,7 @@ pub(in crate::admin) async fn mcp_schema(
     };
     Ok(Json(json!({
         "model_revision": revision,
-        "tasks": engine.catalog.tasks,
+        "tasks": engine.catalog.task_ids().collect::<Vec<_>>(),
         "schema": graph(&engine.catalog, true, types.as_ref()),
         "type_resolution": resolution,
     })))

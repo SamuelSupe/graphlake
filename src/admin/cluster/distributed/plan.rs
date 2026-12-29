@@ -34,7 +34,7 @@ use datafusion_proto::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Distributed, MAX_STAGES, Output, Task, shuffle};
+use super::{Distributed, Output, Task, shuffle};
 use crate::{
     engine::QueryScope,
     source::parquet::{ParquetTable, ScanObject},
@@ -401,7 +401,9 @@ pub(super) fn build(
     let parallel_scan = stages.iter().any(|stage| {
         stage.parquet.is_some() && stage.input.output_partitioning().partition_count() > 1
     });
-    if !(has_staged_input || parallel_scan) || stages.len() > MAX_STAGES {
+    if !(has_staged_input || parallel_scan)
+        || stages.len() > crate::runtime::limits().cluster.max_stages
+    {
         return Ok(None);
     }
     Ok(Some((rewritten, stages)))

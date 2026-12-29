@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client';
 import { Bot, LayoutDashboard, LogOut, Network, Settings2, ShieldCheck, Terminal, UserRound } from 'lucide-react';
 import { api, ApiError, errorText, type ModelSummary, type SavedModel } from './api';
 import { AuthGate, type Session } from './Auth';
+import { resolveServiceOptions, ServiceOptionsContext, type ServiceOptions } from './runtimeLimits';
 import { LanguageSelect } from './LanguageSelect';
 import { ThemeToggle } from './ThemeToggle';
 import { Access, type Grants } from './Access';
@@ -51,7 +52,9 @@ function App({ logout, locked, identity }: { logout?: () => Promise<void>; locke
   const [grants, setGrants] = useState<Grants>();
   const [permissionError, setPermissionError] = useState('');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>();
-  const [receipts, setReceipts] = useState(false);
+  const [service, setService] = useState<ReturnType<typeof resolveServiceOptions>>();
+  const [serviceError, setServiceError] = useState<string>();
+  const [serviceAttempt, retryService] = useState(0);
   const [recovered, setRecovered] = useState<SavedModel>();
   const [path, setPath] = useState(window.location.pathname);
   const [overviewVisited, setOverviewVisited] = useState(() => isOverview(path));
@@ -111,11 +114,24 @@ function App({ logout, locked, identity }: { logout?: () => Promise<void>; locke
     Promise.all([listing, roles]).then(() => {
       if (!controller.signal.aborted) setRefreshingModels(false);
     });
-    api<{ mutation_receipts: boolean }>('/options', options).then(value => {
-      if (!controller.signal.aborted) setReceipts(value.mutation_receipts);
-    }, () => {});
     return () => controller.abort();
   }, [administrator, locked, attempt]);
+
+  useEffect(() => {
+    if (locked) return;
+    const controller = new AbortController();
+    setServiceError(undefined);
+    api<ServiceOptions>('/options', { signal: controller.signal }).then(value => {
+      if (controller.signal.aborted) return;
+      if (value) setService(resolveServiceOptions(value));
+      else setServiceError('');
+    }, cause => {
+      if (controller.signal.aborted) return;
+      // Preserve the last confirmed settings and the mounted exploration during a failed refresh.
+      setServiceError(errorText(cause));
+    });
+    return () => controller.abort();
+  }, [locked, serviceAttempt]);
 
   const navigate = useCallback((next: string, replace = false) => {
     if (next === current.current) return;
@@ -179,7 +195,7 @@ function App({ logout, locked, identity }: { logout?: () => Promise<void>; locke
   const workspaceModels = availableModels?.filter(model => workspace === 'query' ? canQuery(model.id) : canReadModel(model.id));
   const directoryModels = id && !administrator && workspaceModels ? [] : workspaceModels;
   currentWorkspace.current = workspace;
-  const mutations = useMutations(actor, receipts, model => {
+  const mutations = useMutations(actor, service?.mutation_receipts ?? false, model => {
     setRecovered(model);
     reloadModels();
     if (model && path === '/new') navigate(modelPath(model.id), true);
@@ -238,7 +254,7 @@ function App({ logout, locked, identity }: { logout?: () => Promise<void>; locke
     : canUseQuery ? { href: '/query', label: t('查询'), Icon: Terminal } : undefined;
   const inModelsArea = !overviewPage && !accessPage && !settingsPage && !aiPage;
 
-  return <div className="app-shell">
+  return <ServiceOptionsContext.Provider value={service}><div className="app-shell">
     <a className="skip-link" href="#workspace-content">{t('跳转到工作区')}</a>
     <ConsoleNavigation page={pageTitle} home={() => navigate(primaryNav?.href ?? '/')} account={account}>
       <span className="rail-section">{t('工作区')}</span>
@@ -260,6 +276,10 @@ function App({ logout, locked, identity }: { logout?: () => Promise<void>; locke
       </AppLink>}
     </ConsoleNavigation>
     <div className="app-content" id="workspace-content" tabIndex={-1}>
+    {serviceError !== undefined && <div className="global-mutation"><div className="notice error" role="alert">
+      {t('无法读取运行配置。{0}', serviceError)}
+      <button type="button" className="text-button" onClick={() => retryService(value => value + 1)}>{t('重试读取配置')}</button>
+    </div></div>}
     {mutations.banner && <div className="global-mutation">{mutations.banner}</div>}
     {openModels.map(model => {
       const modelers = administrator || grantFor(model).includes('modeler');
@@ -357,7 +377,7 @@ function App({ logout, locked, identity }: { logout?: () => Promise<void>; locke
         setDraft({ id: key, yaml: emptyModel(name), revision: '', active_revision: null, status: 'unchecked' });
         navigate('/new');
       }} />}
-  </div>;
+  </div></ServiceOptionsContext.Provider>;
 }
 
 const recovery = /^\/recovery\/?$/.test(window.location.pathname);

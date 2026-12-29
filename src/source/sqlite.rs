@@ -112,8 +112,8 @@ impl Snapshot {
     #[cfg(feature = "admin")]
     pub(crate) async fn browse(&self) -> Result<Vec<String>> {
         self.run(|connection| {
-            Ok(connection.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT 2001")?
-                .query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+            Ok(connection.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT ?")?
+                .query_map([crate::source::browse_fetch_limit() as i64], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
         }).await
     }
 

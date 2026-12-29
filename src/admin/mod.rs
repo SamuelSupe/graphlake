@@ -99,6 +99,11 @@ struct App {
     ha_ready: std::sync::atomic::AtomicBool,
 }
 
+/// Default admin request timeout, capped by the configured service maximum.
+pub fn default_timeout_ms() -> u64 {
+    60_000.min(crate::runtime::limits().service.max_timeout_ms)
+}
+
 /// Settings for the loopback service and its optional read-only driver endpoints.
 pub struct ServiceOptions {
     pub port: u16,
@@ -198,10 +203,17 @@ pub async fn serve_clustered_with_status(
         public_url,
         coordinator_failover,
     } = settings;
-    ensure!((1..=60_000).contains(&timeout_ms), "invalid admin timeout");
+    let limits = crate::runtime::limits();
+    let service = &limits.service;
     ensure!(
-        (1..=8).contains(&query_slots),
-        "query slots must be between 1 and 8"
+        (1..=service.max_timeout_ms).contains(&timeout_ms),
+        "invalid admin timeout (maximum {} ms)",
+        service.max_timeout_ms
+    );
+    ensure!(
+        (1..=service.max_query_slots).contains(&query_slots),
+        "query slots must be between 1 and {}",
+        service.max_query_slots
     );
     ensure!(
         bolt_port.is_none() || driver_model.is_some(),
@@ -403,7 +415,8 @@ pub async fn serve_clustered_with_status(
             });
         let local_tables =
             local_tables::LocalTables::open(models.source_directory().to_owned(), managed_tables)?;
-        let exploration_slots = (query_slots + 1).min(4);
+        let sync_slots = limits.sync_slots;
+        let exploration_slots = (query_slots + 1).min(service.exploration_slots);
         let query_memory = cluster
             .as_ref()
             .map_or(QueryOptions::default().memory_bytes, |cluster| {
@@ -421,42 +434,45 @@ pub async fn serve_clustered_with_status(
                 max_queries: query_slots,
                 memory_bytes: query_slots
                     .saturating_mul(query_memory)
-                    .min(crate::EngineLimits::default().memory_bytes),
+                    .min(service.query_memory_mib.saturating_mul(1024 * 1024)),
                 spill_bytes: query_slots as u64 * QueryOptions::default().spill_bytes,
             })?),
             sync_admission: Arc::new(crate::engine::Admission::new(crate::EngineLimits {
-                max_queries: 2,
-                memory_bytes: 2 * QueryOptions::default().memory_bytes,
-                spill_bytes: 2 * QueryOptions::default().spill_bytes,
+                max_queries: sync_slots,
+                memory_bytes: sync_slots * QueryOptions::default().memory_bytes,
+                spill_bytes: sync_slots as u64 * QueryOptions::default().spill_bytes,
             })?),
             probe_admission: Arc::new(crate::engine::Admission::new(crate::EngineLimits {
-                max_queries: 2,
-                memory_bytes: 2 * ops::MODEL_PROBE_MEMORY_BYTES,
+                max_queries: service.model_probe_slots,
+                memory_bytes: service.model_probe_slots * ops::model_probe_memory_bytes(),
                 spill_bytes: 0,
             })?),
             impact_admission: Arc::new(crate::engine::Admission::new(crate::EngineLimits {
-                max_queries: 4,
-                memory_bytes: 4 * 64 * 1024 * 1024,
-                spill_bytes: 256 * 1024 * 1024,
+                max_queries: service.validation_slots,
+                memory_bytes: (service.validation_slots * limits.tasks.validation_memory_mib)
+                    .saturating_mul(1024 * 1024),
+                spill_bytes: (service.validation_slots * limits.tasks.validation_spill_mib) as u64
+                    * 1024
+                    * 1024,
             })?),
             exploration_admission: Arc::new(crate::engine::Admission::new(crate::EngineLimits {
                 max_queries: exploration_slots,
                 memory_bytes: exploration_slots * QueryOptions::default().memory_bytes,
                 spill_bytes: exploration_slots as u64 * QueryOptions::default().spill_bytes,
             })?),
-            query_waiters: Semaphore::new(16),
-            export_waiters: Semaphore::new(4),
-            explore_work: Semaphore::new(8),
-            explore_producers: Arc::new(Semaphore::new(2)),
-            explore_recovery: Arc::new(Semaphore::new(2)),
+            query_waiters: Semaphore::new(service.query_waiters),
+            export_waiters: Semaphore::new(service.export_waiters),
+            explore_work: Semaphore::new(service.exploration_requests),
+            explore_producers: Arc::new(Semaphore::new(service.exploration_producers)),
+            explore_recovery: Arc::new(Semaphore::new(service.exploration_recoveries)),
             explorations: Mutex::new(explorations),
-            metadata_work: Semaphore::new(4),
-            schema_work: Semaphore::new(1),
-            model_probes: Semaphore::new(2),
-            export_work: Arc::new(Semaphore::new(1)),
-            download_work: Arc::new(Semaphore::new(2)),
+            metadata_work: Semaphore::new(service.metadata_slots),
+            schema_work: Semaphore::new(service.schema_slots),
+            model_probes: Semaphore::new(service.model_probe_slots),
+            export_work: Arc::new(Semaphore::new(service.export_slots)),
+            download_work: Arc::new(Semaphore::new(service.download_slots)),
             download_owners: Arc::default(),
-            download_waiters: Semaphore::new(4),
+            download_waiters: Semaphore::new(service.download_waiters),
             downloads: Mutex::default(),
             results: Mutex::default(),
             active: Mutex::default(),
@@ -543,7 +559,8 @@ pub async fn serve_clustered_with_status(
         )
         .route("/v1/models/{id}/impact", get(tasks::http_business_status).post(tasks::http_impact))
         .route("/v1/models/{id}/impact/rollback", post(tasks::http_rollback_impact))
-        .route("/v1/models/{id}/task-suite", get(tasks::http_read_suite).put(tasks::http_save_suite))
+        .route("/v1/models/{id}/task-suite", get(tasks::http_read_suite).put(tasks::http_save_suite)
+            .layer(DefaultBodyLimit::max(6 * limits.tasks.max_suite_bytes.max(CATALOG_LIMIT) + 4096)))
         .route("/v1/models/{id}/publish", post(models::publish))
         .route("/v1/models/{id}/rollback", post(models::rollback))
         .route("/v1/models/{id}/unpublish", post(models::unpublish))
@@ -562,7 +579,20 @@ pub async fn serve_clustered_with_status(
         .route(
             "/v1/options",
             get(|State(app): State<Arc<App>>| async move {
-                Json(serde_json::json!({ "timeout_ms": app.options.timeout.as_millis() as u64, "query_recovery": app.cluster.is_some(), "mutation_receipts": app.ha.is_some() }))
+                let limits = crate::runtime::limits();
+                let runtime_limits = serde_json::json!({
+                    "preview_rows": limits.preview_rows,
+                    "preview_bytes": limits.preview_bytes,
+                    "browse_items": limits.browse_items,
+                    "canvas_elements": limits.canvas_elements,
+                    "force_vertices": limits.force_vertices,
+                    "sync_history": limits.sync_history,
+                    "service": limits.service,
+                    "tasks": limits.tasks,
+                    "query": limits.query,
+                    "sync": limits.sync,
+                });
+                Json(serde_json::json!({ "timeout_ms": app.options.timeout.as_millis() as u64, "query_recovery": app.cluster.is_some(), "mutation_receipts": app.ha.is_some(), "runtime_limits": runtime_limits, "builtin_tasks": crate::catalog::tasks::builtin_task_schema() }))
             }),
         )
         .route(

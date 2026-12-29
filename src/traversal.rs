@@ -113,7 +113,11 @@ impl Engine {
         options: QueryOptions,
         strategy: TraversalStrategy,
     ) -> Result<QueryResult> {
-        ensure!(request.max_hops <= 256, "max_hops must be at most 256");
+        let limit = crate::runtime::limits().max_traversal_hops as usize;
+        ensure!(
+            request.max_hops <= limit,
+            "max_hops must be at most {limit}"
+        );
         if let TraversalKind::Paths { min_hops } = &request.kind {
             ensure!(
                 *min_hops <= request.max_hops,

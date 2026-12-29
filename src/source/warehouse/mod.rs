@@ -56,6 +56,7 @@ enum Driver {
 impl Snapshot {
     #[cfg(feature = "admin")]
     pub(crate) async fn browse(&self, namespace: &str) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         let name = "table_name";
         let sql = match &self.driver {
             Driver::Snowflake(_) => {
@@ -63,7 +64,7 @@ impl Snapshot {
                     .split_once('.')
                     .context("expected database.schema")?;
                 format!(
-                    "SELECT TABLE_NAME AS \"{name}\" FROM {}.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{}' ORDER BY TABLE_NAME LIMIT 2001",
+                    "SELECT TABLE_NAME AS \"{name}\" FROM {}.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{}' ORDER BY TABLE_NAME LIMIT {limit}",
                     crate::catalog::ident(database),
                     schema.replace('\\', "\\\\").replace('\'', "''")
                 )
@@ -79,7 +80,7 @@ impl Snapshot {
                     "invalid BigQuery namespace"
                 );
                 format!(
-                    "SELECT table_name FROM `{project}.{dataset}.INFORMATION_SCHEMA.TABLES` ORDER BY table_name LIMIT 2001"
+                    "SELECT table_name FROM `{project}.{dataset}.INFORMATION_SCHEMA.TABLES` ORDER BY table_name LIMIT {limit}"
                 )
             }
         };

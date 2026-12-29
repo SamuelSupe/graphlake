@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub mod semantics;
+pub mod task_definitions;
 pub mod tasks;
 use semantics::{LabelSemantics, ModelSemantics};
 
@@ -563,6 +564,102 @@ pub struct Endpoint {
 }
 
 impl Catalog {
+    /// Load a graph mapping using the original embedded API. For a model with
+    /// task overrides or custom investigations, use [ModelCatalog::load].
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let model = ModelCatalog::load(path)?;
+        ensure!(
+            model.task_options == Default::default() && model.task_definitions.is_empty(),
+            "use ModelCatalog::load to preserve task options and definitions"
+        );
+        Ok(model.mapping)
+    }
+}
+
+/// A graph mapping with optional investigation rules. Keeping these outside
+/// [Catalog] preserves existing Rust struct literals and exhaustive patterns.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelCatalog {
+    #[serde(flatten)]
+    pub mapping: Catalog,
+    #[serde(
+        default,
+        skip_serializing_if = "task_definitions::TaskOptions::is_default"
+    )]
+    pub task_options: task_definitions::TaskOptions,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub task_definitions: BTreeMap<String, task_definitions::TaskDefinition>,
+}
+
+// Deserialize directly into the declared field types. Serde's flatten buffer
+// infers unquoted YAML keys such as N and Y as booleans before the graph's
+// string-keyed maps see them. They are valid label names in existing catalogs.
+impl<'de> Deserialize<'de> for ModelCatalog {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            graph: String,
+            #[serde(default)]
+            semantics: Option<ModelSemantics>,
+            #[serde(default)]
+            tasks: BTreeSet<tasks::BusinessTask>,
+            sources: BTreeMap<String, Source>,
+            nodes: BTreeMap<String, Node>,
+            #[serde(default)]
+            edges: BTreeMap<String, Edge>,
+            #[serde(default)]
+            export_locations: BTreeMap<String, String>,
+            #[serde(default)]
+            freshness: Freshness,
+            #[serde(default)]
+            task_options: task_definitions::TaskOptions,
+            #[serde(default)]
+            task_definitions: BTreeMap<String, task_definitions::TaskDefinition>,
+        }
+
+        let fields = Fields::deserialize(deserializer)?;
+        Ok(Self {
+            mapping: Catalog {
+                graph: fields.graph,
+                semantics: fields.semantics,
+                tasks: fields.tasks,
+                sources: fields.sources,
+                nodes: fields.nodes,
+                edges: fields.edges,
+                export_locations: fields.export_locations,
+                freshness: fields.freshness,
+            },
+            task_options: fields.task_options,
+            task_definitions: fields.task_definitions,
+        })
+    }
+}
+
+impl From<Catalog> for ModelCatalog {
+    fn from(mapping: Catalog) -> Self {
+        Self {
+            mapping,
+            task_options: Default::default(),
+            task_definitions: Default::default(),
+        }
+    }
+}
+
+impl std::ops::Deref for ModelCatalog {
+    type Target = Catalog;
+    fn deref(&self) -> &Catalog {
+        &self.mapping
+    }
+}
+
+impl std::ops::DerefMut for ModelCatalog {
+    fn deref_mut(&mut self) -> &mut Catalog {
+        &mut self.mapping
+    }
+}
+
+impl ModelCatalog {
     /// Load a graph mapping. Relative Parquet paths are resolved beside the mapping file.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
@@ -593,6 +690,14 @@ impl Catalog {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        self.mapping.validate_mapping_rules()?;
+        self.validate_task_definitions()?;
+        self.validate_tasks()
+    }
+}
+
+impl Catalog {
+    fn validate_mapping_rules(&self) -> Result<()> {
         ensure!(!self.graph.trim().is_empty(), "graph name is required");
         self.freshness.policy.validate()?;
         for (name, source) in &self.sources {
@@ -678,7 +783,7 @@ impl Catalog {
                 validate_columns_at(&endpoint.columns, name, side)?;
             }
         }
-        self.validate_tasks()
+        Ok(())
     }
 
     pub(crate) fn mapping(&self, name: &str) -> Mapping<'_> {
@@ -1359,6 +1464,33 @@ pub(crate) fn equal_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_catalog_preserves_legacy_values_and_rejects_unknown_fields() -> Result<()> {
+        let yaml = r#"graph: "001"
+sources: {db: {type: sqlite, path: "123"}}
+nodes:
+  N:
+    key: [id]
+    inputs:
+      - table: db.data
+        where:
+          - {column: amount, op: eq, value: -0.0}
+          - {column: id, op: eq, value: 9007199254740993}
+          - {column: kind, op: eq, value: "001"}
+"#;
+        let old: Catalog = serde_saphyr::from_str(yaml)?;
+        let model: ModelCatalog = serde_saphyr::from_str(yaml)?;
+        assert_eq!(serde_json::to_vec(&old)?, serde_json::to_vec(&model)?);
+        assert!(serde_saphyr::from_str::<ModelCatalog>(&format!("{yaml}typo: 10\n")).is_err());
+        assert!(serde_saphyr::from_str::<ModelCatalog>(&format!("{yaml}graph: other\n")).is_err());
+        let extended: ModelCatalog =
+            serde_saphyr::from_str(&format!("{yaml}task_options: {{max_window_days: 45}}\n"))?;
+        let roundtrip: ModelCatalog = serde_json::from_slice(&serde_json::to_vec(&extended)?)?;
+        assert_eq!(roundtrip.task_options.max_window_days, 45);
+        assert!(roundtrip.nodes.contains_key("N"));
+        Ok(())
+    }
 
     #[test]
     fn column_schema_validates_timezones_and_optional_binary() -> Result<()> {

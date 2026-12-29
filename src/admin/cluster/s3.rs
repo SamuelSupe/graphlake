@@ -64,22 +64,27 @@ impl HttpConnector for ArrowDownloadConnector {
     }
 }
 
-const MAX_RETRY_ATTEMPTS: usize = 4;
-const INITIAL_RETRY_BACKOFF: Duration = Duration::from_millis(50);
-const MAX_RETRY_BACKOFF: Duration = Duration::from_millis(800);
+fn retry_policy() -> (usize, Duration, Duration) {
+    let limits = &crate::runtime::limits().cluster;
+    (
+        limits.opendal_attempts,
+        Duration::from_millis(limits.opendal_initial_backoff_ms),
+        Duration::from_millis(limits.opendal_max_backoff_ms),
+    )
+}
 
 async fn retry_temporary<T, F, Fut>(mut op: F) -> std::result::Result<T, opendal::Error>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = std::result::Result<T, opendal::Error>>,
 {
-    let mut backoff = INITIAL_RETRY_BACKOFF;
-    for attempt in 0..MAX_RETRY_ATTEMPTS {
+    let (attempts, mut backoff, max_backoff) = retry_policy();
+    for attempt in 0..attempts {
         match op().await {
             Ok(value) => return Ok(value),
-            Err(error) if error.is_temporary() && attempt + 1 < MAX_RETRY_ATTEMPTS => {
+            Err(error) if error.is_temporary() && attempt + 1 < attempts => {
                 tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+                backoff = (backoff * 2).min(max_backoff);
             }
             Err(error) => return Err(error),
         }
@@ -90,13 +95,13 @@ where
 async fn list_next(
     lister: &mut oio::Lister,
 ) -> std::result::Result<Option<oio::Entry>, opendal::Error> {
-    let mut backoff = INITIAL_RETRY_BACKOFF;
-    for attempt in 0..MAX_RETRY_ATTEMPTS {
+    let (attempts, mut backoff, max_backoff) = retry_policy();
+    for attempt in 0..attempts {
         match oio::List::next(lister).await {
             Ok(entry) => return Ok(entry),
-            Err(error) if error.is_temporary() && attempt + 1 < MAX_RETRY_ATTEMPTS => {
+            Err(error) if error.is_temporary() && attempt + 1 < attempts => {
                 tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+                backoff = (backoff * 2).min(max_backoff);
             }
             Err(error) => return Err(error),
         }
@@ -108,13 +113,13 @@ async fn write_retry(
     writer: &mut oio::Writer,
     buffer: Buffer,
 ) -> std::result::Result<(), opendal::Error> {
-    let mut backoff = INITIAL_RETRY_BACKOFF;
-    for attempt in 0..MAX_RETRY_ATTEMPTS {
+    let (attempts, mut backoff, max_backoff) = retry_policy();
+    for attempt in 0..attempts {
         match oio::Write::write(writer, buffer.clone()).await {
             Ok(()) => return Ok(()),
-            Err(error) if error.is_temporary() && attempt + 1 < MAX_RETRY_ATTEMPTS => {
+            Err(error) if error.is_temporary() && attempt + 1 < attempts => {
                 tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+                backoff = (backoff * 2).min(max_backoff);
             }
             Err(error) => return Err(error),
         }
@@ -123,13 +128,13 @@ async fn write_retry(
 }
 
 async fn close_retry(writer: &mut oio::Writer) -> std::result::Result<Metadata, opendal::Error> {
-    let mut backoff = INITIAL_RETRY_BACKOFF;
-    for attempt in 0..MAX_RETRY_ATTEMPTS {
+    let (attempts, mut backoff, max_backoff) = retry_policy();
+    for attempt in 0..attempts {
         match oio::Write::close(writer).await {
             Ok(meta) => return Ok(meta),
-            Err(error) if error.is_temporary() && attempt + 1 < MAX_RETRY_ATTEMPTS => {
+            Err(error) if error.is_temporary() && attempt + 1 < attempts => {
                 tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+                backoff = (backoff * 2).min(max_backoff);
             }
             Err(error) => return Err(error),
         }
@@ -138,13 +143,13 @@ async fn close_retry(writer: &mut oio::Writer) -> std::result::Result<Metadata, 
 }
 
 async fn abort_retry(writer: &mut oio::Writer) -> std::result::Result<(), opendal::Error> {
-    let mut backoff = INITIAL_RETRY_BACKOFF;
-    for attempt in 0..MAX_RETRY_ATTEMPTS {
+    let (attempts, mut backoff, max_backoff) = retry_policy();
+    for attempt in 0..attempts {
         match oio::Write::abort(writer).await {
             Ok(()) => return Ok(()),
-            Err(error) if error.is_temporary() && attempt + 1 < MAX_RETRY_ATTEMPTS => {
+            Err(error) if error.is_temporary() && attempt + 1 < attempts => {
                 tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(MAX_RETRY_BACKOFF);
+                backoff = (backoff * 2).min(max_backoff);
             }
             Err(error) => return Err(error),
         }

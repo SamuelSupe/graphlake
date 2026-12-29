@@ -9,6 +9,7 @@ mod engine;
 mod graph_options;
 mod gremlin;
 mod json_output;
+mod runtime;
 mod scalar;
 mod source;
 mod traversal;
@@ -17,17 +18,23 @@ pub use catalog::semantics::{
     EvidenceSemantics, LabelSemantics, ModelSemantics, PropertySemantics, RelationKind,
     RelationSemantics, TemporalSemantics,
 };
+pub use catalog::task_definitions::{
+    TaskClassification, TaskDefinition, TaskHop, TaskOptions, TaskStep,
+};
 pub use catalog::tasks::BusinessTask;
 pub use catalog::{
     Catalog, Comparison, ConflictPolicy, DeltaTable, Edge, Endpoint, Freshness, FreshnessPolicy,
-    GraphInput, MysqlConnection, NativeSource, NativeTable, Node, ObjectFormat, Predicate, Scd2,
-    Source, StorageConfig, TextColumn, TextTable, TrinoCatalog,
+    GraphInput, ModelCatalog, MysqlConnection, NativeSource, NativeTable, Node, ObjectFormat,
+    Predicate, Scd2, Source, StorageConfig, TextColumn, TextTable, TrinoCatalog,
 };
 pub use datafusion::{arrow, common::ScalarValue, execution::SendableRecordBatchStream};
-pub use engine::{Engine, EngineLimits, Language, QueryMetrics, QueryOptions, QueryResult};
+pub use engine::{
+    Engine, EngineLimits, ExecutionSettings, Language, QueryMetrics, QueryOptions, QueryResult,
+};
 pub use graph_options::GraphOptions;
 #[doc(hidden)]
 pub use json_output::json_writer;
+pub use runtime::configure_runtime;
 pub use source::{ReadMetrics, SourceVersion};
 pub use tokio_util::sync::CancellationToken;
 pub use traversal::{

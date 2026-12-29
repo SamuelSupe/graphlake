@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::catalog::{MappedTable, ValidationSite};
-use crate::{Catalog, Engine};
+use crate::{Engine, ModelCatalog as Catalog};
 
 use super::{ApiResult, App, CATALOG_LIMIT, Error, access::Principal};
 
@@ -508,6 +508,7 @@ impl Models {
             let path = self.path(&id)?;
             if published_only {
                 if let Ok((active, _, catalog)) = self.published_catalog(&id) {
+                    let catalog = catalog.mapping;
                     result.push(Summary {
                         id,
                         name: catalog.graph,
@@ -535,6 +536,7 @@ impl Models {
                 summary.active_revision = model.active_revision;
                 summary.archive_error = model.archive_error;
                 if let Ok(catalog) = Catalog::parse_at(&model.yaml, &path) {
+                    let catalog = catalog.mapping;
                     summary.name = catalog.graph;
                     summary.sources = catalog.sources.len();
                     summary.nodes = catalog.nodes.len();
@@ -776,7 +778,7 @@ fn same_sources(left: &Catalog, right: &Catalog) -> bool {
         == serde_json::to_value(&right.sources).expect("catalog sources serialize")
 }
 
-pub(super) fn physical_tables(catalog: &Catalog) -> std::collections::BTreeSet<String> {
+pub(super) fn physical_tables(catalog: &crate::Catalog) -> std::collections::BTreeSet<String> {
     catalog
         .nodes
         .values()
@@ -1179,15 +1181,23 @@ async fn inspect(
         }
     }
     for task in &catalog.tasks {
-        for label in task.labels() {
+        for label in task.enabled_labels(catalog) {
+            let name = catalog.task_options.label(label.name);
             label
-                .validate_types(catalog, &schemas[label.name])
+                .validate_types(catalog, &schemas[name])
                 .map_err(|error| {
                     let mut response = Error::invalid("validation_failed", error.to_string());
-                    response.location = Some(ValidationSite::field(label.name, "tasks", None));
+                    response.location = Some(ValidationSite::field(name, "tasks", None));
                     response
                 })?;
         }
+    }
+    for (id, task) in &catalog.task_definitions {
+        task.validate_types(catalog, &schemas).map_err(|error| {
+            let mut response = Error::invalid("validation_failed", error.to_string());
+            response.location = Some(ValidationSite::field(id, "task_definitions", None));
+            response
+        })?;
     }
     Ok(schemas)
 }

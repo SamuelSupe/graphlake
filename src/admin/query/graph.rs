@@ -9,9 +9,6 @@ use crate::{
 
 use super::*;
 
-pub(super) const MAX_ELEMENTS: usize = 240;
-pub(super) const GRAPH_BYTES: usize = 120_000;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::admin) enum Kind {
@@ -150,7 +147,12 @@ pub(super) struct Collector {
 
 impl Default for Collector {
     fn default() -> Self {
-        Self::bounded(MAX_ELEMENTS, GRAPH_BYTES)
+        Self::bounded(
+            query_limits()
+                .graph_page_elements
+                .min(crate::runtime::limits().canvas_elements),
+            query_limits().graph_page_bytes,
+        )
     }
 }
 
@@ -418,7 +420,9 @@ impl Collector {
                 }
             }
             GraphColumn::List(item) => {
-                if let Some(values) = super::paths::list(array, row) {
+                if let Some(values) =
+                    super::paths::bounded_list(array, row, query_limits().graph_list_items)
+                {
                     for index in 0..values.len() {
                         self.value(catalog, item, values.as_ref(), index);
                     }
@@ -439,7 +443,7 @@ impl Collector {
     }
 }
 
-pub(super) fn result_pages(graph: Fragment) -> (Vec<Fragment>, bool) {
+pub(super) fn result_pages(graph: Fragment, mut budget: u64) -> (Vec<Fragment>, bool) {
     let mut incomplete = graph.truncated;
     let mut pages = Vec::new();
     let new_page = || Collector {
@@ -457,11 +461,18 @@ pub(super) fn result_pages(graph: Fragment) -> (Vec<Fragment>, bool) {
     let mut flush = |page: &mut Collector| {
         let fragment = std::mem::replace(page, new_page()).finish();
         if !fragment.elements.is_empty() {
+            // Repeated endpoints can make the persisted pages larger than the original graph.
+            let bytes = fragment.estimated_bytes();
+            if bytes > budget && !pages.is_empty() {
+                return false;
+            }
+            budget = budget.saturating_sub(bytes);
             pages.push(Fragment {
                 truncated: false,
                 ..fragment
             });
         }
+        true
     };
     for edge in graph
         .elements
@@ -475,7 +486,9 @@ pub(super) fn result_pages(graph: Fragment) -> (Vec<Fragment>, bool) {
         };
         let group = [from.clone(), to.clone(), edge.clone()];
         if !page.insert_group(group.iter().cloned()) {
-            flush(&mut page);
+            if !flush(&mut page) {
+                return (pages, true);
+            }
             if !page.insert_group(group.iter().cloned()) {
                 incomplete = true;
                 continue;
@@ -491,7 +504,9 @@ pub(super) fn result_pages(graph: Fragment) -> (Vec<Fragment>, bool) {
             continue;
         };
         if !page.insert_group([from.clone(), to.clone()]) || !page.insert_step(pair.clone()) {
-            flush(&mut page);
+            if !flush(&mut page) {
+                return (pages, true);
+            }
             if !page.insert_group([from.clone(), to.clone()]) || !page.insert_step(pair.clone()) {
                 incomplete = true;
                 continue;
@@ -501,13 +516,15 @@ pub(super) fn result_pages(graph: Fragment) -> (Vec<Fragment>, bool) {
     }
     for node in nodes.values().filter(|node| !used.contains(&node.id)) {
         if !page.insert_group([(*node).clone()]) {
-            flush(&mut page);
+            if !flush(&mut page) {
+                return (pages, true);
+            }
             if !page.insert_group([(*node).clone()]) {
                 incomplete = true;
             }
         }
     }
-    flush(&mut page);
+    incomplete |= !flush(&mut page);
     (pages, incomplete)
 }
 
@@ -619,7 +636,7 @@ fn tagged_entity(
     row: usize,
 ) -> Option<Element> {
     let label = text_key(record.column_by_name("label")?.as_ref(), row)?;
-    let key = super::paths::list(record.column_by_name("key")?.as_ref(), row)?;
+    let key = super::paths::key_list(record.column_by_name("key")?.as_ref(), row)?;
     let values = (0..key.len())
         .map(|index| text_key(key.as_ref(), index))
         .collect::<Option<_>>()?;
@@ -652,10 +669,14 @@ fn property_values<'a>(
 ) -> (Properties, bool) {
     let mut output = Properties::new();
     let mut clipped = false;
-    let mut remaining = 8192_usize;
+    let limits = query_limits();
+    let mut remaining = limits.graph_properties_bytes;
     let format = FormatOptions::default();
     for (name, array) in values {
-        if output.len() == 40 || name.len() > 1024 || name.len() + 12 > remaining {
+        if output.len() == limits.graph_properties
+            || name.len() > 1024
+            || name.len() + 12 > remaining
+        {
             clipped = true;
             break;
         }
@@ -669,7 +690,7 @@ fn property_values<'a>(
             };
             let mut text = CellText {
                 value: String::new(),
-                limit: remaining.min(1024),
+                limit: remaining.min(limits.graph_property_bytes),
                 exceeded: false,
             };
             if formatter.value(row).write(&mut text).is_err() {

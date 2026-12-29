@@ -9,7 +9,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::super::{ApiResult, Error, models};
-use crate::Source;
+use crate::{Source, runtime::sync::SyncLimits};
+
+mod history;
+pub(in crate::admin::local_tables) use history::{RUN_RESERVE, trim_oldest};
+
+const STATE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -35,15 +40,62 @@ pub(in crate::admin) struct Config {
     pub lookback: u64,
     #[serde(default)]
     pub deleted_column: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_value: Option<serde_json::Value>,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
 }
 fn default_timeout() -> u64 {
-    3600
+    crate::runtime::limits().sync.default_timeout_seconds
 }
 
 impl Config {
-    pub fn validate(&self) -> ApiResult<()> {
+    pub(super) fn validate_write(&self, previous: Option<&Self>) -> ApiResult<()> {
+        self.validate()?;
+        let limits = &crate::runtime::limits().sync;
+        if previous.is_none() && self.columns.len() > limits.max_columns {
+            return Err(Error::invalid(
+                "invalid_local_table",
+                format!("本地表最多选择 {} 个字段", limits.max_columns),
+            ));
+        }
+        // A settings edit can keep a previously admitted schedule or disable it.
+        let allowed_interval = |seconds: Option<u64>, old: Option<u64>| {
+            seconds == old
+                || seconds.is_none_or(|v| {
+                    (limits.min_interval_seconds..=limits.max_interval_seconds).contains(&v)
+                })
+        };
+        if !allowed_interval(
+            self.interval_seconds,
+            previous.and_then(|p| p.interval_seconds),
+        ) || !allowed_interval(
+            self.reconcile_interval_seconds,
+            previous.and_then(|p| p.reconcile_interval_seconds),
+        ) || (previous.is_none_or(|p| p.timeout_seconds != self.timeout_seconds)
+            && !(limits.min_timeout_seconds..=limits.max_timeout_seconds)
+                .contains(&self.timeout_seconds))
+        {
+            return Err(Self::invalid());
+        }
+        Ok(())
+    }
+
+    fn invalid() -> Error {
+        let limits = &crate::runtime::limits().sync;
+        Error::invalid(
+            "invalid_local_table",
+            format!(
+                "检查表名（1–48 位字母、数字、下划线或连字符）、字段、刷新间隔（{}–{} 秒）及超时（{}–{} 秒）",
+                limits.min_interval_seconds,
+                limits.max_interval_seconds,
+                limits.min_timeout_seconds,
+                limits.max_timeout_seconds,
+            ),
+        )
+    }
+
+    fn validate(&self) -> ApiResult<()> {
         let unique = |values: &[String]| {
             values
                 .iter()
@@ -51,10 +103,19 @@ impl Config {
                 .len()
                 == values.len()
         };
+        if self.deleted_value.as_ref().is_some_and(|value| {
+            self.deleted_column.is_none()
+                || !(value.is_boolean() || value.is_i64() || value.is_u64())
+        }) {
+            return Err(Error::invalid(
+                "invalid_local_table",
+                "指定删除值时必须选择软删除字段，删除值须为布尔值或整数",
+            ));
+        }
         if !models::valid_id(&self.name)
             || self.name.len() > 48
             || self.columns.is_empty()
-            || self.columns.len() > 512
+            || self.columns.len() > SyncLimits::COLUMN_CAP
             || !unique(&self.columns)
             || self
                 .columns
@@ -68,10 +129,10 @@ impl Config {
                 .is_some_and(|v| !self.columns.contains(v))
             || self
                 .interval_seconds
-                .is_some_and(|s| !(30..=2_592_000).contains(&s))
+                .is_some_and(|s| !(1..=SyncLimits::INTERVAL_CAP).contains(&s))
             || self
                 .reconcile_interval_seconds
-                .is_some_and(|s| !(30..=2_592_000).contains(&s))
+                .is_some_and(|s| !(1..=SyncLimits::INTERVAL_CAP).contains(&s))
             || (self.lookback != 0 || self.deleted_column.is_some())
                 && (self.key_columns.is_empty() || self.watermark_column.is_none())
             || self.deleted_column.as_ref().is_some_and(|name| {
@@ -79,12 +140,9 @@ impl Config {
                     || self.key_columns.contains(name)
                     || self.watermark_column.as_ref() == Some(name)
             })
-            || !(1..=43_200).contains(&self.timeout_seconds)
+            || !(1..=SyncLimits::TIMEOUT_CAP).contains(&self.timeout_seconds)
         {
-            return Err(Error::invalid(
-                "invalid_local_table",
-                "检查表名（1–48 位字母、数字、下划线或连字符）、字段、刷新间隔（30–2592000 秒）及超时（1–43200 秒）",
-            ));
+            return Err(Self::invalid());
         }
         if self.mode == Mode::Incremental
             && (self.key_columns.is_empty() || self.watermark_column.is_none())
@@ -140,6 +198,71 @@ pub(in crate::admin) struct Table {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub schedule_paused: bool,
     pub history: Vec<Run>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_successful_rows: Option<u64>,
+    // Only needed when trimming history would shorten the managed retry delay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_failures: Option<u8>,
+}
+
+impl Table {
+    pub(super) fn last_successful_rows(&self) -> Option<u64> {
+        self.last_successful_rows.or_else(|| {
+            self.history
+                .iter()
+                .find(|r| r.status == "succeeded")
+                .and_then(|r| r.total_rows)
+        })
+    }
+
+    fn failed(run: &Run) -> bool {
+        matches!(run.status.as_str(), "failed" | "cancelled" | "interrupted")
+    }
+
+    fn failures_before_latest(&self) -> u8 {
+        self.prior_failures.unwrap_or_else(|| {
+            self.history
+                .iter()
+                .skip(1)
+                .take(u8::MAX as usize)
+                .take_while(|run| Self::failed(run))
+                .count() as u8
+        })
+    }
+
+    pub(super) fn consecutive_failures(&self) -> u8 {
+        if self.history.first().is_some_and(Self::failed) {
+            self.failures_before_latest().saturating_add(1)
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn start_run(&mut self, run: Run, limit: usize) {
+        let failures = self.consecutive_failures();
+        self.history.insert(0, run);
+        self.prior_failures =
+            (self.managed && self.history.len() <= usize::from(failures)).then_some(failures);
+        self.truncate_history(limit);
+    }
+
+    pub(super) fn truncate_history(&mut self, limit: usize) {
+        if self.history.len() > limit {
+            self.last_successful_rows = self.last_successful_rows();
+            let failures = self.failures_before_latest();
+            self.prior_failures =
+                (self.managed && limit <= usize::from(failures)).then_some(failures);
+            self.history.truncate(limit);
+        }
+    }
+
+    pub(super) fn visible_history(&self) -> Vec<Run> {
+        self.history
+            .iter()
+            .take(crate::runtime::limits().sync_history)
+            .cloned()
+            .collect()
+    }
 }
 
 #[derive(Serialize)]
@@ -159,6 +282,7 @@ pub(in crate::admin) struct View {
     pub reconciled_at_ms: Option<u64>,
     pub generation: Option<Uuid>,
     pub watermark: Option<serde_json::Value>,
+    pub last_successful_rows: Option<u64>,
     pub history: Vec<Run>,
 }
 
@@ -244,7 +368,7 @@ impl Store {
                 fs::remove_file(entry.path())?;
             }
         }
-        let store = Self {
+        let mut store = Self {
             root,
             tables,
             dirty: false,
@@ -256,8 +380,7 @@ impl Store {
         }
         // A readers-first upgrade must leave healthy legacy state readable by the old release.
         if recovered {
-            store
-                .persist(&store.tables)
+            Self::persist(&store.root, &mut store.tables)
                 .map_err(|e| anyhow::anyhow!(e.message))?;
         }
         Ok(store)
@@ -289,16 +412,15 @@ impl Store {
             reconciled_at_ms: table.reconciled_at_ms,
             generation: snapshot.map(|s| s.generation),
             watermark,
-            history: table.history.clone(),
+            last_successful_rows: table.last_successful_rows(),
+            history: table.visible_history(),
         }
     }
 
     pub fn state_file(root: &std::path::Path) -> Result<String> {
-        Ok(
-            models::read_file(&root.join("state.json"), 16 * 1024 * 1024)
-                .map_err(|e| anyhow::anyhow!(e.message))?
-                .unwrap_or_else(|| "{}".into()),
-        )
+        Ok(models::read_file(&root.join("state.json"), STATE_BYTES)
+            .map_err(|e| anyhow::anyhow!(e.message))?
+            .unwrap_or_else(|| "{}".into()))
     }
 
     pub fn parse(raw: &str) -> Result<BTreeMap<String, Table>> {
@@ -308,7 +430,10 @@ impl Store {
     }
 
     pub fn validate(tables: &BTreeMap<String, Table>) -> Result<()> {
-        ensure!(tables.len() <= 256, "too many local tables");
+        ensure!(
+            tables.len() <= SyncLimits::TABLE_CAP,
+            "too many local tables"
+        );
         let mut ids = std::collections::BTreeSet::new();
         for (key, table) in tables {
             table
@@ -324,17 +449,18 @@ impl Store {
         }
         Ok(())
     }
-    fn persist(&self, tables: &BTreeMap<String, Table>) -> ApiResult<()> {
-        let bytes = serde_json::to_vec(tables).map_err(|_| Error::storage())?;
-        if bytes.len() > 16 * 1024 * 1024 {
-            return Err(Error::storage());
-        }
-        models::atomic_write(&self.root.join("state.json"), &bytes, false)
+    pub fn state_bytes(tables: &mut BTreeMap<String, Table>) -> Result<Vec<u8>> {
+        history::encode(tables, STATE_BYTES)
+    }
+
+    fn persist(root: &std::path::Path, tables: &mut BTreeMap<String, Table>) -> ApiResult<()> {
+        let bytes = Self::state_bytes(tables).map_err(|_| Error::storage())?;
+        models::atomic_write(&root.join("state.json"), &bytes, false)
     }
     pub fn put(&mut self, key: String, table: Table) -> ApiResult<()> {
         let mut next = self.tables.clone();
         next.insert(key, table);
-        self.persist(&next)?;
+        Self::persist(&self.root, &mut next)?;
         self.tables = next;
         self.dirty = false;
         Ok(())
@@ -348,7 +474,7 @@ impl Store {
 
     pub fn flush(&mut self) -> ApiResult<()> {
         if self.dirty {
-            self.persist(&self.tables)?;
+            Self::persist(&self.root, &mut self.tables)?;
             self.dirty = false;
         }
         Ok(())

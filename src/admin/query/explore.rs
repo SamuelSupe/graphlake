@@ -16,9 +16,6 @@ use super::{
 mod pages;
 pub(in crate::admin) use pages::Sessions;
 
-const NEIGHBOR_LIMIT: usize = 50;
-const SEARCH_PAGE_SIZE: usize = 100;
-
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Direction {
@@ -312,6 +309,25 @@ pub(in crate::admin) async fn explore(
     if let Some(generation) = request.csr_generation {
         signature.update(generation.as_bytes());
     }
+    // A cursor names both an anchor and a page number. Replaying it against
+    // different page boundaries would disagree with the cached page by number.
+    // Leave the original signature intact for upgrade-compatible default pages.
+    let policy = |limits: &crate::runtime::RuntimeLimits| {
+        let query = &limits.query;
+        [
+            query.graph_page_elements.min(limits.canvas_elements),
+            query.graph_page_bytes,
+            query.neighbor_page_size,
+            query.graph_properties,
+            query.graph_property_bytes,
+            query.graph_properties_bytes,
+        ]
+    };
+    let current = policy(crate::runtime::limits());
+    if current != policy(&crate::runtime::RuntimeLimits::default()) {
+        signature.update(b"neighbor-page-v1");
+        signature.update(serde_json::to_vec(&current).expect("serializing page limits"));
+    }
     let signature = URL_SAFE_NO_PAD.encode(signature.finalize());
     let cursors = app.explorations.lock().unwrap().cursors;
     let mut resume = request
@@ -360,7 +376,7 @@ pub(in crate::admin) async fn explore(
                 &app,
                 &mut engine,
                 &id,
-                app.options.timeout.as_secs() + 120,
+                options.timeout.max(app.options.timeout).as_secs() + 120,
             )
             .await?,
         )
@@ -1106,7 +1122,11 @@ pub(super) async fn connect_returned_edges(
         hydrate.await.is_ok()
     } else {
         matches!(
-            tokio::time::timeout(Duration::from_millis(750), hydrate).await,
+            tokio::time::timeout(
+                Duration::from_millis(query_limits().graph_hydrate_timeout_ms),
+                hydrate
+            )
+            .await,
             Ok(Ok(()))
         )
     };

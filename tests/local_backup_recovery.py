@@ -65,7 +65,7 @@ def locked_table(dsn, table):
 
 
 class Site:
-    def __init__(self, args, root, source_dsn, *, target=False):
+    def __init__(self, args, root, source_dsn, *, target=False, partitions=2):
         self.cli = args.cli
         self.root = root
         self.source_dsn = source_dsn
@@ -93,7 +93,7 @@ metadata: {etcd}
 storage: s3://{args.bucket}/{namespace}s6-{uuid4().hex}
 token_env: S6_WORKER_TOKEN
 workers: ['http://127.0.0.1:{self.worker_port}']
-distributed_partitions: 2
+distributed_partitions: {partitions}
 ''')
 
     def __enter__(self):
@@ -158,6 +158,17 @@ distributed_partitions: 2
             if request is not None:
                 request = {**request, 'request_id': str(uuid4())}
             time.sleep(.1)
+
+    def verify_recovery(self):
+        # The gate can be visible before the readiness probe sees the Worker.
+        # Only retry explicit temporary states. Verification is idempotent.
+        def verify():
+            response = self.call('/recovery/verify', {})
+            status, result = response
+            if status == 503 and result.get('code') in ('recovery_not_ready', 'coordinator_leadership_uncertain'):
+                return None
+            return response
+        return until(verify, seconds=5)
 
     def table(self):
         return self.read(MODEL + '/local-tables')[0]
@@ -341,7 +352,7 @@ exec '{pg_restore}' "$@"
         saved = corrupt.with_suffix('.saved')
         corrupt.rename(saved)
         def failed():
-            job = ok(dst.call('/recovery/status'))['job']
+            job = dst.read('/recovery/status')['job']
             return job if job and job['failure'] else None
         ok(dst.call('/recovery/import', request))
         failure = until(failed)
@@ -358,7 +369,7 @@ exec '{pg_restore}' "$@"
         ok(dst.call('/recovery/import', request))
         until(active.exists)
         assert (dst.root / '.graphlake-local/state.json').is_file()
-        status = ok(dst.call('/recovery/status'))
+        status = dst.read('/recovery/status')
         assert status['job']['phase'] == 'postgres' and status['job']['running'], status
         coordinator.send_signal(signal.SIGTERM)
         coordinator.wait(timeout=15)
@@ -371,7 +382,7 @@ exec '{pg_restore}' "$@"
         ok(dst.call('/recovery/import', request))
         def gate():
             try:
-                status = ok(dst.call('/recovery/status'))
+                status = dst.read('/recovery/status')
                 if (status.get('job') or {}).get('failure'):
                     raise AssertionError(status)
                 return status if 'approved' in status else None
@@ -381,12 +392,12 @@ exec '{pg_restore}' "$@"
         installed_part = next((dst.root / '.graphlake-local').glob('*.parts/*.parquet'))
         hidden = installed_part.with_suffix('.held')
         installed_part.rename(hidden)
-        rejected, detail = dst.call('/recovery/verify', {})
+        rejected, detail = dst.verify_recovery()
         assert rejected >= 400 and 'local backup file is missing' in detail['message'], detail
-        assert not ok(dst.call('/recovery/status'))['approved']
+        assert not dst.read('/recovery/status')['approved']
         hidden.replace(installed_part)
-        ok(dst.call('/recovery/verify', {}))
-        assert until(lambda: ok(dst.call('/recovery/status'))['ready'])
+        ok(dst.verify_recovery())
+        assert until(lambda: dst.read('/recovery/status')['ready'])
         rto = time.monotonic() - start
         dst.login()
         restored = dst.table()
@@ -406,10 +417,10 @@ exec '{pg_restore}' "$@"
         assert dst.query(revision) == AFTER
         assert dst.table()['schedule_paused'] and dst.table()['next_run_at_ms'] is None
         csr = dst.csr(head['generation'])
-        labels = ok(dst.call(MODEL + '/query', {
+        labels = dst.read(MODEL + '/query', {
             'model_revision': revision, 'request_id': str(uuid4()), 'freshness': {'require_current_csr': True},
             'csr': {'generation': csr['generation'], 'operation': {'kind': 'wcc', 'max_iterations': 12}},
-        }))['rows']
+        })['rows']
         assert len(labels) == len(AFTER), labels
         resumed = ok(dst.call(TABLE, {'revision': dst.table()['revision'], 'mode': 'incremental',
                                      'interval_seconds': 1800, 'reconcile_interval_seconds': 3600,
@@ -425,7 +436,12 @@ exec '{pg_restore}' "$@"
     manifest = json.loads((only_local / 'manifest.json').read_text())
     del manifest['postgres']
     (only_local / 'manifest.json').write_text(json.dumps(manifest))
-    with Site(args, root / 'cli-target', offline_source, target=True) as dst:
+    # The restore command and the recovered service must share the same
+    # topology bounds, including when launched from the systemd environment.
+    limits = root / 'restore-limits.yaml'
+    limits.write_text('distributed_max_partitions: 9\n')
+    with Site(args, root / 'cli-target', offline_source, target=True, partitions=9) as dst:
+        dst.env['GRAPHLAKE_RUNTIME_CONFIG'] = str(limits)
         command = [args.cli, '--cluster-config', dst.config, '--catalog-dir', dst.root, 'backup', 'restore',
                    '--file', only_local / 'control.json', '--recovery-dir', only_local]
         part = next((only_local / exported['local_directory']).glob('*.parts/*.parquet'))
@@ -443,8 +459,8 @@ exec '{pg_restore}' "$@"
         subprocess.run(command, env=dst.env, check=True)
         dst.start('cli', GRAPHLAKE_RECOVERY_DIR=str(only_local))
         assert dst.call(MODEL)[0] == 503
-        ok(dst.call('/recovery/verify', {}))
-        assert until(lambda: ok(dst.call('/recovery/status'))['ready'])
+        ok(dst.verify_recovery())
+        assert until(lambda: dst.read('/recovery/status')['ready'])
         dst.login()
         assert dst.query(revision) == BEFORE
         print(json.dumps({'cli_backup_and_local_only_restore': True, 'cli_recovery_reserved_after_failure': True}), flush=True)

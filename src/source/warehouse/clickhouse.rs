@@ -36,13 +36,15 @@ impl ClickHouse {
         context: &datafusion::prelude::SessionContext,
         disk: &Arc<DiskManager>,
     ) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         let sql = match database {
             Some(database) => format!(
-                "SELECT name FROM system.tables WHERE database = '{}' ORDER BY name LIMIT 2001 FORMAT ArrowStream",
+                "SELECT name FROM system.tables WHERE database = '{}' ORDER BY name LIMIT {limit} FORMAT ArrowStream",
                 database.replace('\\', "\\\\").replace('\'', "''")
             ),
-            None => "SELECT name FROM system.databases ORDER BY name LIMIT 2001 FORMAT ArrowStream"
-                .to_owned(),
+            None => format!(
+                "SELECT name FROM system.databases ORDER BY name LIMIT {limit} FORMAT ArrowStream"
+            ),
         };
         let (table, _budget, _) = self
             .read(sql, &["name".to_owned()], 256, Some(disk), &mut false)

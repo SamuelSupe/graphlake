@@ -8,14 +8,18 @@ use anyhow::{Result, anyhow, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use futures::TryStreamExt;
 use graphlake::{
-    Catalog, CommunityOptions, Direction, Engine, EngineLimits, GraphAlgorithm, GraphProjection,
-    Language, Node2VecOptions, ProjectionAlgorithm, QueryOptions, QueryResult, Route,
-    RouteStrategy, ScalarValue, Traversal, TraversalKind, TraversalStrategy, VertexKey, arrow,
+    CommunityOptions, Direction, Engine, EngineLimits, GraphAlgorithm, GraphProjection, Language,
+    ModelCatalog as Catalog, Node2VecOptions, ProjectionAlgorithm, QueryOptions, QueryResult,
+    Route, RouteStrategy, ScalarValue, Traversal, TraversalKind, TraversalStrategy, VertexKey,
+    arrow,
 };
 
 #[derive(Parser)]
 #[command(version, long_version = option_env!("GRAPHLAKE_BUILD_VERSION"), about)]
 struct Cli {
+    /// YAML file with process-wide execution and service limits.
+    #[arg(long, value_name = "FILE")]
+    runtime_config: Option<PathBuf>,
     #[arg(long)]
     catalog: PathBuf,
     #[arg(long, requires = "cache_scope")]
@@ -262,6 +266,9 @@ fn text_key(values: Vec<String>) -> Vec<ScalarValue> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(path) = &cli.runtime_config {
+        graphlake::configure_runtime(path)?;
+    }
     let options = QueryOptions {
         timeout: Duration::from_millis(cli.timeout_ms),
         memory_bytes: cli
@@ -286,7 +293,7 @@ async fn main() -> Result<()> {
         },
         ..Default::default()
     };
-    let mut engine = Engine::new_with_limits(
+    let mut engine = Engine::from_model(
         Catalog::load(&cli.catalog)?,
         EngineLimits {
             max_queries: 1,
@@ -473,13 +480,20 @@ async fn main() -> Result<()> {
         };
         let output = write_batches(&mut result, cli.format).await;
         if cli.diagnostics {
+            #[derive(serde::Serialize)]
+            struct Diagnostics {
+                #[serde(flatten)]
+                metrics: graphlake::QueryMetrics,
+                #[serde(flatten)]
+                settings: graphlake::ExecutionSettings,
+            }
             eprintln!(
                 "{}",
                 serde_json::json!({
                     "graph": result.graph,
                     "sources": result.versions,
                     "plan": result.physical_plan,
-                    "metrics": result.metrics(),
+                    "metrics": Diagnostics { metrics: result.metrics(), settings: result.execution_settings() },
                 })
             );
         }

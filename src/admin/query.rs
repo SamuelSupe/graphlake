@@ -29,9 +29,6 @@ use super::{
     freshness,
 };
 
-const MAX_ROWS: usize = 500;
-const MAX_BYTES: usize = 1024 * 1024;
-
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Dialect {
@@ -147,12 +144,17 @@ impl Drop for Active {
     }
 }
 
+fn query_limits() -> &'static crate::runtime::query::QueryLimits {
+    &crate::runtime::limits().query
+}
+
 fn set_timeout(options: &mut crate::QueryOptions, timeout_ms: Option<u64>) -> ApiResult<()> {
     if let Some(ms) = timeout_ms {
-        if !(1..=60_000).contains(&ms) {
+        let max = crate::runtime::limits().service.max_timeout_ms;
+        if !(1..=max).contains(&ms) {
             return Err(Error::invalid(
                 "invalid_timeout",
-                "超时必须为 1 至 60000 毫秒",
+                format!("超时必须为 1 至 {max} 毫秒"),
             ));
         }
         options.timeout = Duration::from_millis(ms);
@@ -286,15 +288,16 @@ pub(super) async fn acquire(
         return Ok(slot);
     }
     let _waiting = waiters.try_acquire().map_err(|_| Error::busy())?;
+    let queue_wait = Duration::from_millis(query_limits().queue_wait_ms);
     tokio::select! {
         biased;
         _ = app.shutdown.cancelled() => Err(draining()),
         _ = token.cancelled() => Err(Error::new(StatusCode::CONFLICT, "cancelled", "查询已取消")),
-        result = tokio::time::timeout(timeout.min(Duration::from_millis(500)), slots.clone().acquire_owned()) =>
+        result = tokio::time::timeout(timeout.min(queue_wait), slots.clone().acquire_owned()) =>
             match result {
                 Ok(Ok(permit)) => Ok(permit),
                 Ok(Err(_)) => Err(draining()),
-                Err(_) if timeout <= Duration::from_millis(500) =>
+                Err(_) if timeout <= queue_wait =>
                     Err(Error::new(StatusCode::GATEWAY_TIMEOUT, "timeout", "查询或校验超时")),
                 Err(_) => Err(Error::busy()),
             },
@@ -512,6 +515,15 @@ pub(super) async fn run(
     Ok(Json(page).into_response())
 }
 
+fn preview_size() -> String {
+    let bytes = crate::runtime::limits().preview_bytes;
+    if bytes.is_multiple_of(1024 * 1024) {
+        format!("{} MiB", bytes / (1024 * 1024))
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 pub(super) async fn preview(
     mut result: QueryResult,
     catalog: &crate::Catalog,
@@ -523,6 +535,7 @@ pub(super) async fn preview(
     csr_stats: Option<super::cluster::csr::Stats>,
     cypher_csr: Option<&super::cluster::csr::CypherCsr>,
 ) -> ApiResult<Preview> {
+    let limits = crate::runtime::limits();
     let cancellation = &options.cancellation;
     let mut capture = if request.preview_without_arrow {
         None
@@ -571,14 +584,23 @@ pub(super) async fn preview(
     let mut encoded_size = serde_json::to_vec(&page)
         .map_err(|_| Error::storage())?
         .len();
-    if encoded_size > MAX_BYTES {
-        return Err(Error::invalid("result_limit", "结果列和来源信息超过 1 MiB"));
+    if encoded_size > limits.preview_bytes {
+        return Err(Error::invalid(
+            "result_limit",
+            format!("结果列和来源信息超过 {}", preview_size()),
+        ));
     }
     let format = FormatOptions::default();
     let capture_graph = request.capture_graph
         && (!result.graph_output.columns.is_empty() || result.graph_output.row_entity.is_some());
     let mut graph = if capture_graph {
-        graph::Collector::bounded(12_000, (8 * 1024 * 1024).min(options.memory_bytes / 8))
+        graph::Collector::bounded(
+            limits.query.graph_elements,
+            limits
+                .query
+                .graph_bytes
+                .min(options.memory_bytes / limits.query.graph_memory_divisor),
+        )
     } else {
         graph::Collector::default()
     };
@@ -627,11 +649,11 @@ pub(super) async fn preview(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| formatting_error())?;
         for index in 0..batch.num_rows() {
-            if page.rows.len() == MAX_ROWS {
+            if page.rows.len() == limits.preview_rows {
                 page.truncated = true;
                 break;
             }
-            let mut remaining = MAX_BYTES - encoded_size;
+            let mut remaining = limits.preview_bytes - encoded_size;
             let mut row = Vec::with_capacity(formatters.len());
             'cells: for (column, formatter) in batch.columns().iter().zip(&formatters) {
                 if column.is_null(index) {
@@ -660,14 +682,14 @@ pub(super) async fn preview(
                 .map_err(|_| formatting_error())?
                 .len()
                 + usize::from(!page.rows.is_empty());
-            if encoded_size + size > MAX_BYTES {
+            if encoded_size + size > limits.preview_bytes {
                 page.truncated = true;
                 break;
             }
             encoded_size += size;
-            if page.paths.len() < 30 {
+            if page.paths.len() < limits.query.path_previews {
                 for &(i, name, labels) in &path_columns {
-                    if page.paths.len() == 30 {
+                    if page.paths.len() == limits.query.path_previews {
                         break;
                     }
                     if let Some(path) = paths::preview(
@@ -682,7 +704,10 @@ pub(super) async fn preview(
                             .len()
                             + usize::from(!page.paths.is_empty());
                         // Prefer table rows over the optional visual preview.
-                        if size <= 4096 && encoded_size + size + 65_536 <= MAX_BYTES {
+                        if size <= limits.query.path_preview_bytes
+                            && encoded_size + size + limits.query.path_preview_reserve_bytes
+                                <= limits.preview_bytes
+                        {
                             encoded_size += size;
                             page.paths.push(path);
                         }
@@ -725,16 +750,33 @@ pub(super) async fn preview(
             .map_err(|_| formatting_error())?
             .len();
         encoded_size = encoded_size - old + new;
-        if encoded_size > MAX_BYTES {
-            return Err(Error::invalid("result_limit", "结果超过 1 MiB"));
+        if encoded_size > limits.preview_bytes {
+            return Err(Error::invalid(
+                "result_limit",
+                format!("结果超过 {}", preview_size()),
+            ));
         }
     }
     page.elapsed_ms += graph_started.elapsed().as_millis() as u64;
+    let saved = capture.map(download::Capture::finish).transpose();
+    let saved = if request.capture_result {
+        saved?
+    } else {
+        saved.ok().flatten()
+    };
     let mut graph = graph.finish();
     graph.prune_missing_endpoints();
     let (graph_pages, graph_incomplete) = if capture_graph {
-        let (pages, incomplete) = graph::result_pages(graph);
+        let budget = limits
+            .query
+            .snapshot_bytes
+            .saturating_sub(saved.as_ref().map_or(0, download::Captured::len));
+        let (mut pages, incomplete) = graph::result_pages(graph, budget);
         graph = pages.first().cloned().unwrap_or_default();
+        // The inline preview remains useful even if no graph page can be retained.
+        if graph.estimated_bytes() > budget {
+            pages.clear();
+        }
         (pages, incomplete)
     } else {
         (Vec::new(), graph.truncated)
@@ -742,7 +784,7 @@ pub(super) async fn preview(
     let mut graph_bytes = serde_json::to_vec(&graph)
         .map_err(|_| formatting_error())?
         .len();
-    let allowance = MAX_BYTES - encoded_size
+    let allowance = limits.preview_bytes - encoded_size
         + serde_json::to_vec(&page.graph)
             .map_err(|_| formatting_error())?
             .len();
@@ -769,12 +811,6 @@ pub(super) async fn preview(
     page.graph_snapshot = page.graph_next.map(|_| snapshot);
     graph.truncated |= page.graph_next.is_some() || graph_incomplete;
     page.graph = graph;
-    let saved = capture.map(download::Capture::finish).transpose();
-    let saved = if request.capture_result {
-        saved?
-    } else {
-        saved.ok().flatten()
-    };
     page.snapshot_complete = saved.is_some() && (request.capture_result || !page.truncated);
     if saved.is_none() {
         page.snapshot = None;

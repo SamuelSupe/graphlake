@@ -66,10 +66,19 @@ fn work_deadline(
 }
 
 const WAIT: Duration = Duration::from_millis(150);
-const RESULT_TTL: u64 = 30 * 60;
-const JOB_LIMIT: u64 = 1024 * 1024;
+// Keep metadata and objects alive for either kind of result plus the longest request.
+fn job_ttl_seconds() -> u64 {
+    let limits = crate::runtime::limits();
+    limits
+        .query
+        .snapshot_ttl_seconds
+        .max(limits.query.ticket_ttl_seconds)
+        + limits.service.max_timeout_ms.div_ceil(1000)
+}
 const GRAPH_PAGE_LIMIT: u64 = 256 * 1024;
-const WORKER_HEARTBEAT_TIMEOUT_MS: u64 = 6000;
+fn heartbeat_timeout() -> Duration {
+    Duration::from_millis(crate::runtime::limits().cluster.heartbeat_timeout_ms)
+}
 const DISPATCH_LIMIT: u64 = 768 * 1024;
 
 pub(super) struct Coordinator {
@@ -96,7 +105,7 @@ struct Heartbeats {
 
 impl Heartbeats {
     fn age(&mut self, id: Uuid, revision: i64, now: Instant) -> Duration {
-        let interval = Duration::from_millis(WORKER_HEARTBEAT_TIMEOUT_MS);
+        let interval = heartbeat_timeout();
         let retain_window = (10 * interval).max(Duration::from_secs(120));
         let age = {
             let (current, since, seen) = self.jobs.entry(id).or_insert((revision, now, now));
@@ -158,9 +167,11 @@ impl Coordinator {
 
     pub fn load(path: &FsPath) -> Result<Self> {
         let (config, shared) = Config::load(path)?;
+        let limits = crate::runtime::limits();
+        let max_workers = limits.distributed_max_workers;
         ensure!(
-            (1..=32).contains(&config.workers.len()),
-            "configure 1–32 cluster workers"
+            (1..=max_workers).contains(&config.workers.len()),
+            "configure 1–{max_workers} cluster workers"
         );
         ensure!(
             config
@@ -181,13 +192,16 @@ impl Coordinator {
         });
         let worker_slots = (config.process_memory_mib / config.memory_mib)
             .saturating_sub(usize::from(config.distributed_partitions > 0))
-            .clamp(1, 8);
+            .clamp(1, limits.service.max_query_slots);
         let dispatch_slots = config
             .workers
             .len()
             .saturating_mul(worker_slots)
-            .clamp(1, 256);
-        let dispatch_waiters = dispatch_slots.saturating_mul(2).clamp(16, 128);
+            .clamp(1, limits.cluster.max_dispatch_slots);
+        let dispatch_waiters = dispatch_slots
+            .saturating_mul(2)
+            .max(16)
+            .min(limits.cluster.max_dispatch_waiters);
         Ok(Self {
             shared,
             managed,
@@ -540,7 +554,7 @@ impl Coordinator {
                 .create(
                     id,
                     &job,
-                    RESULT_TTL + 60,
+                    job_ttl_seconds(),
                     app.ha.as_ref().map(|ha| ha.leader.as_ref()),
                 )
                 .await
@@ -609,7 +623,7 @@ impl Coordinator {
             .lock()
             .unwrap()
             .age(id, saved.revision, Instant::now());
-        let heartbeat_timeout = Duration::from_millis(WORKER_HEARTBEAT_TIMEOUT_MS);
+        let heartbeat_timeout = heartbeat_timeout();
         if heartbeat_age <= heartbeat_timeout {
             return Ok(false);
         }
@@ -961,7 +975,8 @@ pub async fn serve_worker(
         .canonicalize()
         .context("opening worker source directory")?;
     ensure!(
-        source_dir.is_dir() && (1..=8).contains(&slots),
+        source_dir.is_dir()
+            && (1..=crate::runtime::limits().service.max_query_slots).contains(&slots),
         "invalid worker source directory or slots"
     );
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).await?;

@@ -60,7 +60,8 @@ pub(super) fn parse_chain<'a>(input: &'a str, prefix: &str) -> Result<Vec<Step<'
             .context("expected step arguments")?;
         let (args, tail) = arguments(rest)?;
         steps.push(Step { name, args });
-        ensure!(steps.len() <= 256, "Gremlin exceeds 256 steps");
+        let limit = crate::runtime::limits().engine.gremlin_max_steps;
+        ensure!(steps.len() <= limit, "Gremlin exceeds {limit} steps");
         rest = tail.trim_start();
     }
     Ok(steps)

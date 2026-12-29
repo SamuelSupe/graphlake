@@ -423,13 +423,14 @@ impl ScalarUDFImpl for QueryValue {
             "__graphlake_gremlin_key" => group_key(&input)?,
             "__graphlake_key_text" => key_text(&input)?,
             "__graphlake_gremlin_repeat_depth" => {
+                let limit = i64::from(crate::runtime::limits().max_traversal_hops);
                 if input
                     .as_primitive::<Int64Type>()
                     .iter()
                     .flatten()
-                    .any(|round| round > crate::gremlin::MAX_REPEAT_ROUNDS as i64)
+                    .any(|round| round > limit)
                 {
-                    return exec_err!("repeat() is limited to 256 iterations");
+                    return exec_err!("repeat() is limited to {limit} iterations");
                 }
                 input
             }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setupIssue } from '../src/modelWorkflow.ts';
 import { modelChanges, releaseRows, versionsPerPage } from '../src/modelChanges.ts';
-import { editScenarioField, joinSuite, scenarioDocument, splitSuite } from '../src/taskSuite.ts';
+import { findingName, editScenarioField, joinSuite, modelTasks, scenarioDocument, splitSuite } from '../src/taskSuite.ts';
 import { addEdgeType, appendMappingInput, documentOf, mappedTypes, modelIdPattern, modelOf, removeGraphType, rename, validationTargets } from '../src/model.ts';
 
 test('editing one business scenario preserves exact JSON in untouched fixture tables and cases', () => {
@@ -254,4 +254,68 @@ test('release history compares each event with its predecessor across pages and 
   assert.equal(releaseRows({ versions }, versionsPerPage, archives)[0].changes[0].kind, 'added');
   archives.set('b', { error: 'Archive unavailable' });
   assert.equal(releaseRows({ versions }, 0, archives)[0].changes, undefined);
+});
+
+test('custom task parameters and paths follow model changes without enabling built-ins', () => {
+  const doc = documentOf(`graph: Orders
+nodes: {Order: {}, Item: {}}
+edges: {HAS: {from: {node: Order}, to: {node: Item}}}
+task_definitions:
+  lines:
+    anchor: Order
+    parameters: {order: order_id}
+    steps: [{path: [{edge: HAS}], event_time: r1.created_ms}]
+  all_lines:
+    anchor: Order
+    parameters: {order: order_id}
+    steps: [{path: [{edge: HAS}]}]
+`);
+  const model = modelOf(doc.toString());
+  const choices = modelTasks(model.taskDefinitions);
+  assert.deepEqual(choices.map(item => item.parameters.map(p => p.key)), [['order', 'window_start', 'window_end'], ['order']]);
+  assert.deepEqual(model.tasks, []);
+  rename(doc, model, 'nodes', 'Order', 'Purchase');
+  rename(doc, modelOf(doc.toString()), 'edges', 'HAS', 'CONTAINS');
+  for (const definition of Object.values(modelOf(doc.toString()).taskDefinitions)) {
+    assert.equal(definition.anchor, 'Purchase');
+    assert.equal(definition.steps[0].path[0].edge, 'CONTAINS');
+  }
+});
+
+test('task-aware edits preserve implicit and explicit bindings and protect referenced edges', () => {
+  const schema = {
+    alert_identity_device_context: { anchor: 'Alert', steps: { direct_device: ['Alert', 'ALERT_DEVICE', 'Device'], direct_account: ['Account'] } },
+  };
+  const yaml = `graph: incident
+nodes: {Alert: {}, Device: {}, Account: {}}
+edges: {ON: {from: {node: Alert}, to: {node: Device}}}
+tasks: [alert_identity_device_context]
+task_options:
+  labels: {ALERT_DEVICE: ON}
+  steps: {alert_identity_device_context: [direct_device]}
+task_definitions:
+  custom: {anchor: Alert, steps: [{path: [{edge: ON}]}]}
+`;
+  const doc = documentOf(yaml);
+  rename(doc, modelOf(yaml), 'nodes', 'Alert', 'Signal', schema);
+  rename(doc, modelOf(doc.toString()), 'edges', 'ON', 'ON_DEVICE', schema);
+  const updated = modelOf(doc.toString());
+  assert.equal(doc.getIn(['task_options', 'labels', 'Alert']), 'Signal');
+  assert.equal(doc.getIn(['task_options', 'labels', 'ALERT_DEVICE']), 'ON_DEVICE');
+  assert.equal(updated.taskDefinitions.custom.anchor, 'Signal');
+  assert.equal(updated.taskDefinitions.custom.steps[0].path[0].edge, 'ON_DEVICE');
+  assert.equal(updated.edges.ON_DEVICE.from.node, 'Signal');
+  assert.throws(() => removeGraphType(doc, updated, 'nodes', 'Device', schema), /business tasks/);
+  assert.throws(() => removeGraphType(doc, updated, 'edges', 'ON_DEVICE'), /business tasks/);
+  removeGraphType(doc, updated, 'nodes', 'Account', schema);
+  assert.equal(modelOf(doc.toString()).nodes.Account, undefined);
+  assert.equal(findingName('direct_device', 'custom'), 'direct_device');
+  assert.notEqual(findingName('direct_device', 'alert_identity_device_context'), 'direct_device');
+});
+
+test('renaming a built-in anchor creates task options on an unchanged legacy model', () => {
+  const yaml = 'graph: test\nnodes: {Alert: {}}\ntasks: [alert_identity_device_context]\n';
+  const doc = documentOf(yaml);
+  rename(doc, modelOf(yaml), 'nodes', 'Alert', 'Signal', { alert_identity_device_context: { anchor: 'Alert', steps: {} } });
+  assert.equal(doc.getIn(['task_options', 'labels', 'Alert']), 'Signal');
 });

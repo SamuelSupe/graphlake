@@ -5,26 +5,29 @@ import exampleSuite from '../../examples/security-tasks/fixture.json?raw';
 import { api, errorText, type TaskSuite } from './api';
 import { BusinessScenario } from './BusinessScenario';
 import { BusinessTabs } from './BusinessTabs';
-import { caseSummary, emptySuite, joinSuite, splitSuite, taskName, tasks, type SuiteDraft } from './taskSuite';
+import { caseSummary, emptySuite, joinSuite, splitSuite, modelTasks, taskName, tasks, type TaskView, type SuiteDraft } from './taskSuite';
+import type { ModelMap } from './model';
 import { Modal } from './ui';
 import { WorkspaceTools } from './WorkspaceTools';
 
-const suiteLimit = 1024 * 1024;
-const maxScenarios = 16;
+import { useServiceOptions } from './runtimeLimits';
+
 const title = t('业务任务与固定场景');
 const taskViews = [
   { id: 'tasks', label: t('内置任务') },
   { id: 'scenarios', label: t('固定场景') },
 ] as const;
 
-export function BusinessTasks({ id, selected, toggle, saveSuite, close }: {
+export function BusinessTasks({ id, selected, definitions, toggle, saveSuite, close }: {
   id: string;
   selected: string[];
+  definitions: ModelMap;
   toggle?: (id: string, enabled: boolean) => void;
   saveSuite?: (revision: string | null, content: string) => Promise<void>;
   close: () => void;
 }) {
   const taskDescriptionId = useId();
+  const custom = modelTasks(definitions);
   const options = <fieldset className="form-fields business-task-options" disabled={!toggle}>
     <legend className="sr-only">{t('内置任务')}</legend>
     <div className="business-task-grid">
@@ -39,9 +42,14 @@ export function BusinessTasks({ id, selected, toggle, saveSuite, close }: {
       })}
     </div>
     <p className="field-help">{t('任务选择随模型草稿保存。任务使用模型中已映射的逻辑标签和证据字段。')}</p>
+    {custom.length > 0 && <section className="form-fields">
+      <strong>{t('模型自定义任务')}</strong>
+      {custom.map(task => <div key={task.id}><code>{task.id}</code><p className="field-help">{task.description}</p></div>)}
+      <p className="field-help">{t('在模型 YAML 中编辑任务定义。保存草稿后，为每个任务添加固定场景。')}</p>
+    </section>}
   </fieldset>;
 
-  if (saveSuite) return <FixedSuite id={id} save={saveSuite} close={close}>{options}</FixedSuite>;
+  if (saveSuite) return <FixedSuite id={id} choices={[...tasks, ...custom]} save={saveSuite} close={close}>{options}</FixedSuite>;
   return <Modal layout="center" title={title} size="medium" close={close}>
     <div className="panel-layout">
       <div className="panel-body form-fields business-config">
@@ -53,7 +61,8 @@ export function BusinessTasks({ id, selected, toggle, saveSuite, close }: {
   </Modal>;
 }
 
-function FixedSuite({ id, save, close, children }: {
+function FixedSuite({ id, choices, save, close, children }: {
+  choices: TaskView[];
   id: string;
   save: (revision: string | null, content: string) => Promise<void>;
   close: () => void;
@@ -65,6 +74,9 @@ function FixedSuite({ id, save, close, children }: {
   const [view, setView] = useState<typeof taskViews[number]['id']>('tasks');
   const [showTables, setShowTables] = useState(false);
   const tabsId = useId();
+  const taskLimits = useServiceOptions()?.runtime_limits.tasks;
+  const suiteLimit = taskLimits?.max_suite_bytes;
+  const maxScenarios = taskLimits?.max_cases;
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -123,7 +135,7 @@ function FixedSuite({ id, save, close, children }: {
     event.currentTarget.value = '';
     if (!file) return;
     try {
-      if (file.size > suiteLimit) throw new Error(t('固定场景文件超过 1 MiB。'));
+      if (suiteLimit && file.size > suiteLimit) throw new Error(t('固定场景文件超过 {0} 字节。', suiteLimit));
       replace(await file.text());
     } catch (cause) { setError(errorText(cause)); }
   }
@@ -135,7 +147,7 @@ function FixedSuite({ id, save, close, children }: {
     setMessage('');
     try {
       const content = joinSuite(draft);
-      if (new TextEncoder().encode(content).byteLength > suiteLimit) throw new Error(t('固定场景文件超过 1 MiB。'));
+      if (suiteLimit && new TextEncoder().encode(content).byteLength > suiteLimit) throw new Error(t('固定场景文件超过 {0} 字节。', suiteLimit));
       await save(suite.revision, content);
       loaded(await api<TaskSuite>(path), index);
       setMessage(t('固定场景已保存。请重新预览业务影响。'));
@@ -153,7 +165,7 @@ function FixedSuite({ id, save, close, children }: {
     finally { setLoading(false); }
   }
 
-  function addCase(definition: typeof tasks[number]) {
+  function addCase(definition: TaskView) {
     const base = 'case-' + (draft.cases.length + 1);
     const taken = new Set(scenarios.map(scenario => scenario.name));
     let id = base;
@@ -182,7 +194,7 @@ function FixedSuite({ id, save, close, children }: {
                 <ArrowLeft size={16} aria-hidden="true" />{t('返回场景')}
               </button>
               : <div className="suite-summary">
-                <strong>{t('{0} / {1} 个场景', draft.cases.length, maxScenarios)}</strong>
+                <strong>{maxScenarios ? t('{0} / {1} 个场景', draft.cases.length, maxScenarios) : t('{0} 个场景', draft.cases.length)}</strong>
                 <span className="field-help">{loading ? t('正在读取固定场景…') : suite?.source === 'deployment'
                   ? t('当前使用部署文件。保存后，由控制台管理的套件优先。')
                   : suite?.source === 'console' ? t('当前由控制台管理。') : t('使用合成数据配置固定场景和预期证据。')}</span>
@@ -203,8 +215,8 @@ function FixedSuite({ id, save, close, children }: {
             <div className="scenario-list">
               <div className="scenario-list-heading">
                 <strong>{t('场景列表')}</strong>
-                {draft.cases.length < maxScenarios && !saving && <WorkspaceTools label={t('添加场景')}>
-                  {tasks.map(task => <button type="button" className="tool-button" key={task.id} onClick={() => addCase(task)}>{task.name}</button>)}
+                {(!maxScenarios || draft.cases.length < maxScenarios) && !saving && <WorkspaceTools label={t('添加场景')}>
+                  {choices.map(task => <button type="button" className="tool-button" key={task.id} onClick={() => addCase(task)}>{task.name}</button>)}
                 </WorkspaceTools>}
               </div>
               {scenarios.length > 0 && <>
@@ -227,7 +239,7 @@ function FixedSuite({ id, save, close, children }: {
               <FlaskConical size={26} aria-hidden="true" />
               <h4>{t('尚未配置固定场景')}</h4>
               <button type="button" className="button compact" onClick={() => replace(exampleSuite)}>{t('载入合成示例')}</button>
-            </div> : <BusinessScenario key={index} name={scenarios[index].name} raw={draft.cases[index]}
+            </div> : <BusinessScenario choices={choices} key={index} name={scenarios[index].name} raw={draft.cases[index]}
               change={raw => update({ ...draft, cases: draft.cases.map((value, position) => position === index ? raw : value) })}
               remove={() => {
                 update({ ...draft, cases: draft.cases.filter((_, position) => position !== index) });

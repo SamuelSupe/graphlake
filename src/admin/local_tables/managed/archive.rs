@@ -52,7 +52,11 @@ impl Managed {
                 }
                 tables.insert(format!("{}/{}", table.model, table.config.name), table);
             }
-            tokio::fs::write(directory.join("state.json"), serde_json::to_vec(&tables)?).await?;
+            tokio::fs::write(
+                directory.join("state.json"),
+                Store::state_bytes(&mut tables)?,
+            )
+            .await?;
             anyhow::Ok(())
         };
         match tokio::time::timeout(Duration::from_secs(4 * 3600), materialize).await {

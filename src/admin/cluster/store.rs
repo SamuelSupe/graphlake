@@ -50,9 +50,9 @@ fn is_false(value: &bool) -> bool {
 impl Job {
     pub fn retention_ms(&self) -> u64 {
         if self.export {
-            60_000
+            crate::runtime::limits().query.ticket_ttl_seconds * 1000
         } else {
-            super::RESULT_TTL * 1000
+            crate::runtime::limits().query.snapshot_ttl_seconds * 1000
         }
     }
 }
@@ -716,7 +716,7 @@ impl Objects {
 
     pub(super) async fn head_arrow(&self, key: &Key) -> super::ApiResult<object_store::ObjectMeta> {
         tokio::time::timeout(
-            crate::admin::query::download::DOWNLOAD_IDLE_TIMEOUT,
+            crate::admin::query::download::download_idle_timeout(),
             self.arrow_store.head(key),
         )
         .await
@@ -726,7 +726,7 @@ impl Objects {
 
     pub(super) async fn get_arrow(&self, key: &Key) -> super::ApiResult<object_store::GetResult> {
         tokio::time::timeout(
-            crate::admin::query::download::DOWNLOAD_IDLE_TIMEOUT,
+            crate::admin::query::download::download_idle_timeout(),
             self.arrow_store.get(key),
         )
         .await
@@ -846,8 +846,11 @@ impl Objects {
         }
         let prefix = self.prefix.clone().join("results");
         // Leave time for the longest accepted query and readers starting at the TTL boundary.
-        let oldest =
-            chrono::Utc::now() - chrono::TimeDelta::seconds((super::RESULT_TTL + 120) as i64);
+        let oldest = chrono::Utc::now()
+            - chrono::TimeDelta::seconds(
+                (super::job_ttl_seconds() + crate::runtime::limits().query.download_idle_seconds)
+                    as i64,
+            );
         let mut listing = self.store.list(Some(&prefix));
         let mut batch = Vec::with_capacity(64);
         while let Some(meta) = listing.try_next().await? {

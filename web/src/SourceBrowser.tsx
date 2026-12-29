@@ -1,5 +1,6 @@
 import { NativePreview } from './NativePreview';
 import { t } from './locale.ts';
+import { useServiceOptions } from './runtimeLimits';
 import { useEffect, useId, useState } from 'react';
 import { api, errorText, type Column, type Listing } from './api';
 import { sourceLabel, type Model } from './model';
@@ -20,6 +21,7 @@ export function SourceBrowser({ id, yaml, model, current, fixedSource, close, ch
   id: string; yaml: string; model: Model; current?: string; fixedSource?: string; canBrowse?: boolean;
   close: () => void; choose?: (selection: TableSelection) => void;
 }) {
+  const service = useServiceOptions();
   const names = Object.keys(model.sources);
   const [source, setSource] = useState(fixedSource ?? names.find(name => current?.startsWith(name + '.')) ?? names[0] ?? '');
   const sourceConfig = Object.hasOwn(model.sources, source) ? model.sources[source] : undefined;
@@ -161,7 +163,9 @@ export function SourceBrowser({ id, yaml, model, current, fixedSource, close, ch
         </div>
       </details>}
       {!names.length && <p className="muted small">{t('添加数据源后即可浏览。')}</p>}
-      {(limits.schemas || limits.tables) && <p className="muted small">{t('此列表最多显示 2000 项；其他表可手动输入。')}</p>}
+      {(limits.schemas || limits.tables) && <p className="muted small">{service
+        ? t('每次浏览最多返回 {0} 项。其他表可手动输入。', service.runtime_limits.browse_items)
+        : t('浏览结果已截断。其他表可手动输入。')}</p>}
       </section><section className="source-preview" aria-label={t('字段预览')}>
       <div className="panel-section-heading"><h3 id={controlId + 'columns'} tabIndex={-1}>{t('来源字段 ')}{columns && <span className="muted small">{columns.length}{t(' 个')}</span>}</h3>
         {selectedTable && <code>{selectedTable}</code>}</div>

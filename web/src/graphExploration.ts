@@ -53,10 +53,10 @@ function merge(previous: GraphElement | undefined, value: GraphElement): GraphEl
   };
 }
 
-export function appendGraph(elements: GraphElement[], incoming: GraphElement[]) {
+export function appendGraph(elements: GraphElement[], incoming: GraphElement[], limit = maxElements) {
   const canvas = new Map(elements.map(element => [element.id, element]));
   for (const element of incoming) canvas.set(element.id, merge(canvas.get(element.id), element));
-  return canvas.size <= maxElements ? [...canvas.values()] : undefined;
+  return canvas.size <= limit ? [...canvas.values()] : undefined;
 }
 
 export function combineVersions(before: QueryResult['sources'], after: QueryResult['sources']) {
@@ -70,7 +70,7 @@ export function combineVersions(before: QueryResult['sources'], after: QueryResu
   return [...sources.values()];
 }
 
-export function mergePage(elements: GraphElement[], selected: GraphElement, incoming: GraphElement[]) {
+export function mergePage(elements: GraphElement[], selected: GraphElement, incoming: GraphElement[], limit = maxElements) {
   const canvas = new Map(elements.map(element => [element.id, element]));
   const received = new Map(incoming.map(element => [element.id, element]));
   const add = (value: GraphElement) => canvas.set(value.id, merge(canvas.get(value.id), value));
@@ -79,7 +79,7 @@ export function mergePage(elements: GraphElement[], selected: GraphElement, inco
   for (const [index, edge] of edges.entries()) {
     const endpoints = [...new Set([edge.from, edge.to])].filter((id): id is string => !!id);
     const missing = endpoints.filter(id => !canvas.has(id));
-    if (missing.some(id => !received.has(id)) || canvas.size + missing.length + Number(!canvas.has(edge.id)) > maxElements) {
+    if (missing.some(id => !received.has(id)) || canvas.size + missing.length + Number(!canvas.has(edge.id)) > limit) {
       const remaining = edges.slice(index);
       const required = new Set(remaining.flatMap(edge => [edge.from, edge.to]));
       const nodes = incoming.filter(element => element.kind === 'node' && required.has(element.id));

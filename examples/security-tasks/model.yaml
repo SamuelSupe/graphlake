@@ -115,7 +115,7 @@ edges:
     properties: [happened_at_ms, source_system, observed_at_ms, source_version]
     semantics:
       relation: {kind: correlation}
-      properties: {observed_at_ms: {unit: ms}}
+      properties: {observed_at_ms: {unit: ms}, happened_at_ms: {unit: ms}}
       evidence: {source_system: source_system, record_key: [tenant_id, record_id], observed_at: observed_at_ms, source_version: source_version}
   USED_IP:
     source: security.used_ip

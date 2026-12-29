@@ -2,7 +2,7 @@
 
 集群模式通过现有 HTTP 管理 API 将只读 Cypher、SQL、Gremlin 查询和 Arrow 导出分发到多个 Worker。配置 `distributed_partitions` 后，符合条件的单条查询还可以跨 Worker 执行 Parquet 扫描、跨源 Join 和局部聚合，由接单 Worker 完成全局归并。浏览器、服务账号、模型发布回退和单机 CLI 沿用现有入口。
 
-已提交的查询预览、图续页与 Arrow 快照最多保留 30 分钟。重新执行导出产生的票据自完成起最多有效 60 秒，可领取一次。已开始传输的下载在连续 60 秒无进展后中止。新 Coordinator 使用同一份集群配置启动后，可继续读取这些结果。Bolt 和 Gremlin 驱动会话、在线探索、模型校验与发布由 Coordinator 执行。配置分布式分区后，HTTP 管理 API 也可发布和读取分区 CSR。
+默认配置下，已提交的查询预览、图续页与 Arrow 快照最多保留 30 分钟。重新执行导出产生的票据自完成起最多有效 60 秒，可领取一次。已开始传输的下载在连续 60 秒无进展后中止。新 Coordinator 使用同一份集群配置启动后，可继续读取这些结果。Bolt 和 Gremlin 驱动会话、在线探索、模型校验与发布由 Coordinator 执行。配置分布式分区后，HTTP 管理 API 也可发布和读取分区 CSR。
 
 部署步骤从启动与查询执行开始，再配置 [Coordinator 故障接管](#coordinator-故障接管)、[S3 托管本地表](#s3-托管本地表)及[异地恢复](#绑定恢复点并开放入口)。文中的阶段测量来自所述测试环境。
 
@@ -53,9 +53,15 @@ Worker 不需要管理员凭据。它根据内容版本从共享存储取出发�
 
 Worker 固定监听 IPv4 回环地址。跨主机时在 Worker 前部署只开放 `/internal/v1/jobs`、`/internal/v1/stages`、`/internal/v1/csr`、`/internal/v1/identity` 和 `/internal/v1/readiness/{model}/{revision}` 的 mTLS 反向代理，将 `workers` 改为 HTTPS 地址，并为 Coordinator 和 Worker 配置 `ca_file` 和 `identity_file`。客户端身份文件为 PEM 格式，包含证书和私钥。代理应验证客户端证书。etcd 网关和 S3 也部署在受控网络内，存储权限限定到集群的前缀。GraphLake 管理后台继续只监听回环地址。
 
+### 可选的运行配置
+
+`--cluster-config` 指定实际的 Worker 地址和执行分区数。需要调整允许的范围、预览预算或遍历深度时，参照[运行配置示例](runtime.example.yaml)另存一份 YAML，在所有 Coordinator 和 Worker 的启动命令中加入相同的 `--runtime-config /etc/graphlake/runtime.yaml`。Worker 命令把该参数放在 `worker` 子命令前。省略时沿用原有默认值。
+
+Worker 保存预览、Coordinator 恢复结果时都使用 `preview_bytes`。分区上下限只约束新建任务和代次。读取已发布的 CSR 代次时仍接受 2–64 个分区。收紧配置前先检查仍需使用的结果，详见[管理服务运行限制](../docs/admin-limits.zh-CN.md)。查询的跳数与低内存策略见[引擎配置](../docs/engine-limits.zh-CN.md)。
+
 ## 单条查询跨节点执行
 
-`distributed_partitions` 省略或设为 `0` 时，每条查询交给一台 Worker。启用时可设置 `2` 至 `8`。一台 Worker 也可执行同一分区计划和 CSR，分区全部在本机执行。所有 Worker 使用同一构建版本。按压缩字节估算，将 Parquet 文件和行组分配到扫描分区。接单 Worker 在原 PostgreSQL 只读事务中读取数据，并将 Join 需要的分区提交到共享存储。远端 Worker 可以读取已提交的 Shuffle 分区来执行 Join、局部聚合和排序，最终分页和全局归并由接单 Worker 执行。可下推的业务键校验和多表映射也使用同一路径。没有可拆分扫描的查询，以及含预执行路径扩展、循环、过程或相关 `CALL` 的查询，继续由接单 Worker 处理。
+`distributed_partitions` 省略或设为 `0` 时，每条查询交给一台 Worker。启用后，分区数默认允许 `2` 至 `8`，可通过运行配置的 `distributed_min_partitions` 和 `distributed_max_partitions` 调整范围。Coordinator 默认接受 1 至 32 个 Worker，上限由 `distributed_max_workers` 控制。一台 Worker 也可执行同一分区计划和 CSR，分区全部在本机执行。所有 Worker 使用同一构建版本。按压缩字节估算，将 Parquet 文件和行组分配到扫描分区。接单 Worker 在原 PostgreSQL 只读事务中读取数据，并将 Join 需要的分区提交到共享存储。远端 Worker 可以读取已提交的 Shuffle 分区来执行 Join、局部聚合和排序，最终分页和全局归并由接单 Worker 执行。可下推的业务键校验和多表映射也使用同一路径。没有可拆分扫描的查询，以及含预执行路径扩展、循环、过程或相关 `CALL` 的查询，继续由接单 Worker 处理。
 
 Shuffle 使用压缩 Arrow IPC，先写 Worker 本机临时文件，再发布到共享存储。查询结束清理中间对象，异常终止遗留的对象由现有结果保留策略清理。`memory_mib` 是单次 Worker 执行或 CSR 构建的内存预算，默认 `256`。`process_memory_mib` 是节点进程的计算预算，默认 `2048`。两项可设为 16–2048 MiB。启用分区执行要求 `2 × memory_mib <= process_memory_mib`。分区执行开启时会为至少一个远端任务保留 `memory_mib`，其余空间决定可同时接受的查询数上限。内存预算统计引擎申请，会话、网络、文件缓存和运行时也会占用进程内存。分布式阶段按分区构建 Hash Join，共享构建侧状态的 Join 留在单个 Worker 上执行。`64 MiB` 及以下优先规划可溢写的排序归并 Join。单条查询的累计已提交 Shuffle 上限沿用引擎的 1 GiB 溢写预算。
 
@@ -66,6 +72,8 @@ Delta 快照缓存由同一准入控制器下的所有模型共享，最多保�
 每次分区尝试使用独立对象前缀。下游只读取已确认完成的输出。远端 Worker 断连后，未提交的分区可由其他 Worker 或接单 Worker 重试。Parquet 重试核对原对象版本，Shuffle 重试读取原已提交分区。对象已经变化时返回 `graph_sources_changed`。接单 Worker 丢失 PostgreSQL 事务时，沿用 `worker_lost` 语义。
 
 实际使用分布式阶段的查询预览会返回 `distributed`，包括参与 Worker、阶段数、远端 Join 和局部聚合分区数、重试数、Shuffle 字节数以及 Worker 算子溢写字节数。指标统计提交的分区输出。
+
+备份与恢复也读取集群配置。尤其在使用超过 8 个分区或超过 32 个 Worker 时，在所有管理命令中把 `--runtime-config FILE` 放在 `backup` 子命令之前，或导出 `GRAPHLAKE_RUNTIME_CONFIG`。随包的主服务和定时备份共用 `/etc/graphlake/graphlake.env`，可在此文件中设置该变量。恢复站也需要相同的限制配置，运行配置文件独立于备份清单保存。
 
 ## 分区图执行
 
@@ -127,13 +135,13 @@ Delta 快照缓存由同一准入控制器下的所有模型共享，最多保�
 
 调度前保存请求与发布版本，接单 Worker 通过 etcd 原子领取任务，再写结果并原子提交。Coordinator 断开后，已领取任务可继续运行。Coordinator 在派发前退出时，客户端重新连接后请求原 ID 可恢复派发。未领取任务会尝试其他可用 Worker。
 
-接单 Worker 每两秒更新任务心跳，每 500 毫秒检查一次任务归属和取消状态。领取任务的 etcd 响应不明确时，Worker 复查同一次领取记录后再执行。Coordinator 按本机单调时钟观察 etcd 中的任务版本变化。持续 6 秒未见心跳时会确认接单进程的身份。原进程不可达且查询固定了 CSR 代次时，协调器可在原超时内用同一请求 ID 和快照重新派发一次。重试使用独立的输出路径，只有同时匹配当前尝试和领取记录的 Worker 可以写入心跳和终态。依赖丢失的实时来源事务或未固定输入的查询返回 `worker_lost`。仅使用已固定的托管本地表时，可在原超时内按原代次重试一次。远端分区可在同一快照代次交给其他 Worker 重试。远端分区明确报告预算耗尽（HTTP 507）时直接返回错误。CSR 派发为剩余远端尝试和本地回退预留时间，远端 Worker 按本次尝试的期限执行。计算结束后 Worker 中止尚在等待的归属读取，并等已发出的心跳写入返回后再提交终态。结果写入共享存储后，如果 etcd 暂时无法确认终态，接单 Worker 保留请求和结果并继续确认，原请求可供 Coordinator 重派。
+默认情况下，接单 Worker 每两秒更新任务心跳，每 500 毫秒检查一次任务归属和取消状态。领取任务的 etcd 响应不明确时，Worker 复查同一次领取记录后再执行。Coordinator 按本机单调时钟观察 etcd 中的任务版本变化。持续 6 秒未见心跳时会确认接单进程的身份。原进程不可达且查询固定了 CSR 代次时，协调器可在原超时内用同一请求 ID 和快照重新派发一次。重试使用独立的输出路径，只有同时匹配当前尝试和领取记录的 Worker 可以写入心跳和终态。依赖丢失的实时来源事务或未固定输入的查询返回 `worker_lost`。仅使用已固定的托管本地表时，可在原超时内按原代次重试一次。远端分区可在同一快照代次交给其他 Worker 重试。远端分区明确报告预算耗尽（HTTP 507）时直接返回错误。CSR 派发为剩余远端尝试和本地回退预留时间，远端 Worker 按本次尝试的期限执行。计算结束后 Worker 中止尚在等待的归属读取，并等已发出的心跳写入返回后再提交终态。结果写入共享存储后，如果 etcd 暂时无法确认终态，接单 Worker 保留请求和结果并继续确认，原请求可供 Coordinator 重派。
 
 分区 PageRank 和 WCC 在每轮输出确认后批量删除上一轮状态和消息对象。清理失败的对象由查询尝试清理或到期回收。
 
 浏览器从原模型的查询页选择「找回原查询」时，按原请求 ID 查看状态或取回结果。结果恢复后，仍可下载本次保存的 Arrow 结果和读取后续图批次。跨页面刷新后，重新执行需从编辑器输入语句。取回结果和取消任务仍要求会话及模型访问权限。
 
-每个 Worker 用 `--query-slots` 限制接单查询数。启用分布式执行后，每个 Worker 至少为远端分区预留一个槽，接单查询分配完后的额外内存最多可供四个远端分区同时执行。Worker 以本地单调时钟执行分发方下达的剩余时长；旧发送方未发送预算时才按兼容路径使用绝对截止时间。Coordinator 的同名选项控制入口查询并发和本地引擎总槽数。本地查询、数据校验、CSR 构建和本地表加载共用引擎槽及总资源预算，并分别保留各自的入口节流。Coordinator 为邻居探索预留受配置约束的独立预算，为仅结构校验和模型来源探针预留小额预算。数据源上的等待不会占住另一类请求的执行槽。Worker 的查询和远端任务共用配置的进程资源预算。结果使用现有 Arrow 与图分页格式。集群状态使用 etcd 的事务和租约。同一 Coordinator 在五秒窗口内复用查询元数据租约，每个查询仍具有独立的 etcd 状态键。Worker 控制接口使用版本化 HTTP JSON。
+每个 Worker 用 `--query-slots` 限制接单查询数。启用分布式执行后，每个 Worker 至少为远端分区预留一个槽，接单查询分配完后的额外内存默认最多可供四个远端分区同时执行（`cluster.remote_stage_slots`）。Worker 以本地单调时钟执行分发方下达的剩余时长；旧发送方未发送预算时才按兼容路径使用绝对截止时间。Coordinator 的同名选项控制入口查询并发和本地引擎总槽数。本地查询、数据校验、CSR 构建和本地表加载共用引擎槽及总资源预算，并分别保留各自的入口节流。Coordinator 为邻居探索预留受配置约束的独立预算，为仅结构校验和模型来源探针预留小额预算。数据源上的等待不会占住另一类请求的执行槽。Worker 的查询和远端任务共用配置的进程资源预算。结果使用现有 Arrow 与图分页格式。集群状态使用 etcd 的事务和租约。同一 Coordinator 在五秒窗口内复用查询元数据租约，每个查询仍具有独立的 etcd 状态键。Worker 控制接口使用版本化 HTTP JSON。
 
 在 OrbStack 的 PostgreSQL、Parquet 百万边夹具和 16 MiB 查询预算下，终止已领取查询的 Worker 后，另一台 Worker 使用原请求 ID 和 CSR 代次返回相同顺序的 500 行及相同来源版本。Chrome 验证了旧代次展开、快照缺失后使用当前代次重建，以及刷新后取回原请求结果。
 

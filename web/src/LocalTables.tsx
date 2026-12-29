@@ -3,12 +3,13 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowRight, ArrowUpRight, Check, CheckCircle2, ChevronDown, Clock3, Database, HardDrive, History, LoaderCircle, Pause, Plus, RefreshCw, Search, Settings2, ShieldCheck, TriangleAlert, X } from 'lucide-react';
 import { api, errorText, type SavedModel } from './api';
 import Configure from './LocalTableConfig';
+import { useServiceOptions } from './runtimeLimits';
 import { Modal } from './ui';
 import './localTables.css';
 
 export type Mode = 'full' | 'incremental';
 type Run = { id: string; mode: Mode; trigger: string; status: string; started_at_ms: number; finished_at_ms: number | null; loaded_rows: number | null; total_rows: number | null; error: string | null };
-export type LocalTable = { name: string; source_table: string; columns: string[]; key_columns: string[]; watermark_column: string | null; mode: Mode; interval_seconds: number | null; timeout_seconds: number; revision: string; path: string; reference_path?: string; schedule_paused?: boolean; ready: boolean; next_run_at_ms: number | null; reconcile_interval_seconds?: number | null; next_reconcile_at_ms?: number | null; reconciled_at_ms?: number | null; history: Run[] };
+export type LocalTable = { name: string; source_table: string; columns: string[]; key_columns: string[]; watermark_column: string | null; deleted_column?: string | null; deleted_value?: number | boolean; mode: Mode; interval_seconds: number | null; timeout_seconds: number; revision: string; path: string; reference_path?: string; schedule_paused?: boolean; ready: boolean; next_run_at_ms: number | null; reconcile_interval_seconds?: number | null; next_reconcile_at_ms?: number | null; reconciled_at_ms?: number | null; last_successful_rows?: number | null; history: Run[] };
 const statuses: Record<string, string> = { running: t('同步中'), succeeded: t('同步成功'), failed: t('同步失败'), interrupted: t('已中断'), cancelled: t('已取消') };
 const time = (ms: number | null) => ms ? new Date(ms).toLocaleString(locale) : '—';
 const needsAttention = (table: LocalTable) => ['failed', 'interrupted'].includes(table.history[0]?.status);
@@ -24,6 +25,7 @@ function RunState({ state }: { state?: string }) {
 export default function LocalTables({ saved, clean, close, attach }: {
   saved: SavedModel; clean: boolean; close: () => void; attach: (table: LocalTable, switchMappings: boolean) => void;
 }) {
+  const limits = useServiceOptions()?.runtime_limits;
   const base = '/models/' + saved.id + '/local-tables';
   const [tables, setTables] = useState<LocalTable[]>();
   const [error, setError] = useState('');
@@ -88,22 +90,22 @@ export default function LocalTables({ saved, clean, close, attach }: {
       {(error || loadError) && <p className="sync-notice is-error" role="alert"><TriangleAlert size={16} aria-hidden="true" />{error || loadError}</p>}
       {notice && <p className="sync-notice" role="status"><Check size={16} aria-hidden="true" /><span>{notice}</span><button className="icon-button" aria-label={t('关闭提示')} onClick={() => setNotice('')}><X size={14} /></button></p>}
       <div className="sync-directory-heading"><div><h3>{t('本地表')}</h3><span>{tables ? t('{0} 张表', tables.length) : t('正在连接…')}</span></div>
-        <button className="button primary" onClick={() => setEditing('new')} disabled={!clean}><Plus size={16} aria-hidden="true" />{t('创建本地表')}</button></div>
+        <button className="button primary" onClick={() => setEditing('new')} disabled={!clean || !limits}><Plus size={16} aria-hidden="true" />{t('创建本地表')}</button></div>
       <div className="sync-filters"><label className="sync-search"><Search size={16} aria-hidden="true" /><span className="sr-only">{t('搜索本地表')}</span><input ref={searchInput} type="search" value={search} placeholder={t('搜索表名或来源…')} onChange={event => setSearch(event.target.value)} /></label>
         <label><span className="sr-only">{t('筛选同步状态')}</span><select value={filter} onChange={event => setFilter(event.target.value)}><option value="all">{t('全部状态')}</option><option value="ready">{t('副本已就绪')}</option><option value="running">{t('同步中')}</option><option value="attention">{t('需要关注')}</option><option value="empty">{t('尚未加载')}</option></select></label>
         <span className="sync-list-count" role="status">{tables ? t('{0} 个结果', visible?.length) : t('正在读取…')}</span></div>
       {!tables && <div className="sync-loading" role="status"><div /><div /><span className="sr-only">{t('正在读取本地表…')}</span></div>}
-      {tables?.length === 0 && <div className="sync-empty"><span className="sync-empty-icon"><Database size={26} /><ArrowRight size={18} /><HardDrive size={26} /></span><h3>{t('让源表拥有本地副本')}</h3><p>{t('选择来源与字段，按需启用增量更新和定时刷新。')}<br />{t('加载完成后，即可用于图模型查询。')}</p><button className="button" disabled={!clean} onClick={() => setEditing('new')}><Plus size={15} />{t('创建第一张本地表')}</button></div>}
+      {tables?.length === 0 && <div className="sync-empty"><span className="sync-empty-icon"><Database size={26} /><ArrowRight size={18} /><HardDrive size={26} /></span><h3>{t('让源表拥有本地副本')}</h3><p>{t('选择来源与字段，按需启用增量更新和定时刷新。')}<br />{t('加载完成后，即可用于图模型查询。')}</p><button className="button" disabled={!clean || !limits} onClick={() => setEditing('new')}><Plus size={15} />{t('创建第一张本地表')}</button></div>}
       {tables && tables.length > 0 && !visible?.length && <div className="sync-empty"><Search size={28} /><h3>{t('没有匹配的本地表')}</h3><p>{t('尝试其他表名或同步状态。')}</p><button className="text-button" onClick={() => { setSearch(''); setFilter('all'); searchInput.current?.focus(); }}>{t('清除筛选')}</button></div>}
       <div className="local-table-list">{visible?.map(table => {
         const run = table.history[0];
         const running = run?.status === 'running';
         const locked = pending.has(table.name);
-        const success = table.history.find(item => item.status === 'succeeded');
+        const rows = table.last_successful_rows ?? table.history.find(item => item.status === 'succeeded')?.total_rows;
         return <section className="local-table-card" data-state={run?.status ?? 'idle'} key={table.name} aria-label={t('本地表 {0}', table.name)}>
           <div className="local-table-title"><span className="sync-table-icon"><HardDrive size={20} aria-hidden="true" /></span><div><h3>{table.name}</h3><p>{table.columns.length}{t(' 个字段{0}', table.key_columns.length ? t(' · 主键 {0}', table.key_columns.join(' + ')) : t(' · 保留重复行'))}</p></div><RunState state={run?.status} /></div>
           <div className="sync-source-line"><span><Database size={14} aria-hidden="true" />{t('外部来源')}</span><code>{table.source_table}</code><ArrowRight size={14} aria-hidden="true" /><span className="sync-local-chip">{t('本地副本')}</span></div>
-          <dl className="local-table-facts"><div className="sync-row-count"><dt>{t('最近成功行数')}</dt><dd>{success?.total_rows?.toLocaleString(locale) ?? '—'}<small>{t('行')}</small></dd></div>
+          <dl className="local-table-facts"><div className="sync-row-count"><dt>{t('最近成功行数')}</dt><dd>{rows?.toLocaleString(locale) ?? '—'}<small>{t('行')}</small></dd></div>
             <div><dt>{t('刷新策略')}</dt><dd>{modeName(table.mode)}</dd><span><Clock3 size={12} aria-hidden="true" />{intervalName(table.interval_seconds)}</span></div>
             <div><dt>{t('最近全量对账')}</dt><dd>{time(table.reconciled_at_ms ?? null)}</dd><span>{table.schedule_paused && table.reconcile_interval_seconds ? t('定时对账已暂停') : table.next_reconcile_at_ms ? t('下次 {0}', time(table.next_reconcile_at_ms)) : t('手动对账')}</span></div>
             <div><dt>{t('下次刷新')}</dt><dd>{table.schedule_paused ? t('恢复后已暂停') : running && table.interval_seconds ? t('本次完成后计时') : table.next_run_at_ms ? time(table.next_run_at_ms) : t('未启用定时')}</dd><span>{table.watermark_column ? t('增量字段 · {0}', table.watermark_column) : t('完整读取来源表')}</span></div></dl>
@@ -111,7 +113,7 @@ export default function LocalTables({ saved, clean, close, attach }: {
           <footer className="local-table-actions"><div>
             {running ? <button className="button compact" disabled={locked} onClick={() => void action(table.name, 'cancel')}><Pause size={14} />{t('取消加载')}</button>
               : <button className="button compact sync-primary" disabled={locked} onClick={() => void action(table.name, 'load', { mode: table.mode })}><RefreshCw size={14} />{table.ready ? t('立即同步') : t('加载副本')}</button>}
-            <button className="button compact sync-quiet" onClick={() => setEditing(table)}><Settings2 size={14} />{table.schedule_paused ? t('重新启用定时') : t('刷新配置')}</button>
+            <button className="button compact sync-quiet" disabled={!limits} onClick={() => setEditing(table)}><Settings2 size={14} />{table.schedule_paused ? t('重新启用定时') : t('刷新配置')}</button>
             <button className="button compact sync-quiet" onClick={() => setHistory(table.name)}><History size={14} />{t('加载历史')}</button>
           </div><details className="sync-more"><summary>{t('更多操作')}<ChevronDown size={14} aria-hidden="true" /></summary><div>
             <button disabled={running || locked} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); void action(table.name, 'load', { mode: 'full' }); }}><ArrowDownToLine size={15} />{t('从源表全量加载')}</button>
@@ -124,9 +126,9 @@ export default function LocalTables({ saved, clean, close, attach }: {
       })}</div>
       {tables && tables.length > 0 && <p className="sync-footnote"><ShieldCheck size={14} aria-hidden="true" />{t('加载成功后才替换副本，失败时保留已有数据。')}</p>}
     </div>
-    {editing && <Configure key={typeof editing === 'string' ? editing : editing.name} saved={saved} table={editing === 'new' ? undefined : editing}
+    {editing && limits && <Configure limits={limits.sync} key={typeof editing === 'string' ? editing : editing.name} saved={saved} table={editing === 'new' ? undefined : editing}
       close={() => setEditing(undefined)} done={() => { setEditing(undefined); retry(value => value + 1); setNotice(t('本地表配置已保存')); }} />}
-    {history && <Modal title={t('{0} · 加载历史', history)} description={t('查看每次加载的执行结果与数据变化，保留最近 20 次记录。')} size="medium" close={() => setHistory(undefined)}>
+    {history && <Modal title={t('{0} · 加载历史', history)} description={limits ? t('查看每次加载的执行结果与数据变化，最多保留最近 {0} 次记录。', limits.sync_history) : undefined} size="medium" close={() => setHistory(undefined)}>
       <div className="panel-body local-history"><div className="sync-history-summary"><History size={17} /><span>{t('最近执行')}</span><strong>{runs.length}{t(' 次')}</strong></div>
         <ol>{runs.map(run => <li key={run.id} data-state={run.status}>
           <span className="sync-timeline-dot" aria-hidden="true" />

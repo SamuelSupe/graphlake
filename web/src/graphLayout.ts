@@ -63,7 +63,8 @@ export function scene(elements: GraphElement[], steps: [string, string][]): Scen
   return { vertices, edges };
 }
 
-export function positions({ vertices, edges }: Scene, layout: Layout): Map<string, Point> {
+export function positions({ vertices, edges }: Scene, layout: Layout, forceLimit = forceVertexLimit): Map<string, Point> {
+  if (layout === 'force' && vertices.length > forceLimit) layout = 'radial';
   // On a pair or triangle, a central vertex leaves too little room for the
   // labels of incident and parallel edges. Put all vertices on the outer ring.
   if (layout === 'radial' && vertices.length >= 2 && vertices.length <= 3) {
@@ -118,8 +119,7 @@ export function positions({ vertices, edges }: Scene, layout: Layout): Map<strin
       result.set(id, { x: radius * Math.cos(angle), y: radius * Math.sin(angle) });
     });
   });
-  // Keep layout work bounded when a canvas contains many distinct vertices.
-  if (layout === 'radial' || vertices.length < 2 || vertices.length > forceVertexLimit) return result;
+  if (layout === 'radial' || vertices.length < 2) return result;
 
   const points = vertices.map(vertex => result.get(vertex.id)!);
   const index = new Map(vertices.map((vertex, i) => [vertex.id, i]));

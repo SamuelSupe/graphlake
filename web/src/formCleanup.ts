@@ -47,3 +47,14 @@ export function sanitizeLocalTableSelection(state: LocalTableSelection): LocalTa
   const lookback = incrementalReady ? state.lookback : '0';
   return { selected: state.selected, keys, watermark, deleted, lookback };
 }
+
+// Empty selects the legacy true/nonzero rule. Invalid input must never select that rule.
+export function parseDeletionValue(type: string | undefined, input: string): boolean | number | undefined | null {
+  if (input === '') return undefined;
+  if (type === 'Boolean') return input === 'true' ? true : input === 'false' ? false : null;
+  const integer = /^(U?)Int(8|16|32|64)$/.exec(type ?? '');
+  if (!integer || !/^-?[0-9]+$/.test(input)) return null;
+  const value = Number(input);
+  const bound = 2 ** (Number(integer[2]) - (integer[1] ? 0 : 1));
+  return Number.isSafeInteger(value) && value >= (integer[1] ? 0 : -bound) && value < bound ? value : null;
+}

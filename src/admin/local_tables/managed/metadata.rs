@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::Managed;
-use crate::admin::{cluster::control::Leadership, local_tables::store::Table};
+use crate::admin::{
+    cluster::control::Leadership,
+    local_tables::store::{RUN_RESERVE, Table, trim_oldest},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(in crate::admin) struct Head {
@@ -79,12 +82,31 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Result<T> {
     )?)?)
 }
 
+const RECORD_BYTES: usize = 768 * 1024;
+
 fn encode(value: &impl Serialize) -> Result<String> {
     let json = serde_json::to_vec(value)?;
     ensure!(
-        json.len() <= 768 * 1024,
+        json.len() <= RECORD_BYTES,
         "managed local table metadata exceeds size limit"
     );
+    Ok(B64.encode(json))
+}
+
+fn encode_record(record: &Record) -> Result<String> {
+    let budget = if record.pending.is_some() {
+        RECORD_BYTES - RUN_RESERVE
+    } else {
+        RECORD_BYTES
+    };
+    let mut json = serde_json::to_vec(record)?;
+    if json.len() > budget {
+        let mut reduced = record.clone();
+        while json.len() > budget {
+            trim_oldest(std::iter::once(&mut reduced.table), json.len() - budget)?;
+            json = serde_json::to_vec(&reduced)?;
+        }
+    }
     Ok(B64.encode(json))
 }
 
@@ -149,7 +171,7 @@ impl Managed {
             // Never combine etcd `limit` with `min_mod_revision`: etcd truncates raw
             // keys to `limit` before applying `min_mod_revision`, which can return empty
             // `kvs` with `more: true`. Omit `limit` for incremental `since > 0` ranges
-            // (bounded by <= 256 table records) and paginate unfiltered ranges with `limit`.
+            // (bounded by the table cap) and paginate unfiltered ranges with `limit`.
             let request = if since > 0 {
                 json!({
                     "key": key,
@@ -255,7 +277,7 @@ impl Managed {
     ) -> Result<bool> {
         leader.admission().map_err(super::api_error)?;
         let key = self.table_key(record.table.data_id);
-        changes.push(json!({"request_put":{"key":key,"value":encode(record)?}}));
+        changes.push(json!({"request_put":{"key":key,"value":encode_record(record)?}}));
         let result = self.meta.call("/v3/kv/txn", json!({
             "compare":[leader.owner(),{"key":key,"target":"MOD","result":"EQUAL","mod_revision":rev.to_string()}],
             "success":changes

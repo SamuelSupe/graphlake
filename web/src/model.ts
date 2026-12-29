@@ -2,10 +2,11 @@ import { t } from './locale.ts';
 import { isMap, isScalar, isSeq, parseDocument, stringify } from 'yaml';
 import type { ValidationSite } from './api';
 
+export type BuiltinTasks = Record<string, { anchor: string; steps: Record<string, string[]>; fields?: string[] }>;
 export type Section = 'sources' | 'nodes' | 'edges';
 export type Selection = { section: Section; name: string };
 export type ModelMap = Record<string, Record<string, unknown>>;
-export type Model = { graph: string; sources: ModelMap; nodes: ModelMap; edges: ModelMap; tasks: string[] };
+export type Model = { graph: string; sources: ModelMap; nodes: ModelMap; edges: ModelMap; tasks: string[]; taskDefinitions: ModelMap };
 export type Endpoint = { node: string; columns: string[] };
 export type YamlDocument = ReturnType<typeof parseDocument>;
 export type ValidationTarget = { selection: Selection; control: string; caption: string };
@@ -26,7 +27,7 @@ export function documentOf(yaml: string) {
 
 export function modelOf(yaml: string): Model {
   const value = record(documentOf(yaml).toJS({ maxAliasCount: 50 }));
-  const section = (key: Section) => {
+  const section = (key: Section | 'task_definitions') => {
     const mapping = value[key];
     if (mapping === undefined) return {};
     if (!isRecord(mapping)) throw new Error(t('{0} 必须为 YAML 映射', key));
@@ -35,7 +36,7 @@ export function modelOf(yaml: string): Model {
       return [name, item];
     }));
   };
-  return { graph: text(value.graph), sources: section('sources'), nodes: section('nodes'), edges: section('edges'), tasks: strings(value.tasks) };
+  return { graph: text(value.graph), sources: section('sources'), nodes: section('nodes'), edges: section('edges'), tasks: strings(value.tasks), taskDefinitions: section('task_definitions') };
 }
 
 export function emptyModel(name: string) {
@@ -100,7 +101,22 @@ export function sourceUsers(model: Model, source: string) {
   return [...new Set(sourceMappings(model, source).map(({ path }) => String(path[1])))];
 }
 
-export function rename(doc: YamlDocument, model: Model, section: Section, before: string, after: string) {
+function builtinLabels(doc: YamlDocument, model: Model, schemas: BuiltinTasks) {
+  const labels = new Set<string>();
+  for (const id of model.tasks) {
+    if (!Object.hasOwn(schemas, id)) continue;
+    const { anchor, steps } = schemas[id];
+    labels.add(anchor);
+    const selected = doc.getIn(['task_options', 'steps', id], true);
+    const kinds = isSeq(selected) ? strings(selected.toJSON()) : Object.keys(steps);
+    for (const kind of kinds) {
+      if (Object.hasOwn(steps, kind)) for (const label of steps[kind]) labels.add(label);
+    }
+  }
+  return labels;
+}
+
+export function rename(doc: YamlDocument, model: Model, section: Section, before: string, after: string, schemas: BuiltinTasks = {}) {
   const map = doc.get(section, true);
   if (!isMap(map)) throw new Error(t('无法编辑此映射，请使用 YAML'));
   const pair = map.items.find(item => isScalar(item.key) && item.key.value === before);
@@ -113,6 +129,22 @@ export function rename(doc: YamlDocument, model: Model, section: Section, before
       else doc.setIn(path, after + table.slice(before.length));
     }
     return;
+  }
+  for (const [id, definition] of Object.entries(model.taskDefinitions)) {
+    if (section === 'nodes' && definition.anchor === before) doc.setIn(['task_definitions', id, 'anchor'], after);
+    if (section === 'edges' && Array.isArray(definition.steps)) definition.steps.forEach((step, index) => {
+      const path = record(step).path;
+      if (Array.isArray(path)) path.forEach((hop, i) => {
+        if (record(hop).edge === before) doc.setIn(['task_definitions', id, 'steps', index, 'path', i, 'edge'], after);
+      });
+    });
+  }
+  if (builtinLabels(doc, model, schemas).has(before) && !doc.hasIn(['task_options', 'labels', before])) {
+    doc.setIn(['task_options', 'labels', before], after);
+  }
+  const aliases = doc.getIn(['task_options', 'labels'], true);
+  if (isMap(aliases)) for (const item of aliases.items) {
+    if (isScalar(item.value) && item.value.value === before) item.value.value = after;
   }
   if (section !== 'nodes') return;
   for (const [name, edge] of Object.entries(model.edges)) {
@@ -127,7 +159,17 @@ export function incidentEdgeTypes(model: Model, node: string) {
     endpoint(edge.from).node === node || endpoint(edge.to).node === node).map(([name]) => name);
 }
 
-export function removeGraphType(doc: YamlDocument, model: Model, section: Section, name: string) {
+export function removeGraphType(doc: YamlDocument, model: Model, section: Section, name: string, schemas: BuiltinTasks = {}) {
+  if (section !== 'sources') {
+    const removed = new Set([name, ...(section === 'nodes' ? incidentEdgeTypes(model, name) : [])]);
+    const used = [...builtinLabels(doc, model, schemas)].some(label =>
+      removed.has(text(doc.getIn(['task_options', 'labels', label])) || label));
+    if (used || Object.values(model.taskDefinitions).some(task =>
+      removed.has(text(task.anchor)) || Array.isArray(task.steps) && task.steps.some(step => {
+        const path = record(step).path;
+        return Array.isArray(path) && path.some(hop => removed.has(text(record(hop).edge)));
+      }))) throw new Error(t('请先修改引用该标签或关联边的业务任务。'));
+  }
   if (section === 'sources' && sourceUsers(model, name).length) throw new Error(t('请先替换引用此数据源的来源表'));
   if (section === 'nodes') {
     if (Object.keys(model.nodes).length <= 1) throw new Error(t('图模型至少需要一个节点标签'));

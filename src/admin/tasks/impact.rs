@@ -16,11 +16,11 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::{
-    BusinessTask, Catalog, Comparison, Engine, Predicate, QueryOptions, Source, TextColumn,
+    Comparison, Engine, ModelCatalog as Catalog, Predicate, QueryOptions, Source, TextColumn,
     TextTable,
 };
 
-use super::{Evidence, Finding, Parameters, TaskResult, execute};
+use super::{Evidence, Finding, Parameters, TaskResult, WindowTooLong, execute};
 use crate::admin::{
     ApiResult, App, Error,
     access::{self, Principal},
@@ -30,9 +30,6 @@ use crate::admin::{
     },
     users::{self, Role},
 };
-
-const MAX_CASES: usize = 16;
-const MAX_CASE_ROWS: usize = 50;
 
 pub(in crate::admin) fn suite_path(dir: &Path, model: &str) -> PathBuf {
     dir.join(format!(".tasks-{model}.json"))
@@ -59,7 +56,9 @@ fn read_suite(models: &Models, model: &str) -> ApiResult<TaskSuite> {
         ("console", managed_suite_path(models.directory(), model)),
         ("deployment", suite_path(models.source_directory(), model)),
     ] {
-        if let Some(content) = models::read_file(&path, super::super::CATALOG_LIMIT)? {
+        if let Some(content) =
+            models::read_file(&path, crate::runtime::limits().tasks.max_suite_bytes)?
+        {
             return Ok(TaskSuite {
                 revision: Some(models::revision(&content)),
                 source: Some(source),
@@ -79,6 +78,8 @@ fn read_suite(models: &Models, model: &str) -> ApiResult<TaskSuite> {
 pub(in crate::admin) struct SaveTaskSuite {
     pub(in crate::admin) revision: Option<String>,
     pub(super) content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_revision: Option<String>,
 }
 
 pub(in crate::admin) fn check_suite_revision(
@@ -105,8 +106,18 @@ pub(in crate::admin) fn save_suite(
     let model_info = models.get(model)?;
     check_suite_revision(models, model, request.revision.as_deref())?;
     let suite = Suite::parse(&request.content)?;
+    let archived = request
+        .target_revision
+        .as_deref()
+        .filter(|revision| *revision != model_info.revision)
+        .map(|revision| models.archived(model, revision))
+        .transpose()?;
+    let catalog = models::parse(
+        archived.as_deref().unwrap_or(&model_info.yaml),
+        &models.source_path(model)?,
+    )?;
     for case in &suite.cases {
-        Parameters::new(case.task, case.parameters.clone()).map_err(|error| {
+        Parameters::new(&catalog, &case.task, case.parameters.clone()).map_err(|error| {
             Error::invalid(
                 "invalid_task_suite",
                 format!("场景 {} 的参数无效：{error}", case.id),
@@ -125,20 +136,26 @@ pub(in crate::admin) fn save_suite(
     models.get(model)
 }
 
+const RUNNER_SOURCE: &str = concat!(
+    include_str!("../../catalog/task_templates.rs"),
+    include_str!("plan.rs"),
+    include_str!("../../catalog/task_definitions.rs"),
+    include_str!("mod.rs"),
+    include_str!("impact.rs"),
+    include_str!("../../catalog/tasks.rs"),
+    include_str!("../../runtime/tasks.rs"),
+    include_str!("../../engine.rs"),
+    include_str!("../../engine/model.rs"),
+    include_str!("../../cypher.rs"),
+    include_str!("../../../Cargo.lock"),
+);
+
 fn runner_revision() -> String {
     static REVISION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let version = option_env!("GRAPHLAKE_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
-        let source = concat!(
-            include_str!("templates.rs"),
-            include_str!("mod.rs"),
-            include_str!("impact.rs"),
-            include_str!("../../catalog/tasks.rs"),
-            include_str!("../../engine.rs"),
-            include_str!("../../engine/model.rs"),
-            include_str!("../../cypher.rs"),
-            include_str!("../../../Cargo.lock"),
-        );
-        models::revision(&format!("{version}\n{source}"))
+        let policy = serde_json::to_string(&crate::runtime::limits().tasks)
+            .expect("task limit serialization");
+        models::revision(&format!("{version}\n{RUNNER_SOURCE}\n{policy}"))
     });
     REVISION.clone()
 }
@@ -151,8 +168,28 @@ pub(in crate::admin) struct ImpactStamp {
 }
 
 impl ImpactStamp {
-    pub(in crate::admin) fn current(&self, suite: Option<&str>) -> bool {
-        suite == Some(self.suite_revision.as_str()) && self.runner_revision == runner_revision()
+    pub(in crate::admin) fn current(
+        &self,
+        suite: Option<&str>,
+        models: &Models,
+        id: &str,
+        revision: &str,
+    ) -> ApiResult<bool> {
+        if !self.matches_suite(suite) {
+            return Ok(false);
+        }
+        if self.runner_revision == runner_revision() {
+            return Ok(true);
+        }
+        if !super::legacy::compatible(&self.runner_revision, RUNNER_SOURCE) {
+            return Ok(false);
+        }
+        // Check the exact archived revision rather than an independently editable draft.
+        let yaml = models.archived(id, revision)?;
+        let catalog = models::parse(&yaml, &models.source_path(id)?)?;
+        Ok(!catalog.tasks.is_empty()
+            && catalog.task_definitions.is_empty()
+            && catalog.task_options == Default::default())
     }
 
     pub(in crate::admin) fn matches_suite(&self, suite: Option<&str>) -> bool {
@@ -169,8 +206,12 @@ struct Suite {
 
 impl Suite {
     fn parse(raw: &str) -> ApiResult<Self> {
-        if raw.len() > super::super::CATALOG_LIMIT {
-            return Err(Error::invalid("catalog_limit", "固定业务场景超过 1 MiB"));
+        let limits = &crate::runtime::limits().tasks;
+        if raw.len() > limits.max_suite_bytes {
+            return Err(Error::invalid(
+                "catalog_limit",
+                format!("固定业务场景超过 {} B", limits.max_suite_bytes),
+            ));
         }
         let suite: Self = serde_json::from_str(raw).map_err(|error| {
             Error::invalid(
@@ -180,7 +221,7 @@ impl Suite {
         })?;
         let tasks = suite.tasks();
         if suite.cases.is_empty()
-            || suite.cases.len() > MAX_CASES
+            || suite.cases.len() > limits.max_cases
             || suite
                 .cases
                 .iter()
@@ -191,8 +232,8 @@ impl Suite {
             || !suite.cases.iter().all(|case| {
                 models::valid_id(&case.id)
                     && !case.tenant_id.trim().is_empty()
-                    && case.tenant_id.len() <= 256
-                    && case.expected.findings.len() <= MAX_CASE_ROWS
+                    && case.tenant_id.len() <= limits.max_parameter_bytes
+                    && case.expected.findings.len() <= limits.max_case_rows
             })
             || !tasks.iter().all(|task| {
                 suite
@@ -209,8 +250,8 @@ impl Suite {
         Ok(suite)
     }
 
-    fn tasks(&self) -> BTreeSet<BusinessTask> {
-        self.cases.iter().map(|case| case.task).collect()
+    fn tasks(&self) -> BTreeSet<String> {
+        self.cases.iter().map(|case| case.task.clone()).collect()
     }
 }
 
@@ -225,7 +266,7 @@ struct Table {
 #[serde(deny_unknown_fields)]
 struct Case {
     id: String,
-    task: BusinessTask,
+    task: String,
     tenant_id: String,
     parameters: Value,
     expected: Expected,
@@ -280,21 +321,18 @@ impl Fixture {
     fn bind(
         &self,
         mut catalog: Catalog,
-        task: BusinessTask,
+        task: &str,
         admission: &Arc<crate::engine::Admission>,
     ) -> Result<Engine> {
-        let labels = task
-            .labels()
-            .iter()
-            .map(|label| label.name)
-            .collect::<BTreeSet<_>>();
+        let labels = catalog.task_labels(task);
         catalog
             .nodes
             .retain(|name, _| labels.contains(name.as_str()));
         catalog
             .edges
             .retain(|name, _| labels.contains(name.as_str()));
-        catalog.tasks.retain(|enabled| *enabled == task);
+        catalog.tasks.retain(|enabled| enabled.id() == task);
+        catalog.task_definitions.retain(|key, _| key == task);
         let mut sources = BTreeMap::<String, BTreeMap<String, TextTable>>::new();
         let mut bind = |reference: &str| -> Result<()> {
             let (source, table) = reference
@@ -311,7 +349,7 @@ impl Fixture {
             Ok(())
         };
         for name in labels {
-            let mapping = catalog.mapping(name);
+            let mapping = catalog.mapping(&name);
             if mapping.inputs.is_empty() {
                 bind(mapping.source)?;
             } else {
@@ -348,7 +386,7 @@ pub(in crate::admin) struct ImpactReport {
 impl ImpactReport {
     fn finish(mut self) -> ApiResult<Self> {
         let encoded = serde_json::to_string(&self).map_err(|_| Error::storage())?;
-        if encoded.len() > 2 * super::super::CATALOG_LIMIT {
+        if encoded.len() > crate::runtime::limits().tasks.max_report_bytes {
             return Err(Error::invalid(
                 "impact_report_limit",
                 "业务场景报告超出大小上限",
@@ -399,11 +437,13 @@ impl ImpactReport {
 #[derive(Serialize)]
 struct CaseResult {
     id: String,
-    task: BusinessTask,
+    task: String,
     tenant_id: String,
     parameters: Value,
     status: &'static str,
     baseline_matches: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline_inapplicable: Option<String>,
     candidate_matches: Option<bool>,
     baseline_subject: Option<&'static str>,
     candidate_subject: Option<&'static str>,
@@ -421,16 +461,19 @@ struct CaseResult {
 }
 
 fn delta(before: Vec<Finding>, after: Vec<Finding>, result: &mut CaseResult) {
-    // A stable subject and evidence record key distinguish distinct paths to the same resource.
-    fn key(finding: &Finding) -> Vec<Option<String>> {
+    // Custom projections can change independently of the ordered evidence record keys.
+    let builtin = crate::BusinessTask::from_id(&result.task).is_some();
+    let key = |finding: &Finding| {
         let mut key = vec![Some(finding.kind.clone())];
-        key.extend(
-            finding
-                .values
-                .iter()
-                .filter(|(name, _)| !name.ends_with("_ms") && name.as_str() != "outcome")
-                .flat_map(|(name, value)| [Some(name.clone()), value.clone()]),
-        );
+        if builtin {
+            key.extend(
+                finding
+                    .values
+                    .iter()
+                    .filter(|(name, _)| !name.ends_with("_ms") && name.as_str() != "outcome")
+                    .flat_map(|(name, value)| [Some(name.clone()), value.clone()]),
+            );
+        }
         key.extend(finding.evidence.iter().flat_map(|item| {
             [
                 Some(item.label.clone()),
@@ -440,24 +483,32 @@ fn delta(before: Vec<Finding>, after: Vec<Finding>, result: &mut CaseResult) {
             ]
         }));
         key
-    }
-    let mut before_by_key = BTreeMap::<_, Vec<_>>::new();
-    for row in before.into_iter().rev() {
-        before_by_key.entry(key(&row)).or_default().push(row);
-    }
+    };
+    // Both results are sorted. Cancel all exact occurrences before pairing changes:
+    // a new value can sort ahead of an unchanged row with the same evidence.
+    let mut before_by_key = BTreeMap::<_, std::collections::VecDeque<_>>::new();
+    let mut remaining = Vec::new();
+    let mut before = before.into_iter().peekable();
     for row in after {
-        let bucket = before_by_key.get_mut(&key(&row));
-        let previous = bucket.and_then(|rows| {
-            if let Some(index) = rows.iter().position(|existing| *existing == row) {
-                Some(rows.remove(index))
-            } else {
-                rows.pop()
-            }
-        });
-        if let Some(previous) = previous {
-            if previous != row {
-                result.changed.push((previous, row));
-            }
+        while let Some(previous) = before.next_if(|old| old < &row) {
+            before_by_key
+                .entry(key(&previous))
+                .or_default()
+                .push_back(previous);
+        }
+        if before.next_if(|old| old == &row).is_none() {
+            remaining.push(row);
+        }
+    }
+    for row in before {
+        before_by_key.entry(key(&row)).or_default().push_back(row);
+    }
+    for row in remaining {
+        if let Some(previous) = before_by_key
+            .get_mut(&key(&row))
+            .and_then(|rows| rows.pop_front())
+        {
+            result.changed.push((previous, row));
         } else {
             result.added.push(row);
         }
@@ -517,11 +568,16 @@ impl ImpactInput {
         mut options: QueryOptions,
         admission: &Arc<crate::engine::Admission>,
     ) -> ApiResult<ImpactReport> {
-        options.memory_bytes = options.memory_bytes.min(64 * 1024 * 1024);
-        options.spill_bytes = options.spill_bytes.min(64 * 1024 * 1024);
+        let limits = &crate::runtime::limits().tasks;
+        options.memory_bytes = options
+            .memory_bytes
+            .min(limits.validation_memory_mib * 1024 * 1024);
+        options.spill_bytes = options
+            .spill_bytes
+            .min(limits.validation_spill_mib as u64 * 1024 * 1024);
         let candidate = models::parse(&self.candidate, &self.path)?;
         let Some(raw) = self.suite else {
-            if self.protected || !candidate.tasks.is_empty() {
+            if self.protected || candidate.task_ids().next().is_some() {
                 return Err(Error::invalid(
                     "missing_task_suite",
                     "启用业务任务的模型需要运维配置的固定场景",
@@ -531,7 +587,7 @@ impl ImpactInput {
         };
         let suite = Suite::parse(&raw)?;
         let required = suite.tasks();
-        if required != candidate.tasks {
+        if required != candidate.task_ids().map(str::to_owned).collect() {
             return Err(Error::invalid(
                 "task_policy_mismatch",
                 "候选模型的任务必须与运维配置的固定场景一致",
@@ -558,14 +614,14 @@ impl ImpactInput {
             let mut engines = BTreeMap::new();
             for task in required {
                 let candidate = fixture
-                    .bind(candidate.clone(), task, admission)
+                    .bind(candidate.clone(), &task, admission)
                     .map_err(CaseIssue::from);
                 let baseline = before
                     .as_ref()
-                    .filter(|catalog| catalog.tasks.contains(&task))
+                    .filter(|catalog| catalog.task_ids().any(|id| id == task))
                     .map(|catalog| {
                         fixture
-                            .bind(catalog.clone(), task, admission)
+                            .bind(catalog.clone(), &task, admission)
                             .map_err(CaseIssue::from)
                     });
                 let equivalent = same_revision
@@ -578,14 +634,15 @@ impl ImpactInput {
             self.report.status = "passed";
             for case in &mut cases {
                 case.expected.findings.sort();
-                let task = case.task;
+                let task = &case.task;
                 let mut result = CaseResult {
                     id: case.id.clone(),
-                    task,
+                    task: task.clone(),
                     tenant_id: case.tenant_id.clone(),
                     parameters: case.parameters.clone(),
                     status: "passed",
                     baseline_matches: None,
+                    baseline_inapplicable: None,
                     candidate_matches: None,
                     baseline_subject: None,
                     candidate_subject: None,
@@ -599,7 +656,7 @@ impl ImpactInput {
                     issue: None,
                     expected_on_mismatch: None,
                 };
-                let (baseline, candidate, equivalent) = &engines[&task];
+                let (baseline, candidate, equivalent) = &engines[task];
                 let previous = match baseline {
                     Some(engine) if !equivalent => {
                         Some(run_case(engine, case, &options, start).await)
@@ -619,6 +676,11 @@ impl ImpactInput {
                             result.baseline_subject = Some(output.subject);
                             result.baseline_findings = Some(output.findings.len());
                             result.baseline_anchor.clone_from(&output.anchor);
+                        }
+                        // Extending a window creates a valid case outside the previous
+                        // contract. Other baseline errors must still block publication.
+                        Err(issue) if issue.status == "outside_window" && proposed.is_ok() => {
+                            result.baseline_inapplicable = Some(issue.reason.clone());
                         }
                         Err(issue) => issue.record(&mut result, "baseline"),
                     }
@@ -645,7 +707,7 @@ impl ImpactInput {
                             .and_then(|r| r.as_ref().ok())
                             .map_or(&[][..], |r| &r.findings);
                         let after = &proposed.as_ref().expect("complete candidate").findings;
-                        if before != after {
+                        if result.baseline_inapplicable.is_none() && before != after {
                             delta(before.to_vec(), after.clone(), &mut result);
                         }
                         if result.status == "failed" && self.report.status == "passed" {
@@ -673,7 +735,12 @@ struct CaseIssue {
 impl From<anyhow::Error> for CaseIssue {
     fn from(error: anyhow::Error) -> Self {
         let message = error.to_string();
-        if message.starts_with("fixture table missing:") {
+        if error.is::<WindowTooLong>() {
+            Self {
+                status: "outside_window",
+                reason: message,
+            }
+        } else if message.starts_with("fixture table missing:") {
             Self {
                 status: "not_covered",
                 reason: message,
@@ -689,7 +756,11 @@ impl From<anyhow::Error> for CaseIssue {
 
 impl CaseIssue {
     fn record(&self, result: &mut CaseResult, side: &str) {
-        result.status = self.status;
+        result.status = if self.status == "outside_window" {
+            "inconclusive"
+        } else {
+            self.status
+        };
         result
             .issue
             .get_or_insert_with(|| format!("{side}: {}", self.reason));
@@ -703,7 +774,7 @@ async fn run_case(
     start: Instant,
 ) -> Result<TaskResult, CaseIssue> {
     let engine = engine.as_ref().map_err(Clone::clone)?;
-    let parameters = Parameters::new(case.task, case.parameters.clone())?;
+    let parameters = Parameters::new(&engine.catalog, &case.task, case.parameters.clone())?;
     let mut options = options.clone();
     options.timeout = options
         .timeout
@@ -711,13 +782,20 @@ async fn run_case(
         .filter(|v| !v.is_zero())
         .context("suite deadline exceeded")?;
     let term = Predicate {
-        column: "tenant_id".into(),
+        column: engine.catalog.task_options.tenant().into(),
         op: Comparison::Eq,
         value: Value::String(case.tenant_id.clone()),
     };
     users::apply_partition(&engine.catalog, &mut options.graph, &term)
         .map_err(|e| anyhow::anyhow!(e.message))?;
-    let output = execute(engine, case.task, parameters, options, MAX_CASE_ROWS).await?;
+    let output = execute(
+        engine,
+        &case.task,
+        parameters,
+        options,
+        crate::runtime::limits().tasks.max_case_rows,
+    )
+    .await?;
     if output.execution_status != "complete" {
         return Err(CaseIssue {
             status: "inconclusive",
@@ -741,18 +819,26 @@ fn same_execution_mapping(before: &Engine, after: &Engine) -> ApiResult<bool> {
 }
 
 fn mapping_changes(before: &Catalog, after: &Catalog) -> ApiResult<BTreeMap<String, Vec<String>>> {
-    let labels = before
-        .tasks
-        .iter()
-        .chain(&after.tasks)
-        .flat_map(|task| task.labels())
-        .map(|label| label.name)
+    let labels = [before, after]
+        .into_iter()
+        .flat_map(|catalog| {
+            catalog
+                .task_ids()
+                .flat_map(move |id| catalog.task_labels(id))
+        })
         .collect::<BTreeSet<_>>();
     let before = serde_json::to_value(before).map_err(|_| Error::storage())?;
     let after = serde_json::to_value(after).map_err(|_| Error::storage())?;
     let mut changes = BTreeMap::new();
     for section in ["nodes", "edges"] {
         for label in &labels {
+            // "model" is the public key for model-wide changes. A qualified
+            // label cannot collide with legal task identifiers.
+            let output = if label == "model" {
+                format!("{section}.model")
+            } else {
+                label.clone()
+            };
             match (
                 before[section][label].as_object(),
                 after[section][label].as_object(),
@@ -770,24 +856,31 @@ fn mapping_changes(before: &Catalog, after: &Catalog) -> ApiResult<BTreeMap<Stri
                         .cloned()
                         .collect::<Vec<_>>();
                     if !fields.is_empty() {
-                        changes.insert((*label).to_owned(), fields);
+                        changes.insert(output, fields);
                     }
                 }
                 (Some(_), None) => {
-                    changes.insert((*label).to_owned(), vec!["removed".into()]);
+                    changes.insert(output, vec!["removed".into()]);
                 }
                 (None, Some(_)) => {
-                    changes.insert((*label).to_owned(), vec!["added".into()]);
+                    changes.insert(output, vec!["added".into()]);
                 }
                 _ => {}
             }
         }
     }
-    let fields = ["graph", "sources", "semantics", "tasks"]
-        .into_iter()
-        .filter(|field| before[*field] != after[*field])
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let fields = [
+        "graph",
+        "sources",
+        "semantics",
+        "tasks",
+        "task_options",
+        "task_definitions",
+    ]
+    .into_iter()
+    .filter(|field| before[*field] != after[*field])
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
     if !fields.is_empty() {
         changes.insert("model".into(), fields);
     }
@@ -876,7 +969,9 @@ fn impact_options(app: &App, timeout: Duration) -> QueryOptions {
     let mut options = app.options.clone();
     options.timeout = options.timeout.min(timeout);
     if app.ha.is_some() {
-        options.timeout = options.timeout.min(Duration::from_secs(8));
+        options.timeout = options.timeout.min(Duration::from_millis(
+            crate::runtime::limits().tasks.ha_validation_timeout_ms,
+        ));
     }
     options
 }

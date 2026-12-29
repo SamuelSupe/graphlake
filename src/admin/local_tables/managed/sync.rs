@@ -74,7 +74,7 @@ use crate::{
         ApiResult, App, Error,
         cluster::control::Leadership,
         local_tables::{
-            Schedule, apply_schedule, conflict, load, prepare_run, record_result,
+            Schedule, apply_schedule, check_capacity, conflict, load, prepare_run, record_result,
             store::{Mode, Run, Table, View, now},
         },
     },
@@ -128,7 +128,8 @@ fn view(record: &Record) -> View {
         reconciled_at_ms: t.reconciled_at_ms,
         generation: record.head.as_ref().map(|h| h.generation),
         watermark: record.head.as_ref().and_then(|h| h.watermark.clone()),
-        history: t.history.clone(),
+        last_successful_rows: t.last_successful_rows(),
+        history: t.visible_history(),
     }
 }
 
@@ -215,9 +216,7 @@ impl Managed {
         {
             return Err(conflict("本地表已存在"));
         }
-        if records.len() + legacy_count >= 256 {
-            return Err(conflict("本地表最多 256 个"));
-        }
+        check_capacity(records.len() + legacy_count)?;
         let record = Record {
             table,
             head: None,
@@ -606,17 +605,11 @@ impl Managed {
                 }
                 continue;
             }
-            let failures = record
-                .table
-                .history
-                .iter()
-                .take_while(|run| {
-                    matches!(run.status.as_str(), "failed" | "cancelled" | "interrupted")
-                })
-                .count();
+            let failures = record.table.consecutive_failures();
             if failures > 0
                 && record.table.history[0].finished_at_ms.is_some_and(|last| {
-                    now().saturating_sub(last) < 30_000 * (1 << (failures - 1).min(5))
+                    now().saturating_sub(last)
+                        < crate::runtime::limits().sync.managed_retry_ms(failures)
                 })
             {
                 continue;
@@ -647,6 +640,35 @@ impl Managed {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn short_history_keeps_managed_retry_backoff_across_restarts() -> Result<()> {
+        let mut table: Table = serde_json::from_value(json!({
+            "model":"model", "data_id":Uuid::new_v4(), "revision":Uuid::new_v4(), "managed":true,
+            "source":{"type":"sqlite","path":"unused"},
+            "config":{"name":"local", "source_table":"main.events", "columns":["id"], "mode":"full"},
+            "history":[]
+        }))?;
+        let run = prepare_run(&mut table, None, false, true).map_err(api_error)?;
+        for expected_seconds in [30, 60, 120, 240, 480, 960, 960] {
+            table.history[0].status = "failed".into();
+            table = serde_json::from_slice(&serde_json::to_vec(&table)?)?;
+            assert_eq!(
+                crate::runtime::limits()
+                    .sync
+                    .managed_retry_ms(table.consecutive_failures()),
+                expected_seconds * 1000
+            );
+            table.start_run(run.clone(), 1);
+            assert_eq!(table.history.len(), 1);
+        }
+        table.history[0].status = "succeeded".into();
+        assert_eq!(table.consecutive_failures(), 0);
+        table.start_run(run, 1);
+        table.history[0].status = "interrupted".into();
+        assert_eq!(table.consecutive_failures(), 1);
+        Ok(())
+    }
 
     #[test]
     fn orphaned_confirmation_can_recover_without_changing_the_committed_head() -> Result<()> {

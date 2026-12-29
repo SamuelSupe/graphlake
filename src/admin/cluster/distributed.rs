@@ -27,7 +27,6 @@ use crate::{QueryOptions, engine::QueryScope, source::parquet::ScanObject};
 use tokio::time::Instant;
 
 const MAX_PLAN: u64 = 768 * 1024;
-const MAX_STAGES: usize = 48;
 
 #[derive(Clone)]
 pub(crate) struct Distributed {
@@ -128,7 +127,7 @@ impl Distributed {
         // Separate stage tasks cannot share a CollectLeft build-side bitmap.
         config.optimizer.hash_join_single_partition_threshold = 0;
         config.optimizer.hash_join_single_partition_threshold_rows = 0;
-        if memory_bytes <= 64 * 1024 * 1024 {
+        if crate::runtime::limits().cluster.low_memory(memory_bytes) {
             config.optimizer.prefer_hash_join = false;
             config.execution.sort_spill_reservation_bytes = 256 * 1024;
         }

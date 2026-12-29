@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { documentOf, modelOf } from '../src/model.ts';
-import { sanitizeLocalTableSelection, switchStorageProvider } from '../src/formCleanup.ts';
+import { parseDeletionValue, sanitizeLocalTableSelection, switchStorageProvider } from '../src/formCleanup.ts';
 
 test('switchStorageProvider clears inapplicable keys across S3, Azure, and GCS transitions', () => {
   const doc = documentOf(`graph: lake
@@ -117,4 +117,15 @@ test('sanitizeLocalTableSelection resets lookback and deleted when keys/watermar
     deleted: '',
     lookback: '0',
   });
+});
+
+test('an exact delete value preserves false and zero and never rounds an integer', () => {
+  assert.equal(parseDeletionValue('Int64', ''), undefined);
+  assert.equal(parseDeletionValue('Boolean', 'false'), false);
+  assert.equal(parseDeletionValue('Int32', '0'), 0);
+  assert.equal(parseDeletionValue('Int8', '-128'), -128);
+  assert.equal(parseDeletionValue('UInt8', '255'), 255);
+  for (const [type, input] of [['Boolean', '0'], ['Int32', 'true'], ['UInt8', '-1'], ['Int8', '128'], ['Int64', '9007199254740993'], ['Int32', '1.5'], ['Int32', ' ']]) {
+    assert.equal(parseDeletionValue(type, input), null);
+  }
 });

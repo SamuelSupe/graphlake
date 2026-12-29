@@ -31,9 +31,10 @@ pub(crate) struct Hana {
 impl Hana {
     #[cfg(feature = "admin")]
     pub(crate) async fn browse(&self, schema: &str) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         use futures::TryStreamExt;
         let (_, result) = self.query(format!(
-            "SELECT TABLE_NAME FROM SYS.TABLES WHERE SCHEMA_NAME = '{}' ORDER BY TABLE_NAME LIMIT 2001",
+            "SELECT TABLE_NAME FROM SYS.TABLES WHERE SCHEMA_NAME = '{}' ORDER BY TABLE_NAME LIMIT {limit}",
             schema.replace('\'', "''")), &[]).await?;
         let mut rows = std::pin::pin!(rows(result));
         let mut names = Vec::new();

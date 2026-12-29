@@ -2454,7 +2454,7 @@ mod tests {
     use super::*;
 
     fn test_catalog() -> Catalog {
-        Catalog::parse_at(
+        crate::ModelCatalog::parse_at(
             r#"
 graph: cypher_unit
 sources:
@@ -2483,6 +2483,7 @@ edges:
             std::path::Path::new("test.yaml"),
         )
         .expect("valid cypher test catalog")
+        .mapping
     }
 
     #[test]

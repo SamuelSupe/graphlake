@@ -11,13 +11,17 @@ use crate::arrow::ipc::writer::StreamWriter;
 
 use super::*;
 
-const SNAPSHOTS_PER_OWNER: usize = 4;
-const PREVIEW_INLINE_BYTES: usize = 1024 * 1024;
-const SNAPSHOTS_TOTAL: usize = 32;
-pub(in crate::admin) const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const SNAPSHOT_BUDGET: u64 = 1024 * 1024 * 1024;
-const SNAPSHOT_TTL: Duration = Duration::from_secs(30 * 60);
-const TICKET_TTL: Duration = Duration::from_secs(60);
+pub(in crate::admin) fn download_idle_timeout() -> Duration {
+    Duration::from_secs(query_limits().download_idle_seconds)
+}
+
+fn snapshot_ttl() -> Duration {
+    Duration::from_secs(query_limits().snapshot_ttl_seconds)
+}
+
+fn ticket_ttl() -> Duration {
+    Duration::from_secs(query_limits().ticket_ttl_seconds)
+}
 
 pub(in crate::admin) struct ResultSnapshot {
     pub(super) id: Uuid,
@@ -75,7 +79,14 @@ impl Capture {
     }
 
     pub(super) fn preview(schema: &crate::arrow::datatypes::Schema) -> ApiResult<Self> {
-        Self::open(schema, 16 * 1024 * 1024, CaptureSink::Memory(Vec::new()))
+        // A low inline threshold can spill even while writing the schema.
+        crate::blocking(|| {
+            Self::open(
+                schema,
+                query_limits().preview_arrow_bytes,
+                CaptureSink::Memory(Vec::new()),
+            )
+        })
     }
 
     fn open(
@@ -85,7 +96,7 @@ impl Capture {
     ) -> ApiResult<Self> {
         let writer = Bounded {
             sink,
-            remaining: budget.min(SNAPSHOT_BUDGET),
+            remaining: budget.min(query_limits().snapshot_bytes),
         };
         let ipc = StreamWriter::try_new(writer, schema).map_err(|_| write_error())?;
         Ok(Self { ipc })
@@ -150,18 +161,18 @@ pub(super) fn save_snapshot(
         .iter()
         .filter(|saved| saved.owner == snapshot.owner)
         .count()
-        >= SNAPSHOTS_PER_OWNER
+        >= query_limits().snapshots_per_owner
     {
         if let Some(index) = first_owned(&results) {
             removed.extend(results.remove(index).and_then(|saved| saved.arrow));
         }
     }
-    while results.len() >= SNAPSHOTS_TOTAL
+    while results.len() >= query_limits().snapshots_total
         || (!results.is_empty()
             && snapshot
                 .budget_bytes
                 .saturating_add(results.iter().map(|saved| saved.budget_bytes).sum::<u64>())
-                > SNAPSHOT_BUDGET)
+                > query_limits().snapshot_bytes)
     {
         let index = first_owned(&results).unwrap_or(0);
         removed.extend(results.remove(index).and_then(|saved| saved.arrow));
@@ -174,7 +185,7 @@ pub(super) fn save_snapshot(
 fn expired_snapshots(results: &mut VecDeque<ResultSnapshot>) -> Vec<Arc<Captured>> {
     let mut removed = Vec::new();
     results.retain(|saved| {
-        if saved.created.elapsed() < SNAPSHOT_TTL {
+        if saved.created.elapsed() < snapshot_ttl() {
             return true;
         }
         removed.extend(saved.arrow.iter().cloned());
@@ -185,7 +196,7 @@ fn expired_snapshots(results: &mut VecDeque<ResultSnapshot>) -> Vec<Arc<Captured
 
 pub(in crate::admin) async fn expire_results(app: std::sync::Weak<App>) {
     loop {
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        tokio::time::sleep(Duration::from_secs(query_limits().cleanup_interval_seconds)).await;
         let Some(app) = app.upgrade() else { return };
         if app.shutdown.is_cancelled() {
             return;
@@ -196,7 +207,7 @@ pub(in crate::admin) async fn expire_results(app: std::sync::Weak<App>) {
             app.downloads
                 .lock()
                 .unwrap()
-                .retain(|download| download.created.elapsed() < TICKET_TTL);
+                .retain(|download| download.created.elapsed() < ticket_ttl());
         });
     }
 }
@@ -220,7 +231,7 @@ pub(in crate::admin) async fn snapshot(
                 saved.id == id
                     && saved.model == model
                     && saved.arrow.is_some()
-                    && saved.created.elapsed() < SNAPSHOT_TTL
+                    && saved.created.elapsed() < snapshot_ttl()
                     && access::owns_query(&principal, &saved.owner)
             })
             .ok_or_else(|| {
@@ -275,7 +286,7 @@ pub(in crate::admin) async fn graph_page(
             .find(|saved| {
                 saved.id == id
                     && saved.model == model
-                    && saved.created.elapsed() < SNAPSHOT_TTL
+                    && saved.created.elapsed() < snapshot_ttl()
                     && access::owns_query(&principal, &saved.owner)
             })
             .ok_or_else(|| {
@@ -323,7 +334,7 @@ pub(in crate::admin) async fn export(
     let (active, result, engine, download_permit, policy, observations) =
         start(&app, &id, &request, &principal, false).await?;
     let _export_permit = download_permit.expect("export permit");
-    let budget = app.options.spill_bytes.min(SNAPSHOT_BUDGET);
+    let budget = app.options.spill_bytes.min(query_limits().snapshot_bytes);
     let captured = capture_all(result, budget).await?;
     super::freshness::recheck(
         &app,
@@ -349,7 +360,7 @@ pub(in crate::admin) async fn export(
         let mut downloads = app.downloads.lock().unwrap();
         let mut index = 0;
         while index < downloads.len() {
-            if downloads[index].created.elapsed() >= TICKET_TTL {
+            if downloads[index].created.elapsed() >= ticket_ttl() {
                 if let Some(expired) = downloads.remove(index) {
                     removed.push(expired);
                 }
@@ -366,9 +377,10 @@ pub(in crate::admin) async fn export(
             .filter(|download| download.owner != principal)
             .map(|download| download.length)
             .sum();
-        let mut busy = other_count >= 4 || length.saturating_add(other_bytes) > budget;
+        let mut busy = other_count >= query_limits().tickets_total
+            || length.saturating_add(other_bytes) > budget;
         if !busy {
-            while downloads.len() >= 4
+            while downloads.len() >= query_limits().tickets_total
                 || length.saturating_add(
                     downloads
                         .iter()
@@ -423,7 +435,7 @@ pub(in crate::admin) async fn download(
     }
     let matching = |download: &Download| {
         download.ticket == ticket
-            && download.created.elapsed() < TICKET_TTL
+            && download.created.elapsed() < ticket_ttl()
             && access::owns_query(&principal, &download.owner)
             && access::check_export(&app, &principal, &download.model).is_ok()
     };
@@ -462,10 +474,10 @@ struct DownloadOwner {
 
 impl Drop for DownloadOwner {
     fn drop(&mut self) {
-        self.owners
-            .lock()
-            .unwrap()
-            .retain(|owner| owner != &self.owner);
+        let mut owners = self.owners.lock().unwrap();
+        if let Some(index) = owners.iter().position(|owner| owner == &self.owner) {
+            owners.swap_remove(index);
+        }
     }
 }
 
@@ -475,7 +487,9 @@ pub(in crate::admin) async fn download_slot(
 ) -> ApiResult<DownloadPermit> {
     let owner = {
         let mut owners = app.download_owners.lock().unwrap();
-        if owners.contains(principal) {
+        if owners.iter().filter(|owner| *owner == principal).count()
+            >= query_limits().downloads_per_owner
+        {
             return Err(Error::busy());
         }
         owners.push(principal.clone());
@@ -568,7 +582,7 @@ where
     let Some(permit) = permit else {
         return Body::empty();
     };
-    download_stream(stream, permit, DOWNLOAD_IDLE_TIMEOUT)
+    download_stream(stream, permit, download_idle_timeout())
 }
 
 fn download_stream<E>(
@@ -650,7 +664,7 @@ impl Write for Bounded {
             return Err(std::io::Error::other("export exceeds disk budget"));
         }
         if let CaptureSink::Memory(buffer) = &mut self.sink
-            && buffer.len().saturating_add(bytes.len()) > PREVIEW_INLINE_BYTES
+            && buffer.len().saturating_add(bytes.len()) > query_limits().preview_inline_bytes
         {
             let mut file = BufWriter::new(tempfile::NamedTempFile::new()?);
             file.write_all(buffer)?;
@@ -683,7 +697,7 @@ mod tests {
             array::{BinaryArray, RecordBatch},
             ipc::reader::StreamReader,
         };
-        for size in [16, PREVIEW_INLINE_BYTES + 128] {
+        for size in [16, query_limits().preview_inline_bytes + 128] {
             let payload = vec![42; size];
             let batch = RecordBatch::try_from_iter([(
                 "payload",
@@ -698,7 +712,7 @@ mod tests {
             let len = captured.len();
             let mut body: Box<dyn std::io::Read> = match (size, captured) {
                 (16, Captured::Memory(bytes)) => Box::new(std::io::Cursor::new(bytes)),
-                (_, Captured::File { file, .. }) if size > PREVIEW_INLINE_BYTES => {
+                (_, Captured::File { file, .. }) if size > query_limits().preview_inline_bytes => {
                     assert_eq!(file.as_file().metadata().unwrap().len(), len);
                     Box::new(file.reopen().unwrap())
                 }

@@ -23,7 +23,7 @@ pub(crate) use query::Admission;
 pub(crate) use query::allocation::slice_bytes;
 #[cfg(feature = "admin")]
 pub(crate) use query::spilled_bytes as execution_spill;
-pub use query::{EngineLimits, QueryMetrics, QueryOptions, QueryResult};
+pub use query::{EngineLimits, ExecutionSettings, QueryMetrics, QueryOptions, QueryResult};
 pub(crate) use query::{QueryScope, graph_frame, gremlin_frame};
 
 #[cfg(feature = "admin")]
@@ -56,7 +56,7 @@ use datafusion::{
 use futures::TryStreamExt;
 
 use crate::{
-    Catalog, Source, SourceVersion,
+    Catalog, ModelCatalog, Source, SourceVersion,
     catalog::{ROW_ID, ident, qualified},
     cypher,
     source::{
@@ -75,7 +75,7 @@ pub enum Language {
 
 #[derive(Clone)]
 pub struct Engine {
-    pub(crate) catalog: Arc<Catalog>,
+    pub(crate) catalog: Arc<ModelCatalog>,
     pub(crate) cache: Option<crate::traversal::Cache>,
     admission: Arc<query::Admission>,
     file_keys: Arc<model::KeyChecks>,
@@ -86,16 +86,21 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(catalog: Catalog) -> Result<Self> {
-        Self::with_admission(catalog, Arc::clone(default_admission()))
+        Self::with_admission(catalog.into(), Arc::clone(default_admission()))
     }
 
     /// Create an engine with a dedicated resource budget shared by its clones.
     pub fn new_with_limits(catalog: Catalog, limits: EngineLimits) -> Result<Self> {
+        Self::from_model(catalog.into(), limits)
+    }
+
+    /// Validate a complete model, including task bindings, with a dedicated query budget.
+    pub fn from_model(catalog: ModelCatalog, limits: EngineLimits) -> Result<Self> {
         Self::with_admission(catalog, Arc::new(query::Admission::new(limits)?))
     }
 
     pub(crate) fn with_admission(
-        catalog: Catalog,
+        catalog: ModelCatalog,
         admission: Arc<query::Admission>,
     ) -> Result<Self> {
         catalog.validate()?;
@@ -309,18 +314,22 @@ impl Engine {
                         }
                         if plan.has_row_expressions
                             && !partitioned_csr
-                            && scope.options.memory_bytes <= 32 * 1024 * 1024
-                            && scope.options.spill_bytes > 0
+                            && scope.options.low_memory_spill()
                         {
                             // A decorrelated expression can join large relations even
                             // when the outer key restricts the final result to one row.
                             // DataFusion only selects its spillable merge join with
                             // more than one target partition.
+                            let limits = crate::runtime::limits();
                             let config = state.config_mut().options_mut();
-                            config.execution.target_partitions = 2;
+                            config.execution.target_partitions = limits.low_memory_partitions;
                             config.execution.batch_size =
                                 datafusion::config::ConfigNonZeroUsize::try_new(
-                                    config.execution.batch_size.get().min(128),
+                                    config
+                                        .execution
+                                        .batch_size
+                                        .get()
+                                        .min(limits.low_memory_batch_size),
                                 )?;
                             config.execution.sort_spill_reservation_bytes = 64 * 1024;
                             config.optimizer.prefer_hash_join = false;

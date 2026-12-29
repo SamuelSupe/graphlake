@@ -1,3 +1,4 @@
+import { useServiceOptions } from './runtimeLimits';
 import { diagnosticText, t } from './locale.ts';
 import type { useMutations } from './Mutations';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -48,6 +49,7 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
   changeModel: (id: string) => void;
   canvasLayouts: Map<string, Map<string, Point>>;
 }) {
+  const service = useServiceOptions();
   const [saved, setSaved] = useState(initial);
   const { yaml, current, preview, setYaml, editText, inspectCurrent } = useModelDraft(initial?.yaml ?? '');
   const [yamlMode, setYamlMode] = useState(false);
@@ -431,7 +433,7 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
   const canPublish = allow.publish && Boolean(model && saved?.revision && !dirty && !busy
     && (saved.revision !== saved.active_revision || business?.active === 'stale'));
   const canApply = canPublish || Boolean(saved && dirty && model && !incomplete && allow.edit && allow.publish && !busy);
-  const hasBusinessGate = Boolean(business?.required || model?.tasks.length);
+  const hasBusinessGate = Boolean(business?.required || model?.tasks.length || (model && Object.keys(model.taskDefinitions).length));
   const draftImpact = !dirty && lastImpact?.revision === savedRevision && lastImpact?.active_revision === activeRevision
     && lastImpact?.suite_revision === business?.suite_revision ? lastImpact : undefined;
   const businessStatus = canReviewImpact && (hasBusinessGate || draftImpact) && <div className="business-status" role="status">
@@ -714,7 +716,13 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
           <button className="button danger" onClick={() => {
             if (removing.section === 'sources' && !allow.configure) return;
             const { section, name } = removing;
-            edit(doc => removeGraphType(doc, model, section, name));
+            let removed = false;
+            edit(doc => {
+              if (!service && model.tasks.length && section !== 'sources') throw new Error(t('请先重试读取运行配置。'));
+              removeGraphType(doc, model, section, name, service?.builtin_tasks);
+              removed = true;
+            });
+            if (!removed) { setRemoving(undefined); return; }
             if (section === 'nodes') removeNodePosition(name);
             setRemoving(undefined);
             if (section === 'sources' && workspace === 'catalogs') {
@@ -746,7 +754,7 @@ export default function Editor({ id, initial, active, onDirty, close, created, c
         </div>
       </div>
     </Modal>}
-    {modal === 'business-tasks' && model && <BusinessTasks id={id} selected={model.tasks}
+    {modal === 'business-tasks' && model && <BusinessTasks id={id} selected={model.tasks} definitions={model.taskDefinitions}
       toggle={allow.edit ? (task, enabled) => edit(doc => {
         const next = enabled ? [...model.tasks, task] : model.tasks.filter(value => value !== task);
         if (next.length) doc.set('tasks', next);

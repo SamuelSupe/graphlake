@@ -988,8 +988,9 @@ pub(super) fn bounded_range(range: opencypher::RangeLiteral) -> Result<(usize, u
         range.min
     }
     .context("variable relationships require an explicit upper bound")?;
+    let limit = i64::from(crate::runtime::limits().max_traversal_hops);
     ensure!(
-        (0..=256).contains(&max) && (0..=max).contains(&min),
+        (0..=limit).contains(&max) && (0..=max).contains(&min),
         "invalid bounded relationship range"
     );
     Ok((min as usize, max as usize))

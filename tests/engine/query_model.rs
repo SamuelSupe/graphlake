@@ -10,6 +10,140 @@ use serde_json::json;
 
 use super::{local_fixture, parquet, rows, transfers};
 
+#[test]
+fn cli_reports_requested_and_effective_cypher_settings() -> Result<()> {
+    let (dir, _) = local_fixture("key: [tenant, id]")?;
+    let config = dir.path().join("runtime.yaml");
+    let query = "MATCH (a:Account {tenant:1,id:1})
+                 WHERE EXISTS { MATCH (a)-[:Transfer]->(:Account) }
+                 RETURN a.id AS id";
+    let custom = "low_memory_mib: 64\nlow_memory_partitions: 3\nlow_memory_batch_size: 96";
+    for (yaml, memory, batch, expected) in [
+        (None, "32", 1024, (2, 128)),
+        (Some(custom), "64", 1024, (3, 96)),
+        (Some(custom), "64", 16, (3, 16)),
+        (Some("low_memory_mib: 0"), "32", 1024, (1, 1024)),
+    ] {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_graphlake"));
+        if let Some(yaml) = yaml {
+            std::fs::write(&config, yaml)?;
+            command.arg("--runtime-config").arg(&config);
+        }
+        let output = command
+            .arg("--catalog")
+            .arg(dir.path().join("graph.yaml"))
+            .args([
+                "--diagnostics",
+                "--memory-mib",
+                memory,
+                "--partitions",
+                "1",
+                "--batch-size",
+            ])
+            .arg(batch.to_string())
+            .args(["query", query])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout)?,
+            json!({"id":1})
+        );
+        let diagnostics: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+        let metrics = &diagnostics["metrics"];
+        assert_eq!(metrics["requested_partitions"], 1);
+        assert_eq!(metrics["requested_batch_size"], batch);
+        assert_eq!(metrics["target_partitions"], expected.0);
+        assert_eq!(metrics["batch_size"], expected.1);
+    }
+    Ok(())
+}
+
+#[test]
+fn cli_hop_limit_applies_to_bounded_paths_and_gremlin_loops() -> Result<()> {
+    let (dir, _) = local_fixture("key: [tenant, id]")?;
+    let config = dir.path().join("runtime.yaml");
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_graphlake"))
+            .arg("--runtime-config")
+            .arg(&config)
+            .arg("--catalog")
+            .arg(dir.path().join("graph.yaml"))
+            .args(args)
+            .output()
+    };
+    let traversal = |hops: &str| {
+        run(&[
+            "traverse",
+            "--edge",
+            "Transfer",
+            "--start",
+            "1",
+            "--start",
+            "1",
+            "--max-hops",
+            hops,
+            "reachable",
+        ])
+    };
+    std::fs::write(&config, "engine: {gremlin_max_steps: 2}")?;
+    assert!(
+        run(&["query", "--language", "gremlin", "g.V().count()"])?
+            .status
+            .success()
+    );
+    assert!(
+        !run(&[
+            "query",
+            "--language",
+            "gremlin",
+            "g.V().hasLabel('Account').count()"
+        ])?
+        .status
+        .success()
+    );
+    std::fs::write(&config, "max_traversal_hops: 1")?;
+    assert!(traversal("1")?.status.success());
+    assert!(!traversal("2")?.status.success());
+    let shortest = "MATCH p=shortestPath((a:Account {tenant:1,id:1})-[:Transfer*]->(b:Account {tenant:1,id:3})) RETURN length(p) AS hops";
+    let result = run(&["query", shortest])?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout)?,
+        json!({"hops":2})
+    );
+    for query in [
+        shortest.replace("Transfer*", "Transfer*1..2"),
+        "MATCH (a:Account)-[:Transfer*2]->(b:Account) RETURN b.id".to_owned(),
+    ] {
+        assert!(!run(&["query", &query])?.status.success(), "{query}");
+    }
+    for max_rounds in [1, 2] {
+        std::fs::write(&config, format!("max_traversal_hops: {max_rounds}"))?;
+        for query in [
+            "g.V([1,1]).hasLabel('Account').repeat(__.identity()).times(2).count()",
+            "g.V([1,1]).hasLabel('Account').repeat(__.out().simplePath()).until(__.has('id',3)).values('id')",
+            "g.V([1,1]).hasLabel('Account').repeat(__.identity()).emit().limit(2).count()",
+        ] {
+            let result = run(&["query", "--language", "gremlin", query])?;
+            assert_eq!(
+                result.status.success(),
+                max_rounds == 2,
+                "{query}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn expanding_scalars_reserve_memory_before_allocation() -> Result<()> {
     let (_files, engine) = local_fixture("key: [tenant, id]")?;

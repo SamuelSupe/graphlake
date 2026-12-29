@@ -320,6 +320,7 @@ async fn incremental_applies_soft_deletes_without_full_rewrite() -> Result<()> {
     writer.write(&delta_batch)?;
     writer.close()?;
 
+    let marker = DeleteMarker::bind("is_deleted", &DataType::Boolean, None)?;
     let live = incremental(
         &anchor,
         true,
@@ -328,7 +329,7 @@ async fn incremental_applies_soft_deletes_without_full_rewrite() -> Result<()> {
         &keys,
         "version",
         &ScalarValue::Int64(Some(2)),
-        Some("is_deleted"),
+        Some(&marker),
         Uuid::new_v4(),
         &scope,
     )?;
@@ -379,7 +380,7 @@ async fn incremental_applies_soft_deletes_without_full_rewrite() -> Result<()> {
         &keys,
         "version",
         &ScalarValue::Int64(Some(2)),
-        Some("is_deleted"),
+        Some(&marker),
         Uuid::new_v4(),
         &scope,
     )?;
@@ -413,7 +414,7 @@ async fn incremental_applies_soft_deletes_without_full_rewrite() -> Result<()> {
         &keys,
         "version",
         &ScalarValue::Int64(Some(3)),
-        Some("is_deleted"),
+        Some(&marker),
         Uuid::new_v4(),
         &scope,
     )?;

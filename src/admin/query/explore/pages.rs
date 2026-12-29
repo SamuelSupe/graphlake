@@ -14,16 +14,7 @@ use sha2::Sha256;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use super::{Collector, Element, ExploreResult, NEIGHBOR_LIMIT, Sources, invalid_cursor};
-
-const MAX_SESSIONS: usize = 8;
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
-const TTL: Duration = Duration::from_secs(15 * 60);
-const CHECKPOINT_TTL: Duration = Duration::from_secs(60 * 60);
-const CHECKPOINT_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_CHECKPOINTS: usize = 32;
-const CURSOR_HISTORY: usize = 8;
-const SEARCH_BYTES: usize = 8 * 1024 * 1024;
+use super::{Collector, Element, ExploreResult, Sources, invalid_cursor, query_limits};
 
 pub(in crate::admin) struct Sessions {
     entries: VecDeque<(Uuid, Arc<Pages>)>,
@@ -52,8 +43,10 @@ impl Sessions {
     }
 
     pub(super) fn search_index(&mut self, id: Uuid) -> Option<Arc<SearchIndex>> {
-        self.searches
-            .retain(|(_, index)| index.created.elapsed() < CHECKPOINT_TTL);
+        self.searches.retain(|(_, index)| {
+            index.created.elapsed()
+                < Duration::from_secs(query_limits().neighbor_checkpoint_ttl_seconds)
+        });
         let entry = self
             .searches
             .remove(self.searches.iter().position(|(key, _)| *key == id)?)?;
@@ -64,7 +57,7 @@ impl Sessions {
 
     pub(super) fn remember_search(&mut self, id: Uuid, index: SearchIndex) {
         self.searches.retain(|(key, _)| *key != id);
-        if index.bytes > SEARCH_BYTES {
+        if index.bytes > query_limits().search_index_bytes {
             return;
         }
         let mut bytes = index.bytes
@@ -73,7 +66,9 @@ impl Sessions {
                 .iter()
                 .map(|(_, index)| index.bytes)
                 .sum::<usize>();
-        while self.searches.len() >= 8 || bytes > SEARCH_BYTES {
+        while self.searches.len() >= query_limits().search_indexes
+            || bytes > query_limits().search_index_bytes
+        {
             let Some((_, old)) = self.searches.pop_front() else {
                 break;
             };
@@ -129,7 +124,7 @@ impl Sessions {
             return;
         }
         self.remove(id);
-        if self.entries.len() == MAX_SESSIONS
+        if self.entries.len() == query_limits().neighbor_sessions
             && let Some(entry) = self.entries.pop_front()
         {
             self.checkpoint(entry);
@@ -138,13 +133,14 @@ impl Sessions {
     }
 
     fn expire(&mut self) {
-        self.checkpoints
-            .retain(|(_, pages, _)| pages.created.elapsed() < CHECKPOINT_TTL);
-        while let Some(index) = self
-            .entries
-            .iter()
-            .position(|(_, pages)| pages.created.elapsed() >= TTL)
-        {
+        self.checkpoints.retain(|(_, pages, _)| {
+            pages.created.elapsed()
+                < Duration::from_secs(query_limits().neighbor_checkpoint_ttl_seconds)
+        });
+        while let Some(index) = self.entries.iter().position(|(_, pages)| {
+            pages.created.elapsed()
+                >= Duration::from_secs(query_limits().neighbor_session_ttl_seconds)
+        }) {
             if let Some(entry) = self.entries.remove(index) {
                 self.checkpoint(entry);
             }
@@ -155,7 +151,9 @@ impl Sessions {
         let Some(bytes) = pages.completed_bytes() else {
             return;
         };
-        if pages.created.elapsed() >= CHECKPOINT_TTL {
+        if pages.created.elapsed()
+            >= Duration::from_secs(query_limits().neighbor_checkpoint_ttl_seconds)
+        {
             return;
         }
         self.checkpoints.push_back((id, pages, bytes));
@@ -164,7 +162,9 @@ impl Sessions {
             .iter()
             .map(|(_, _, bytes)| bytes)
             .sum::<u64>();
-        while total > CHECKPOINT_BYTES || self.checkpoints.len() > MAX_CHECKPOINTS {
+        while total > query_limits().neighbor_checkpoint_bytes
+            || self.checkpoints.len() > query_limits().neighbor_checkpoints
+        {
             if let Some((_, _, bytes)) = self.checkpoints.pop_front() {
                 total -= bytes;
             }
@@ -406,7 +406,7 @@ impl Pages {
     }
 
     fn cursor(&self, cursors: &Cursors, id: Uuid, page: usize) -> String {
-        let history: Vec<_> = (page.saturating_sub(CURSOR_HISTORY)..page)
+        let history: Vec<_> = (page.saturating_sub(query_limits().cursor_history)..page)
             .map(|previous| self.anchor(previous))
             .skip_while(Option::is_none)
             .collect();
@@ -446,7 +446,7 @@ impl Pages {
                 Ok::<_, super::Error>(graph)
             })?;
             size += bytes.len() + cursor.len();
-            if size > SEARCH_BYTES {
+            if size > query_limits().search_index_bytes {
                 indexed = None;
             }
             if let Some(indexed) = &mut indexed {
@@ -527,7 +527,7 @@ impl<'a> SearchMatches<'a> {
             }
             self.seen.insert(item.id.clone());
             if self.result.total >= self.search.offset
-                && self.result.matches.len() < super::SEARCH_PAGE_SIZE
+                && self.result.matches.len() < query_limits().search_page_size
             {
                 self.result.matches.push(super::ExploreMatch {
                     id: item.id.clone(),
@@ -592,7 +592,7 @@ impl Writer {
             bytes: 0,
             output: Collector::default(),
             edge_order: Vec::new(),
-            limit: MAX_BYTES.min(spill_bytes),
+            limit: query_limits().neighbor_session_bytes.min(spill_bytes),
         };
         writer.reset_page();
         writer
@@ -605,7 +605,7 @@ impl Writer {
         edge: Element,
         ordinal: u64,
     ) -> Result<bool> {
-        let published = self.edge_order.len() == NEIGHBOR_LIMIT
+        let published = self.edge_order.len() == query_limits().neighbor_page_size
             || !self
                 .output
                 .insert_group([from.clone(), to.clone(), edge.clone()]);

@@ -9,8 +9,8 @@ use anyhow::{Context, Result, bail, ensure};
 use arrow_array::{RecordBatch, RecordBatchReader, ffi_stream::FFI_ArrowArrayStream};
 use futures::TryStreamExt;
 use graphlake_engine::{
-    CancellationToken, Catalog, Engine, EngineLimits, GraphOptions, Language, QueryOptions,
-    QueryResult,
+    CancellationToken, Engine, EngineLimits, GraphOptions, Language, ModelCatalog as Catalog,
+    QueryOptions, QueryResult,
     arrow::{datatypes::SchemaRef, error::ArrowError},
 };
 use tokio::runtime::{Builder, Runtime};
@@ -42,7 +42,7 @@ impl GraphLakeEngine {
                 memory_bytes: defaults.memory_bytes.max(requested_bytes),
                 ..defaults
             };
-            let resized = Engine::new_with_limits(self.catalog.clone(), limits)?;
+            let resized = Engine::from_model(self.catalog.clone(), limits)?;
             *slot = (limits.memory_bytes, resized);
         }
         Ok(slot.1.clone())
@@ -158,7 +158,7 @@ pub unsafe extern "C" fn graphlake_engine_open(
         let result = (|| {
             let catalog = Catalog::load(unsafe { input(catalog, "catalog path") }?)?;
             let limits = EngineLimits::default();
-            let engine = Engine::new_with_limits(catalog.clone(), limits)?;
+            let engine = Engine::from_model(catalog.clone(), limits)?;
             let runtime = Builder::new_multi_thread()
                 .worker_threads(2)
                 .thread_stack_size(8 * 1024 * 1024)

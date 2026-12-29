@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.13
+
+- Tune service concurrency, query and export budgets, graph traversal, sync history and cluster limits with an optional [runtime YAML file](deploy/runtime.example.yaml). Omitted settings keep their previous defaults. The console reads the active limits from the service.
+- Map built-in investigation tasks to your own labels and fields, adjust time windows and outcomes, or define a custom task and check its evidence before publication. See the [task guide](docs/security-tasks.md) and [example model](examples/security-tasks/custom.yaml).
+- Match an explicit boolean or integer delete marker during incremental sync. Preserve the last successful sync when trimming history, and keep existing result cursors usable under the default paging policy.
+- Keep the graph workspace available through temporary service interruptions and update task mappings when renaming model elements.
+- Upgrade from v1.1.12 without adding a configuration file. Existing built-in task reports remain eligible for reuse when the original build, rules, validation suite and default settings match. Revalidate changed rules and custom builds before publication.
+
 ## v1.1.12
 
 - Browse Guance OpenAPI resources and ScopeDB tables and views, preview named DQL and ScopeQL queries, and map their results into cross-source graphs. See the [service release example](docs/observability-sources.zh-CN.md).

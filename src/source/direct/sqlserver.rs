@@ -110,9 +110,15 @@ impl Driver {
 
     #[cfg(feature = "admin")]
     pub(super) async fn browse(&mut self, schema: Option<&str>) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         let sql = match schema {
-            None => "SELECT TOP (2001) SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME".into(),
-            Some(schema) => format!("SELECT TOP (2001) TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA={} ORDER BY TABLE_NAME", literal(schema)),
+            None => format!(
+                "SELECT TOP ({limit}) SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME"
+            ),
+            Some(schema) => format!(
+                "SELECT TOP ({limit}) TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA={} ORDER BY TABLE_NAME",
+                literal(schema)
+            ),
         };
         self.stats.request();
         self.client

@@ -309,8 +309,14 @@ pub(super) async fn mutate(
         .collect::<String>();
     let application = app.clone();
     let principal = principal.clone();
-    let deadline = tokio::time::Instant::now()
-        + Duration::from_millis(app.options.timeout.as_millis().clamp(5000, 15_000) as u64);
+    let mut budget = app.options.timeout.as_millis().clamp(5000, 15_000) as u64;
+    if matches!(mutation, Mutation::Publish(_) | Mutation::Rollback(_)) {
+        let validation = crate::runtime::limits().tasks.ha_validation_timeout_ms;
+        if validation > 8000 {
+            budget = budget.max(validation.min(app.options.timeout.as_millis() as u64) + 7000);
+        }
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(budget);
     let task = tokio::spawn(async move {
         let _permit = application
             .metadata_work
@@ -441,8 +447,13 @@ async fn mutate_inner(
         models.check_modeler_input(id, yaml, &principal)?;
     }
     let mut options = app.options.clone();
-    options.timeout = options.timeout.min(Duration::from_secs(8));
     let activating = matches!(mutation, Mutation::Publish(_) | Mutation::Rollback(_));
+    let timeout = if activating {
+        crate::runtime::limits().tasks.ha_validation_timeout_ms
+    } else {
+        8000
+    };
+    options.timeout = options.timeout.min(Duration::from_millis(timeout));
     let prepared = async {
         if activating && !ha.source.available().await {
             return Err(control::timeout());

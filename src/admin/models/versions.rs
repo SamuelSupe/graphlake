@@ -315,7 +315,7 @@ impl Models {
             metadata(&tasks::managed_suite_path(self.directory(), id))?.is_some()
                 || metadata(&tasks::suite_path(self.source_directory(), id))?.is_some()
                 || parse(yaml, &self.source_path(id)?)
-                    .is_ok_and(|catalog| !catalog.tasks.is_empty()),
+                    .is_ok_and(|catalog| catalog.task_ids().next().is_some()),
         )
     }
 
@@ -345,7 +345,12 @@ impl Models {
     ) -> ApiResult<Option<ImpactStamp>> {
         let stamp = self.recorded_impact(id, revision)?;
         if let Some(stamp) = stamp
-            && stamp.current(tasks::suite_revision(self, id)?.as_deref())
+            && stamp.current(
+                tasks::suite_revision(self, id)?.as_deref(),
+                self,
+                id,
+                revision,
+            )?
         {
             return Ok(Some(stamp));
         }

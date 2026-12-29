@@ -1,5 +1,6 @@
 mod impact;
-mod templates;
+mod legacy;
+mod plan;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,7 +16,8 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::{
-    BusinessTask, Engine, Language, QueryOptions, SourceVersion,
+    BusinessTask, Engine, Language, ModelCatalog as Catalog, QueryOptions, SourceVersion,
+    TaskOptions,
     arrow::{
         array::{Array, Int64Array},
         datatypes::DataType,
@@ -35,42 +37,35 @@ pub(super) use impact::{
     save_suite, suite_path, suite_revision, validate_impact,
 };
 
-const MAX_CELL_BYTES: usize = 1024;
-const MAX_TASK_BYTES: usize = 768 * 1024;
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RunTask {
     pub model: String,
     pub model_revision: String,
-    pub task: BusinessTask,
+    pub task: String,
     pub parameters: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OffboardParameters {
-    namespace: String,
-    person_id: String,
-    as_of: String,
-    window_start: String,
-    window_end: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AlertParameters {
-    alert_id: String,
-    window_start: String,
-    window_end: String,
 }
 
 struct Parameters {
     values: BTreeMap<String, Value>,
-    window_start: i64,
-    window_end: i64,
+    window: Option<(i64, i64)>,
     as_of: Option<i64>,
 }
+
+#[derive(Debug)]
+struct WindowTooLong(u32);
+
+impl std::fmt::Display for WindowTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "event window must be positive and at most {} days",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for WindowTooLong {}
 
 fn time(value: &str) -> Result<i64> {
     let parsed = chrono::DateTime::parse_from_rfc3339(value)?;
@@ -82,57 +77,78 @@ fn time(value: &str) -> Result<i64> {
 }
 
 fn identifier(value: String) -> Result<Value> {
+    let max = crate::runtime::limits().tasks.max_parameter_bytes;
     ensure!(
-        !value.trim().is_empty() && value.len() <= 256 && !value.contains('\0'),
-        "identifiers must contain 1 to 256 bytes"
+        !value.trim().is_empty() && value.len() <= max && !value.contains('\0'),
+        "identifiers must contain 1 to {max} bytes"
     );
     Ok(Value::String(value))
 }
 
+fn parameter_keys<'a>(catalog: &'a Catalog, task: &str) -> Result<(Vec<&'a str>, bool, bool)> {
+    Ok(match BusinessTask::from_id(task) {
+        Some(BusinessTask::OffboardedAccountExposure) => {
+            (vec!["namespace", "person_id"], true, true)
+        }
+        Some(BusinessTask::AlertIdentityDeviceContext) => (vec!["alert_id"], true, false),
+        None => {
+            let definition = catalog.task_definitions.get(task).context("unknown task")?;
+            (
+                definition.parameters.keys().map(String::as_str).collect(),
+                definition.windowed(),
+                false,
+            )
+        }
+    })
+}
+
 impl Parameters {
-    fn new(task: BusinessTask, value: Value) -> Result<Self> {
-        let (mut values, window_start, window_end, as_of) = match task {
-            BusinessTask::OffboardedAccountExposure => {
-                let p = serde_json::from_value::<OffboardParameters>(value)
-                    .context("expected namespace, person_id, as_of, window_start and window_end")?;
-                (
-                    BTreeMap::from([
-                        ("namespace".into(), identifier(p.namespace)?),
-                        ("person_id".into(), identifier(p.person_id)?),
-                    ]),
-                    time(&p.window_start)?,
-                    time(&p.window_end)?,
-                    Some(time(&p.as_of)?),
-                )
-            }
-            BusinessTask::AlertIdentityDeviceContext => {
-                let p = serde_json::from_value::<AlertParameters>(value)
-                    .context("expected alert_id, window_start and window_end")?;
-                (
-                    BTreeMap::from([("alert_id".into(), identifier(p.alert_id)?)]),
-                    time(&p.window_start)?,
-                    time(&p.window_end)?,
-                    None,
-                )
-            }
+    fn new(catalog: &Catalog, task: &str, value: Value) -> Result<Self> {
+        let (keys, windowed, snapshot) = parameter_keys(catalog, task)?;
+        let mut params = serde_json::from_value::<BTreeMap<String, String>>(value)
+            .context("expected a task parameter object with string values")?;
+        let mut get = |key: &str| {
+            params
+                .remove(key)
+                .with_context(|| format!("missing task parameter {key}"))
         };
-        ensure!(
-            window_start < window_end && window_end - window_start <= 31 * 86_400_000,
-            "event window must be positive and at most 31 days"
-        );
-        ensure!(
-            as_of.is_none_or(|point| point >= window_end),
-            "window_end must be at or before as_of"
-        );
-        values.insert("window_start".into(), json!(window_start));
-        values.insert("window_end".into(), json!(window_end));
-        if let Some(as_of) = as_of {
-            values.insert("as_of".into(), json!(as_of));
+        let mut values = BTreeMap::new();
+        for key in keys {
+            values.insert(key.to_owned(), identifier(get(key)?)?);
+        }
+        let window = if windowed {
+            let start = time(&get("window_start")?)?;
+            let end = time(&get("window_end")?)?;
+            let days = catalog.task_options.max_window_days;
+            ensure!(
+                start < end,
+                "event window must be positive and at most {days} days"
+            );
+            values.insert("window_start".into(), json!(start));
+            values.insert("window_end".into(), json!(end));
+            Some((start, end))
+        } else {
+            None
+        };
+        let as_of = if snapshot {
+            let point = time(&get("as_of")?)?;
+            ensure!(
+                window.is_none_or(|(_, end)| point >= end),
+                "window_end must be at or before as_of"
+            );
+            values.insert("as_of".into(), json!(point));
+            Some(point)
+        } else {
+            None
+        };
+        ensure!(params.is_empty(), "unexpected task parameters");
+        let days = catalog.task_options.max_window_days;
+        if window.is_some_and(|(start, end)| end - start > i64::from(days) * 86_400_000) {
+            return Err(WindowTooLong(days).into());
         }
         Ok(Self {
             values,
-            window_start,
-            window_end,
+            window,
             as_of,
         })
     }
@@ -185,20 +201,20 @@ struct TaskResult {
     subject: &'static str,
     anchor: Option<Evidence>,
     findings: Vec<Finding>,
-    sources: BTreeMap<&'static str, Vec<SourceVersion>>,
+    sources: BTreeMap<String, Vec<SourceVersion>>,
     execution_status: &'static str,
     truncated: bool,
     limitations: Vec<&'static str>,
 }
 
-fn take_evidence(step: &templates::Step, row: &mut Row, tenant: &str) -> Result<Vec<Evidence>> {
+fn take_evidence(step: &plan::Step, row: &mut Row, tenant: &str) -> Result<Vec<Evidence>> {
     step.evidence
         .iter()
         .enumerate()
         .map(|(index, (_, label))| {
             let mut get = |column: &str| row.remove(&format!("ev{index}_{column}")).flatten();
             Ok(Evidence {
-                label: (*label).into(),
+                label: label.clone(),
                 tenant_id: tenant.into(),
                 record_id: get("record_id"),
                 source_system: get("source_system"),
@@ -211,13 +227,13 @@ fn take_evidence(step: &templates::Step, row: &mut Row, tenant: &str) -> Result<
 
 async fn read_step(
     engine: &Engine,
-    task: BusinessTask,
-    step: &templates::Step,
+    step: &plan::Step,
     mut options: QueryOptions,
     parameters: &Parameters,
     start: Instant,
     max_rows: usize,
 ) -> Result<StepRows> {
+    let limits = &crate::runtime::limits().tasks;
     options.timeout = options
         .timeout
         .checked_sub(start.elapsed())
@@ -229,14 +245,16 @@ async fn read_step(
     options.parameters.clone_from(&parameters.values);
     let mut statement = format!("{} RETURN {}", step.pattern, step.fields);
     for (index, (alias, label)) in step.evidence.iter().enumerate() {
-        for column in ["record_id", "source_system", "observed_at_ms"] {
-            write!(statement, ", {alias}.{column} AS ev{index}_{column}")?;
+        let evidence = engine.catalog.task_evidence(label)?;
+        for (column, field) in [
+            ("record_id", &evidence.record_key[1]),
+            ("source_system", &evidence.source_system),
+            ("observed_at_ms", &evidence.observed_at),
+        ] {
+            write!(statement, ", {alias}.{field} AS ev{index}_{column}")?;
         }
-        if engine.catalog.task_has_source_version(task, label) {
-            write!(
-                statement,
-                ", {alias}.source_version AS ev{index}_source_version"
-            )?;
+        if let Some(version) = &evidence.source_version {
+            write!(statement, ", {alias}.{version} AS ev{index}_source_version")?;
         }
     }
     // One extra row distinguishes an exact fit from an incomplete result.
@@ -262,7 +280,8 @@ async fn read_step(
             for (i, field) in schema.fields().iter().enumerate() {
                 let array = batch.column(i);
                 let name = field.name();
-                let numeric = name.ends_with("_ms");
+                let projected = i < step.projection_count;
+                let numeric = !projected && name.ends_with("_ms");
                 let value = if array.is_null(row) {
                     None
                 } else if numeric {
@@ -276,20 +295,24 @@ async fn read_step(
                     )
                 } else {
                     ensure!(
-                        matches!(
-                            field.data_type(),
-                            DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
-                        ),
+                        projected
+                            || matches!(
+                                field.data_type(),
+                                DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
+                            ),
                         "business identifier or evidence field is not text"
                     );
                     Some(formatters[i].value(row).try_to_string()?)
                 };
-                if value.as_ref().is_some_and(|s| s.len() > MAX_CELL_BYTES) {
+                if value
+                    .as_ref()
+                    .is_some_and(|s| s.len() > limits.max_cell_bytes)
+                {
                     truncated = true;
                     break 'batches;
                 }
                 bytes += value.as_ref().map_or(0, String::len) + name.len();
-                if bytes > MAX_TASK_BYTES {
+                if bytes > limits.max_result_bytes {
                     truncated = true;
                     break 'batches;
                 }
@@ -307,13 +330,21 @@ async fn read_step(
 
 async fn execute(
     engine: &Engine,
-    task: BusinessTask,
+    task_id: &str,
     mut parameters: Parameters,
     options: QueryOptions,
     max_rows: usize,
 ) -> Result<TaskResult> {
+    let limits = &crate::runtime::limits().tasks;
     let start = Instant::now();
-    let scope = json!({"window_start_ms":parameters.window_start,"window_end_ms":parameters.window_end,"as_of_ms":parameters.as_of});
+    let task = BusinessTask::from_id(task_id);
+    let plan = plan::Plan::new(&engine.catalog, task_id);
+    let scope = match parameters.window {
+        Some((start, end)) => {
+            json!({"window_start_ms":start,"window_end_ms":end,"as_of_ms":parameters.as_of})
+        }
+        None => json!({}),
+    };
     let mut result = TaskResult {
         scope,
         subject: "not_found",
@@ -323,28 +354,25 @@ async fn execute(
         execution_status: "complete",
         truncated: false,
         limitations: match task {
-            BusinessTask::OffboardedAccountExposure => vec![
+            None => vec![],
+            Some(BusinessTask::OffboardedAccountExposure) => vec![
                 "Grants show recorded direct entitlements and one account-to-role path. Deny policies, conditions, account disablement and live access are outside this task.",
                 "Access outcomes represent events in the returned source coverage. Missing logs or grants leave access unknown.",
             ],
-            BusinessTask::AlertIdentityDeviceContext => vec![
+            Some(BusinessTask::AlertIdentityDeviceContext) => vec![
                 "Identity assignments apply at the alert time. Device activity and shared IPs are correlations.",
                 "Source coverage, retention and freshness may be incomplete. Multiple assignments remain separate.",
             ],
         },
     };
-    let anchor = templates::anchor(task);
-    let mut read = read_step(
-        engine,
-        task,
-        &anchor,
-        options.clone(),
-        &parameters,
-        start,
-        2,
-    )
-    .await?;
-    result.sources.insert(anchor.kind, read.sources);
+    let anchor = plan.anchor;
+    if task.is_some_and(|task| engine.catalog.task_options.steps.contains_key(&task)) {
+        result
+            .limitations
+            .push("This model selects the investigation steps. Only enabled steps are evaluated.");
+    }
+    let mut read = read_step(engine, &anchor, options.clone(), &parameters, start, 2).await?;
+    result.sources.insert(anchor.kind.clone(), read.sources);
     ensure!(
         !read.truncated && read.rows.len() <= 1,
         "task subject is ambiguous or exceeds result limits"
@@ -365,17 +393,20 @@ async fn execute(
         let point = value.as_deref().map(str::parse::<i64>).transpose()?;
         result.scope[&key] = json!(point);
         match task {
-            BusinessTask::OffboardedAccountExposure => {
+            None => anyhow::bail!("unexpected task anchor column"),
+            Some(BusinessTask::OffboardedAccountExposure) => {
                 if point.is_none_or(|t| t > parameters.as_of.expect("offboarding as_of")) {
                     result.subject = "no_departure_at_as_of";
                 } else {
                     parameters.values.insert("departed".into(), json!(point));
                 }
             }
-            BusinessTask::AlertIdentityDeviceContext => {
+            Some(BusinessTask::AlertIdentityDeviceContext) => {
                 let point = point.context("alert has no event time")?;
                 ensure!(
-                    point >= parameters.window_start && point < parameters.window_end,
+                    parameters
+                        .window
+                        .is_some_and(|(start, end)| point >= start && point < end),
                     "event window must include the alert time"
                 );
                 parameters.values.insert("alert_time".into(), json!(point));
@@ -393,31 +424,35 @@ async fn execute(
     }
     let mut bytes = 0;
     let mut missing_evidence = false;
-    for step in templates::steps(task) {
+    for step in &plan.steps {
         let remaining = max_rows.saturating_sub(result.findings.len());
-        let read = read_step(
-            engine,
-            task,
-            step,
-            options.clone(),
-            &parameters,
-            start,
-            remaining,
-        )
-        .await
-        .with_context(|| format!("executing task step {}", step.kind))?;
-        result.sources.insert(step.kind, read.sources);
+        let read = read_step(engine, step, options.clone(), &parameters, start, remaining)
+            .await
+            .with_context(|| format!("executing task step {}", step.kind))?;
+        result.sources.insert(step.kind.clone(), read.sources);
         for mut values in read.rows {
             let evidence = take_evidence(step, &mut values, &tenant)?;
             missing_evidence |= evidence.iter().any(|e| !e.complete());
-            let kind = if step.kind == "access_after_departure" {
-                match values.get("outcome").and_then(|v| v.as_deref()) {
-                    Some("success") => "successful_access_after_departure",
-                    Some("failure") => "failed_access_after_departure",
+            let kind = if let Some(rule) = &step.classify {
+                values
+                    .get(&rule.field)
+                    .and_then(Option::as_ref)
+                    .and_then(|value| rule.values.get(value))
+                    .unwrap_or(&step.kind)
+                    .as_str()
+            } else if task == Some(BusinessTask::OffboardedAccountExposure)
+                && step.kind == "access_after_departure"
+            {
+                let rules = &engine.catalog.task_options;
+                match values.get("outcome").and_then(Option::as_ref) {
+                    Some(v) if rules.success_values.contains(v) => {
+                        "successful_access_after_departure"
+                    }
+                    Some(v) if rules.failure_values.contains(v) => "failed_access_after_departure",
                     _ => "unknown_access_outcome",
                 }
             } else {
-                step.kind
+                &step.kind
             };
             let finding = Finding {
                 kind: kind.into(),
@@ -425,14 +460,14 @@ async fn execute(
                 evidence,
             };
             bytes += serde_json::to_vec(&finding)?.len();
-            if bytes > MAX_TASK_BYTES {
+            if bytes > limits.max_result_bytes {
                 result.truncated = true;
                 break;
             }
             result.findings.push(finding);
         }
         result.truncated |= read.truncated;
-        if bytes > MAX_TASK_BYTES {
+        if bytes > limits.max_result_bytes {
             break;
         }
     }
@@ -448,24 +483,23 @@ async fn execute(
     Ok(result)
 }
 
-pub(super) fn task_args(task: BusinessTask) -> Value {
-    let mut properties = json!({
-        "window_start":{"type":"string","format":"date-time"},
-        "window_end":{"type":"string","format":"date-time"},
-    });
-    let mut required = vec!["window_start", "window_end"];
-    let key = json!({"type":"string","minLength":1,"maxLength":256});
-    match task {
-        BusinessTask::OffboardedAccountExposure => {
-            properties["namespace"] = key.clone();
-            properties["person_id"] = key;
-            properties["as_of"] = json!({"type":"string","format":"date-time"});
-            required.extend(["namespace", "person_id", "as_of"]);
+fn task_args(catalog: &Catalog, task: &str) -> Value {
+    let (keys, windowed, snapshot) = parameter_keys(catalog, task).expect("listed task");
+    let mut properties = json!({});
+    let mut required = Vec::new();
+    if windowed {
+        for key in ["window_start", "window_end"] {
+            properties[key] = json!({"type":"string","format":"date-time"});
+            required.push(key);
         }
-        BusinessTask::AlertIdentityDeviceContext => {
-            properties["alert_id"] = key;
-            required.push("alert_id");
-        }
+    }
+    for key in keys {
+        properties[key] = json!({"type":"string","minLength":1,"maxLength":crate::runtime::limits().tasks.max_parameter_bytes});
+        required.push(key);
+    }
+    if snapshot {
+        properties["as_of"] = json!({"type":"string","format":"date-time"});
+        required.push("as_of");
     }
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
@@ -492,11 +526,12 @@ pub(super) async fn list(app: &Arc<App>, principal: &Principal, model: &str) -> 
     if let Some(term) = access::partition(app, principal, model)? {
         users::apply_partition(&engine.catalog, &mut Default::default(), &term)?;
     }
-    let tasks = engine.catalog.tasks.iter().map(|task| {
-        json!({"id":task, "parameters":task_args(*task), "validation":stamp.as_ref(),
-            "description":match task {
-                BusinessTask::OffboardedAccountExposure => "Find residual grants and post-departure access events with evidence.",
-                BusinessTask::AlertIdentityDeviceContext => "Find direct alert context, identity assignments and device or IP correlations with evidence.",
+    let tasks = engine.catalog.task_ids().map(|task| {
+        json!({"id":task, "parameters":task_args(&engine.catalog, task), "validation":stamp.as_ref(),
+            "description":match BusinessTask::from_id(task) {
+                None => engine.catalog.task_definitions[task].description.as_str(),
+                Some(BusinessTask::OffboardedAccountExposure) => "Find residual grants and post-departure access events with evidence.",
+                Some(BusinessTask::AlertIdentityDeviceContext) => "Find direct alert context, identity assignments and device or IP correlations with evidence.",
             }})
     }).collect::<Vec<_>>();
     Ok(json!({"model_revision":revision,"tasks":tasks}))
@@ -511,13 +546,13 @@ pub(super) async fn run(
 ) -> ApiResult<Value> {
     let (revision, mut engine, stamp) =
         published(app, principal, &args.model, Some(&args.model_revision)).await?;
-    if !engine.catalog.tasks.contains(&args.task) {
+    if !engine.catalog.task_ids().any(|task| task == args.task) {
         return Err(Error::not_found());
     }
     let stamp = stamp.ok_or_else(|| {
         Error::invalid("task_unvalidated", "发布版本需要使用当前业务场景重新校验")
     })?;
-    let p = Parameters::new(args.task, args.parameters)
+    let p = Parameters::new(&engine.catalog, &args.task, args.parameters)
         .map_err(|error| Error::invalid("invalid_task_parameters", error.to_string()))?;
     let mut options = app.options.clone();
     options.timeout = options.timeout.min(timeout);
@@ -556,7 +591,7 @@ pub(super) async fn run(
     .await
     .map_err(|_| task_error(anyhow::anyhow!("task source resolution timed out")))??;
     options.timeout = options.timeout.saturating_sub(started.elapsed());
-    let result = execute(&engine, args.task, p, options, max_rows)
+    let result = execute(&engine, &args.task, p, options, max_rows)
         .await
         .map_err(task_error)?;
     if strict {
@@ -582,7 +617,7 @@ pub(super) async fn run(
     if access::partition(app, principal, &args.model)? != partition {
         return Err(access::forbidden());
     }
-    let coverage = coverage(&result.findings, args.task);
+    let coverage = coverage(&result.findings, &args.task, &engine.catalog.task_options);
     let mut result = serde_json::to_value(result).map_err(|_| Error::storage())?;
     result["coverage"] = coverage;
     result["model_revision"] = json!(revision);
@@ -591,7 +626,7 @@ pub(super) async fn run(
     Ok(result)
 }
 
-fn coverage(findings: &[Finding], task: BusinessTask) -> Value {
+fn coverage(findings: &[Finding], task: &str, options: &TaskOptions) -> Value {
     let mut counts = BTreeMap::new();
     let mut incomplete = 0;
     let mut observed = BTreeSet::new();
@@ -616,21 +651,35 @@ fn coverage(findings: &[Finding], task: BusinessTask) -> Value {
     }
     let mut coverage = json!({
         "finding_counts":counts, "incomplete_evidence_findings":incomplete,
-        "source_retention":"unknown", "source_freshness":"unknown"
+        "source_retention":options.source_retention.as_deref().unwrap_or("unknown"),
+        "source_freshness":options.source_freshness.as_deref().unwrap_or("unknown")
     });
-    if task == BusinessTask::AlertIdentityDeviceContext {
-        coverage["direct_accounts_without_identity"] = json!(
-            observed
-                .into_iter()
-                .filter(|account| !assigned.contains_key(account))
-                .collect::<Vec<_>>()
-        );
-        coverage["accounts_with_multiple_identities"] = json!(
-            assigned
-                .iter()
-                .filter_map(|(account, candidates)| (candidates.len() > 1).then_some(account))
-                .collect::<Vec<_>>()
-        );
+    if options.source_retention.is_some() || options.source_freshness.is_some() {
+        coverage["source_coverage_basis"] = json!("model_declaration");
+    }
+    if task == BusinessTask::AlertIdentityDeviceContext.id() {
+        let enabled = |step| {
+            options
+                .steps
+                .get(&BusinessTask::AlertIdentityDeviceContext)
+                .is_none_or(|kinds| kinds.contains(step))
+        };
+        if enabled("direct_account") && enabled("identity_assignment") {
+            coverage["direct_accounts_without_identity"] = json!(
+                observed
+                    .into_iter()
+                    .filter(|account| !assigned.contains_key(account))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if enabled("identity_assignment") {
+            coverage["accounts_with_multiple_identities"] = json!(
+                assigned
+                    .iter()
+                    .filter_map(|(account, candidates)| (candidates.len() > 1).then_some(account))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
     coverage
 }

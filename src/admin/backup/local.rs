@@ -236,6 +236,8 @@ impl Capture {
             tables: self.tables,
             files: BTreeMap::new(),
         };
+        // Mixed local and managed catalogs share one state file on restore.
+        Store::state_bytes(&mut local.tables)?;
         let work = tempfile::Builder::new()
             .prefix(".backup-local-")
             .tempdir_in(parent)?;
@@ -462,12 +464,7 @@ impl Local {
                 Ok(())
             })?;
         }
-        let bytes = serde_json::to_vec(&tables)?;
-        ensure!(
-            bytes.len() <= 16 * 1024 * 1024,
-            "restored local table definitions exceed size limit"
-        );
-        Ok(bytes)
+        Store::state_bytes(&mut tables)
     }
 
     pub(super) fn verify_installed(&self, target: &Path) -> Result<()> {

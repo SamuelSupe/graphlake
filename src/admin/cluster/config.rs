@@ -67,11 +67,15 @@ impl Config {
     pub fn load(path: &FsPath) -> Result<(Self, Shared)> {
         let config = Self::read(path)?;
         ensure!(models::valid_id(&config.name), "invalid cluster name");
+        let limits = crate::runtime::limits();
         ensure!(
             config.distributed_partitions == 0
-                || (2..=8).contains(&config.distributed_partitions)
-                    && (1..=32).contains(&config.workers.len()),
-            "distributed execution requires 2–8 partitions and 1–32 workers"
+                || partitions_allowed(config.distributed_partitions)
+                    && (1..=limits.distributed_max_workers).contains(&config.workers.len()),
+            "distributed execution requires {}–{} partitions and 1–{} workers",
+            limits.distributed_min_partitions,
+            limits.distributed_max_partitions,
+            limits.distributed_max_workers,
         );
         ensure!(
             (16..=2048).contains(&config.memory_mib)
@@ -172,6 +176,11 @@ impl Config {
         );
         Ok(client.build()?)
     }
+}
+
+pub(super) fn partitions_allowed(count: usize) -> bool {
+    let limits = crate::runtime::limits();
+    (limits.distributed_min_partitions..=limits.distributed_max_partitions).contains(&count)
 }
 
 fn default_process_memory() -> usize {

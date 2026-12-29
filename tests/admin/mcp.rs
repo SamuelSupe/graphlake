@@ -1504,23 +1504,20 @@ semantics:
     Ok(())
 }
 
-#[tokio::test]
-async fn business_tasks_return_evidence_and_gate_model_publication() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    setup_assets(root.path())?;
-    setup_credentials(root.path())?;
-    let model = include_str!("../../examples/security-tasks/model.yaml");
-    let mut tables: Value =
-        serde_json::from_str(include_str!("../../examples/security-tasks/fixture.json"))?;
-    let device = &mut tables["tables"]["security.alert_device"];
-    device["columns"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"name":"score","data_type":"Utf8","nullable":false}));
-    for row in device["rows"].as_array_mut().unwrap() {
-        row["score"] = json!("-0.0");
-    }
-    let suite = serde_json::to_string(&tables)?;
+async fn task_server(root: &Path, model: &str, tables: &Value) -> Result<(Server, String)> {
+    task_server_with_policy(root, model, tables, "tenant_id", &[]).await
+}
+
+async fn task_server_with_policy(
+    root: &Path,
+    model: &str,
+    tables: &Value,
+    tenant: &str,
+    extra: &[&str],
+) -> Result<(Server, String)> {
+    setup_assets(root)?;
+    setup_credentials(root)?;
+    let suite = serde_json::to_string(tables)?;
     let mut sources = serde_json::Map::new();
     for (index, (reference, table)) in tables["tables"].as_object().unwrap().iter().enumerate() {
         let file = format!("fixture-{index}.jsonl");
@@ -1529,24 +1526,22 @@ async fn business_tasks_return_evidence_and_gate_model_publication() -> Result<(
             use std::fmt::Write;
             writeln!(contents, "{row}")?;
         }
-        fs::write(root.path().join(&file), contents)?;
+        fs::write(root.join(&file), contents)?;
         sources.insert(
             reference.strip_prefix("security.").unwrap().into(),
             json!({"files":[file],"columns":table["columns"]}),
         );
     }
-    let model = model
-        .replace(
-            "{type: sqlite, path: security.sqlite}",
-            &json!({"type":"jsonl","tables":sources}).to_string(),
-        )
-        .replace("    source: security.alert_device\n",
-            "    inputs: [{table: security.alert_device, where: [{column: score, op: eq, value: -0.0}]}]\n");
-    let suite_path = root.path().join(".tasks-security.json");
+    let model = model.replace(
+        "{type: sqlite, path: security.sqlite}",
+        &json!({"type":"jsonl","tables":sources}).to_string(),
+    );
+    let suite_path = root.join(".tasks-security.json");
     fs::write(&suite_path, &suite)?;
-    fs::write(root.path().join("security.yaml"), &model)?;
-    let options = ["--timeout-ms", "10000"];
-    let mut server = Server::start_with(root.path(), "", 0, &options)?;
+    fs::write(root.join("security.yaml"), &model)?;
+    let mut options = vec!["--timeout-ms", "10000"];
+    options.extend_from_slice(extra);
+    let mut server = Server::start_with(root, "", 0, &options)?;
     server.login().await?;
     for (name, token, roles) in [
         ("modeler", TOKEN, json!(["modeler", "publisher"])),
@@ -1560,7 +1555,7 @@ async fn business_tasks_return_evidence_and_gate_model_publication() -> Result<(
             .error_for_status()?;
         let mut group = json!({"members":[name],"grants":{"security":roles}});
         if token == READER {
-            group["partitions"] = json!({"security":{"column":"tenant_id","op":"eq","value":"t1"}});
+            group["partitions"] = json!({"security":{"column":tenant,"op":"eq","value":"t1"}});
         }
         server
             .request(Method::PUT, &format!("roles/{name}"))
@@ -1574,6 +1569,30 @@ async fn business_tasks_return_evidence_and_gate_model_publication() -> Result<(
         json!({"enabled":true,"query":true,"modeling":true,"publish":true}),
     )
     .await?;
+    Ok((server, model))
+}
+
+#[tokio::test]
+async fn business_tasks_return_evidence_and_gate_model_publication() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let model = include_str!("../../examples/security-tasks/model.yaml");
+    let mut tables: Value =
+        serde_json::from_str(include_str!("../../examples/security-tasks/fixture.json"))?;
+    let device = &mut tables["tables"]["security.alert_device"];
+    device["columns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"score","data_type":"Utf8","nullable":false}));
+    for row in device["rows"].as_array_mut().unwrap() {
+        row["score"] = json!("-0.0");
+    }
+    let suite = serde_json::to_string(&tables)?;
+    let model = model
+        .replace("    source: security.alert_device\n",
+            "    inputs: [{table: security.alert_device, where: [{column: score, op: eq, value: -0.0}]}]\n");
+    let suite_path = root.path().join(".tasks-security.json");
+    let options = ["--timeout-ms", "10000"];
+    let (server, model) = task_server(root.path(), &model, &tables).await?;
     let model_path = "/mcp/modeling";
     let query_path = "/mcp/query";
     let draft = call_at(
@@ -2628,5 +2647,416 @@ nodes:
         assert_eq!(body["status"], "ready");
     }
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_task_paths_and_rules_are_validated_published_and_run_in_tenant_scope() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let base = include_str!("../../examples/security-tasks/model.yaml");
+    let custom = include_str!("../../examples/security-tasks/custom.yaml");
+    let model = format!("{base}\n{custom}")
+        .replace("  Person:", "  Employee:")
+        .replace("node: Person", "node: Employee")
+        .replace(
+            "task_options:",
+            "task_options:\n  labels: {Person: Employee}",
+        );
+    let mut tables: Value = serde_json::from_str(
+        &include_str!("../../examples/security-tasks/fixture.json")
+            .replace("\"label\": \"Person\"", "\"label\": \"Employee\"")
+            .replace("\"outcome\": \"success\"", "\"outcome\": \"SUCCESS\"")
+            .replace("\"outcome\": \"failure\"", "\"outcome\": \"DENIED\""),
+    )?;
+    let case: Value = serde_json::from_str(include_str!(
+        "../../examples/security-tasks/custom-case.json"
+    ))?;
+    tables["cases"].as_array_mut().unwrap().push(case.clone());
+    let (server, model) = task_server(root.path(), &model, &tables).await?;
+    let draft = server.model("security").await?;
+    let revision = &draft["revision"];
+    assert!(draft["active_revision"].is_null());
+    for invalid in [
+        model.replace(
+            "failure_values: [failure, DENIED]",
+            "failure_values: [SUCCESS]",
+        ),
+        model.replace("reverse: true", "reverse: false"),
+        model.replace("r2.happened_at_ms", "r3.unknown"),
+        model.replace("{incident: alert_id}", "{tenant_id: alert_id}"),
+        model.replace("max_window_days: 45", "max_window_days: 0"),
+    ] {
+        let rejected = call_at(
+            &server,
+            "/mcp/modeling",
+            TOKEN,
+            "validate_model",
+            json!({"model":"security","yaml":invalid}),
+        )
+        .await?;
+        assert!(
+            rejected["isError"] == true || rejected["structuredContent"]["status"] == "failed",
+            "{rejected}"
+        );
+    }
+    let published = call_at(&server, "/mcp/modeling", TOKEN, "publish_model",
+        json!({"model":"security","revision":revision,"active_revision":null,"mutation_id":Uuid::new_v4()})).await?;
+    assert_eq!(
+        published["structuredContent"]["active_revision"], *revision,
+        "{published}"
+    );
+    let listed = call_at(
+        &server,
+        "/mcp/query",
+        READER,
+        "list_tasks",
+        json!({"model":"security"}),
+    )
+    .await?;
+    let definitions = listed["structuredContent"]["tasks"].as_array().unwrap();
+    assert_eq!(definitions.len(), 3);
+    let task = definitions
+        .iter()
+        .find(|entry| entry["id"] == case["task"])
+        .unwrap();
+    assert_eq!(
+        task["parameters"]["properties"]["incident"]["type"],
+        "string"
+    );
+    let request = |case: &Value| json!({"model":"security","model_revision":revision,"task":case["task"],"parameters":case["parameters"]});
+    let result = call_at(&server, "/mcp/query", READER, "run_task", request(&case)).await?;
+    let content = &result["structuredContent"];
+    assert_eq!(content["execution_status"], "complete", "{result}");
+    assert_eq!(content["findings"], case["expected"]["findings"]);
+    assert_eq!(content["coverage"]["source_retention"], "90 days");
+    assert_eq!(
+        content["coverage"]["source_coverage_basis"],
+        "model_declaration"
+    );
+    let offboard = call_at(
+        &server,
+        "/mcp/query",
+        READER,
+        "run_task",
+        request(&tables["cases"][0]),
+    )
+    .await?;
+    let counts = &offboard["structuredContent"]["coverage"]["finding_counts"];
+    assert_eq!(counts["successful_access_after_departure"], 2, "{offboard}");
+    assert_eq!(counts["failed_access_after_departure"], 1);
+    assert_eq!(counts["unknown_access_outcome"], 1);
+    assert_eq!(offboard["structuredContent"]["anchor"]["label"], "Employee");
+    let mut args = request(&case);
+    args["parameters"]["window_start"] = json!("1970-01-01T00:00:00Z");
+    args["parameters"]["window_end"] = json!("1970-01-01T00:00:14Z");
+    let boundary = call_at(&server, "/mcp/query", READER, "run_task", args.clone()).await?;
+    assert_eq!(boundary["structuredContent"]["findings"], json!([]));
+    args["parameters"]["window_end"] = json!("1970-02-15T00:00:00Z");
+    let longer = call_at(&server, "/mcp/query", READER, "run_task", args.clone()).await?;
+    assert_eq!(
+        longer["structuredContent"]["findings"],
+        case["expected"]["findings"]
+    );
+    args["parameters"]["window_end"] = json!("1970-02-15T00:00:00.001Z");
+    let too_long = call_at(&server, "/mcp/query", READER, "run_task", args).await?;
+    assert_eq!(
+        too_long["structuredContent"]["code"],
+        "invalid_task_parameters"
+    );
+    let modified = model.replace("account: n2.account_id", "account: n0.alert_id");
+    let saved = call_at(&server, "/mcp/modeling", TOKEN, "save_model",
+        json!({"model":"security","yaml":modified,"revision":revision,"mutation_id":Uuid::new_v4()})).await?;
+    let next = &saved["structuredContent"]["revision"];
+    let report = call_at(
+        &server,
+        "/mcp/modeling",
+        TOKEN,
+        "validate_model_impact",
+        json!({"model":"security","revision":next,"active_revision":revision}),
+    )
+    .await?;
+    let impact = &report["structuredContent"];
+    assert_eq!(impact["status"], "failed", "{report}");
+    assert_eq!(
+        impact["mapping_changes"]["model"],
+        json!(["task_definitions"])
+    );
+    let changed = impact["cases"].as_array().unwrap().last().unwrap();
+    assert_eq!(changed["baseline_matches"], true);
+    assert_eq!(changed["candidate_matches"], false);
+    assert_eq!(changed["changed"][0][0]["values"]["account"], "okta:bob");
+    assert_eq!(changed["changed"][0][1]["values"]["account"], "a1");
+
+    // A later draft can rename a task. The original suite must still be editable for rollback.
+    let renamed = model.replace("device_users:", "other_users:");
+    let saved = call_at(
+        &server,
+        "/mcp/modeling",
+        TOKEN,
+        "save_model",
+        json!({"model":"security","yaml":renamed,"revision":next,"mutation_id":Uuid::new_v4()}),
+    )
+    .await?;
+    assert_eq!(saved["isError"], false, "{saved}");
+    let endpoint = "models/security/task-suite";
+    let suite: Value = server
+        .request(Method::GET, endpoint)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let mut update = json!({"content":suite["content"],"revision":suite["revision"]});
+    let rejected = server
+        .request(Method::PUT, endpoint)
+        .json(&update)
+        .send()
+        .await?;
+    assert_eq!(
+        rejected.json::<Value>().await?["code"],
+        "invalid_task_suite"
+    );
+    update["target_revision"] = revision.clone();
+    server
+        .request(Method::PUT, endpoint)
+        .json(&update)
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn task_aliases_and_window_extension_keep_tenant_scope_and_candidate_checks() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let runtime = root.path().join("runtime.yml");
+    fs::write(
+        &runtime,
+        "tasks: {max_tasks: 1, max_cases: 1, max_case_rows: 1, max_parameter_bytes: 4}\n",
+    )?;
+    let remap = |input: &str| {
+        input
+            .replace("tenant_id", "organization")
+            .replace("alert_id", "incident_key")
+            .replace(
+                "incident_keyentity_device_context",
+                "alert_identity_device_context",
+            )
+            .replace("record_id", "trace_key")
+            .replace("device_id", "hardware_key")
+    };
+    let mut model = remap(
+        &include_str!("../../examples/security-tasks/model.yaml")
+            .replace("offboarded_account_exposure, ", ""),
+    );
+    model.push_str("\ntask_options:\n  max_window_days: 31\n  fields: {tenant_id: organization, alert_id: incident_key, record_id: trace_key, device_id: hardware_key}\n  steps: {alert_identity_device_context: [direct_device]}\n");
+    let mut suite: Value =
+        serde_json::from_str(include_str!("../../examples/security-tasks/fixture.json"))?;
+    suite["tables"] = serde_json::from_str(&remap(&suite["tables"].to_string()))?;
+    let mut case = suite["cases"][2].clone();
+    case["expected"]["findings"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|finding| finding["kind"] == "direct_device");
+    suite["cases"] = json!([case]);
+    let (server, model) = task_server_with_policy(
+        root.path(),
+        &model,
+        &suite,
+        "organization",
+        &["--runtime-config", runtime.to_str().unwrap()],
+    )
+    .await?;
+    let draft = server.model("security").await?;
+    let rev = &draft["revision"];
+    let publish = |revision: &Value, active: &Value| {
+        call_at(
+            &server,
+            "/mcp/modeling",
+            TOKEN,
+            "publish_model",
+            json!({
+                "model":"security", "revision":revision,"active_revision":active,"mutation_id":Uuid::new_v4()
+            }),
+        )
+    };
+    let published = publish(rev, &Value::Null).await?;
+    assert_eq!(
+        published["structuredContent"]["active_revision"], *rev,
+        "{published}"
+    );
+    let run = |revision: &Value, params: &Value| {
+        call_at(
+            &server,
+            "/mcp/query",
+            READER,
+            "run_task",
+            json!({
+                "model":"security","model_revision":revision,"task":case["task"],"parameters":params
+            }),
+        )
+    };
+    let result = run(rev, &case["parameters"]).await?;
+    assert_eq!(
+        result["structuredContent"]["findings"], case["expected"]["findings"],
+        "{result}"
+    );
+    assert_eq!(result["structuredContent"]["scope"]["tenant_id"], "t1");
+    assert!(
+        result["structuredContent"]["coverage"]
+            .get("direct_accounts_without_identity")
+            .is_none()
+    );
+    let mut params = case["parameters"].clone();
+    params["alert_id"] = json!("12345");
+    assert_eq!(
+        run(rev, &params).await?["structuredContent"]["code"],
+        "invalid_task_parameters"
+    );
+    let mut long = case["parameters"].clone();
+    long["window_start"] = json!("1969-11-22T00:00:00Z");
+    assert_eq!(
+        run(rev, &long).await?["structuredContent"]["code"],
+        "invalid_task_parameters"
+    );
+    let saved = call_at(&server,"/mcp/modeling",TOKEN,"save_model",json!({
+        "model":"security", "revision":rev, "yaml":model.replace("max_window_days: 31","max_window_days: 45"),
+        "mutation_id":Uuid::new_v4()
+    })).await?;
+    let next = &saved["structuredContent"]["revision"];
+    let impact = || {
+        call_at(
+            &server,
+            "/mcp/modeling",
+            TOKEN,
+            "validate_model_impact",
+            json!({"model":"security","revision":next,"active_revision":rev}),
+        )
+    };
+    let suite_path = root.path().join(".tasks-security.json");
+    let deploy = |suite: &Value| fs::write(&suite_path, suite.to_string());
+    suite["cases"][0]["parameters"] = long.clone();
+    let mut oversized = suite.clone();
+    oversized["cases"]
+        .as_array_mut()
+        .unwrap()
+        .push(case.clone());
+    oversized["cases"][1]["id"] = json!("second");
+    deploy(&oversized)?;
+    assert_eq!(
+        impact().await?["structuredContent"]["code"],
+        "invalid_task_suite"
+    );
+    let mut wrong = suite.clone();
+    wrong["cases"][0]["expected"]["findings"][0]["values"]["device_id"] = json!("other");
+    deploy(&wrong)?;
+    assert_eq!(impact().await?["structuredContent"]["status"], "failed");
+    assert_eq!(
+        publish(next, rev).await?["structuredContent"]["code"],
+        "business_impact_failed"
+    );
+    deploy(&suite)?;
+    let report = impact().await?;
+    let data = &report["structuredContent"];
+    assert_eq!(data["status"], "passed", "{report}");
+    assert!(data["cases"][0]["baseline_inapplicable"].is_string());
+    assert!(data["cases"][0]["baseline_matches"].is_null());
+    assert_eq!(data["cases"][0]["candidate_matches"], true);
+    assert_eq!(data["cases"][0]["added"], json!([]));
+    let published = publish(next, rev).await?;
+    assert_eq!(
+        published["structuredContent"]["active_revision"], *next,
+        "{published}"
+    );
+    let extended = run(next, &long).await?;
+    assert_eq!(
+        extended["structuredContent"]["findings"],
+        case["expected"]["findings"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn task_diff_keeps_exact_matches_with_shared_evidence_and_a_model_label() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let base = include_str!("../../examples/security-tasks/model.yaml")
+        .replace(
+            "tasks: [offboarded_account_exposure, alert_identity_device_context]\n",
+            "",
+        )
+        .replace("  Alert:", "  model:")
+        .replace("node: Alert", "node: model");
+    let mut model = format!(
+        "{base}\ntask_definitions:\n  device_users:\n    description: Devices\n    anchor: model\n    parameters: {{incident: alert_id}}\n    steps:\n"
+    );
+    for (kind, projection) in [("first", "n1.device_id"), ("second", "n2.account_id")] {
+        model.push_str(&format!(
+            "      - kind: {kind}
+        path: [{{edge: ALERT_DEVICE}}, {{edge: USED_DEVICE, reverse: true}}]
+        event_time: r2.happened_at_ms
+        fields: {{device: n1.device_id, value: {projection}}}
+        classify: {{field: device, values: {{laptop: merged}}}}
+"
+        ));
+    }
+    let mut suite: Value =
+        serde_json::from_str(include_str!("../../examples/security-tasks/fixture.json"))?;
+    let mut case: Value = serde_json::from_str(include_str!(
+        "../../examples/security-tasks/custom-case.json"
+    ))?;
+    case["expected"]["anchor"]["label"] = json!("model");
+    let mut finding = case["expected"]["findings"][0].clone();
+    finding["kind"] = json!("merged");
+    finding["values"] = json!({"device":"laptop","value":"laptop"});
+    let mut second = finding.clone();
+    second["values"]["value"] = json!("okta:bob");
+    case["expected"]["findings"] = json!([finding, second]);
+    suite["cases"] = json!([case]);
+    let (server, model) = task_server(root.path(), &model, &suite).await?;
+    let rev = &server.model("security").await?["revision"];
+    let published = call_at(&server,"/mcp/modeling",TOKEN,"publish_model",
+        json!({"model":"security","revision":rev,"active_revision":null,"mutation_id":Uuid::new_v4()})).await?;
+    assert_eq!(
+        published["structuredContent"]["active_revision"], *rev,
+        "{published}"
+    );
+    let changed = model
+        .replace("value: n2.account_id", "value: n0.alert_id")
+        .replace(
+            "properties: [happened_at_ms, record_id,",
+            "properties: [record_id, happened_at_ms,",
+        );
+    let saved = call_at(
+        &server,
+        "/mcp/modeling",
+        TOKEN,
+        "save_model",
+        json!({
+            "model":"security","revision":rev,"yaml":changed,"mutation_id":Uuid::new_v4()
+        }),
+    )
+    .await?;
+    suite["cases"][0]["expected"]["findings"][1]["values"]["value"] = json!("a1");
+    fs::write(root.path().join(".tasks-security.json"), suite.to_string())?;
+    let report = call_at(&server,"/mcp/modeling",TOKEN,"validate_model_impact",json!({
+        "model":"security","revision":saved["structuredContent"]["revision"],"active_revision":rev
+    })).await?;
+    let result = &report["structuredContent"];
+    assert_eq!(result["status"], "passed", "{report}");
+    assert_eq!(
+        result["mapping_changes"]["model"],
+        json!(["task_definitions"])
+    );
+    assert_eq!(
+        result["mapping_changes"]["nodes.model"],
+        json!(["properties"])
+    );
+    let case = &result["cases"][0];
+    assert_eq!(case["changed"].as_array().unwrap().len(), 1);
+    assert_eq!(case["changed"][0][0]["values"]["value"], "okta:bob");
+    assert_eq!(case["changed"][0][1]["values"]["value"], "a1");
+    assert_eq!(case["added"], json!([]));
+    assert_eq!(case["removed"], json!([]));
     Ok(())
 }

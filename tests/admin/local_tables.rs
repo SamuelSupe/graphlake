@@ -1531,3 +1531,152 @@ async fn soft_delete_validation_errors_are_preserved_and_float_table_incremental
     assert_eq!(inc["total_rows"], 1, "{inc}");
     Ok(())
 }
+
+#[tokio::test]
+async fn local_sync_limits_and_exact_deletion_survive_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    setup_assets(dir)?;
+    setup_credentials(dir)?;
+    let db = rusqlite::Connection::open(dir.join("items.db"))?;
+    db.execute_batch(
+        "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL, state INTEGER NOT NULL) STRICT;
+         INSERT INTO items VALUES (1, 'one', 1, 1), (2, 'two', 2, 2), (3, 'three', 3, 0);",
+    )?;
+    fs::write(
+        dir.join("payments.yaml"),
+        yaml("{type: sqlite, path: items.db}", "input.items"),
+    )?;
+    let settings = dir.join("runtime.conf");
+    fs::write(
+        &settings,
+        "sync_slots: 1\nsync_history: 1\nsync:\n  max_tables: 2\n  max_columns: 4\n  min_interval_seconds: 60\n  max_interval_seconds: 120\n  min_timeout_seconds: 2\n  max_timeout_seconds: 20\n  default_timeout_seconds: 10\n",
+    )?;
+    let args = ["--runtime-config", settings.to_str().unwrap()];
+    let mut server = Server::start_with(dir, "", 0, &args)?;
+    server.login().await?;
+    let model = server.model("payments").await?;
+    let request = json!({
+        "model_revision": model["revision"], "name": "copy", "source_table": "input.items",
+        "columns": ["id", "name", "version", "state"], "key_columns": ["id"],
+        "watermark_column": "version", "deleted_column": "state", "deleted_value": 2,
+        "mode": "incremental", "interval_seconds": 120
+    });
+    for (key, value) in [
+        ("deleted_value", json!(1.5)),
+        ("deleted_column", Value::Null),
+        (
+            "columns",
+            json!(["id", "name", "version", "state", "extra"]),
+        ),
+        ("interval_seconds", json!(59)),
+        ("reconcile_interval_seconds", json!(121)),
+        ("timeout_seconds", json!(1)),
+        ("timeout_seconds", json!(21)),
+    ] {
+        let mut invalid = request.clone();
+        invalid[key] = value;
+        let response = server
+            .request(Method::POST, BASE)
+            .json(&invalid)
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let created: Value = server
+        .request(Method::POST, BASE)
+        .json(&request)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let path = created["path"].as_str().context("local table path")?;
+    assert_eq!(created["timeout_seconds"], 10);
+    create(&server, "other", "input.items").await?;
+    let mut extra = request.clone();
+    extra["name"] = json!("overflow");
+    let response = server
+        .request(Method::POST, BASE)
+        .json(&extra)
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    // Keep the first read blocked until the other table has tried to acquire a slot.
+    db.execute_batch("BEGIN EXCLUSIVE")?;
+    let start = |name: &str| {
+        server
+            .request(Method::POST, &format!("{BASE}/{name}/load"))
+            .json(&json!({"mode":"full"}))
+    };
+    let first: Value = start("copy")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let blocked = start("other").send().await?;
+    db.execute_batch("COMMIT")?;
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let full = completed(&server, "copy", first["id"].as_str().unwrap()).await?;
+    assert_eq!(full["total_rows"], 2, "{full}");
+    assert_eq!(
+        rows(dir, path).await?,
+        vec![(1, "one".into(), 1), (3, "three".into(), 3)]
+    );
+    drop(server);
+
+    // Existing tables, immutable columns and unchanged settings survive tightening.
+    fs::write(
+        &settings,
+        "sync_history: 1\nsync:\n  max_tables: 1\n  max_columns: 2\n  max_interval_seconds: 90\n  min_timeout_seconds: 15\n",
+    )?;
+    let mut server = Server::start_with(dir, "", 0, &args)?;
+    server.login().await?;
+    let schedule = |seconds| {
+        server.request(Method::PUT, &format!("{BASE}/copy")).json(
+            &json!({"revision": created["revision"], "mode":"incremental",
+            "interval_seconds": seconds, "timeout_seconds":10, "reconcile_interval_seconds":90}),
+        )
+    };
+    assert_eq!(
+        schedule(119).send().await?.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    schedule(120).send().await?.error_for_status()?;
+    db.execute_batch(
+        "UPDATE items SET state=2, version=5 WHERE id=1;
+         UPDATE items SET state=1, version=4 WHERE id=2;",
+    )?;
+    let delta = load(&server, "copy", "incremental").await?;
+    assert_eq!(delta["status"], "succeeded", "{delta}");
+    assert_eq!(delta["total_rows"], 2, "{delta}");
+    let current = table(&server, "copy").await?;
+    assert_eq!(current["deleted_value"], 2);
+    assert_eq!(current["history"], json!([delta]));
+    assert_eq!(current["watermark"]["value"], "5");
+    assert_eq!(
+        rows(dir, path).await?,
+        vec![(2, "two".into(), 4), (3, "three".into(), 3)]
+    );
+    let replay = load(&server, "copy", "incremental").await?;
+    assert_eq!(replay["status"], "succeeded", "{replay}");
+    assert_eq!(
+        table(&server, "copy").await?["generation"],
+        current["generation"]
+    );
+    db.execute_batch(
+        "ALTER TABLE items RENAME COLUMN name TO old_name;
+         ALTER TABLE items ADD COLUMN name INTEGER NOT NULL DEFAULT 1;
+         UPDATE items SET version=6 WHERE id=3;",
+    )?;
+    let changed = load(&server, "copy", "incremental").await?;
+    assert_eq!(changed["status"], "failed", "{changed}");
+    assert_eq!(changed["error"], "来源字段类型已变化，请新建本地表");
+    let retained = table(&server, "copy").await?;
+    assert_eq!(retained["generation"], current["generation"]);
+    assert_eq!(retained["last_successful_rows"], 2);
+    assert_eq!(retained["history"], json!([changed]));
+    Ok(())
+}

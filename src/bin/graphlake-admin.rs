@@ -6,6 +6,9 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(version, long_version = option_env!("GRAPHLAKE_BUILD_VERSION"), about = "Run the GraphLake local administration UI")]
 struct Args {
+    /// YAML file with process-wide execution and service limits.
+    #[arg(long, value_name = "FILE")]
+    runtime_config: Option<PathBuf>,
     #[arg(long)]
     catalog_dir: Option<PathBuf>,
     #[arg(long)]
@@ -20,11 +23,12 @@ struct Args {
     /// Expose process role on a separate loopback port, including while waiting for leadership.
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
     status_port: Option<u16>,
-    #[arg(long, default_value_t = 60_000, value_parser = clap::value_parser!(u64).range(1..=60_000))]
-    timeout_ms: u64,
+    /// Default query timeout in milliseconds (60000, subject to service.max_timeout_ms).
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3_600_000))]
+    timeout_ms: Option<u64>,
     #[arg(long)]
     insecure_dev: bool,
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=8))]
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=64))]
     query_slots: u16,
     /// Published model ID exposed to the read-only driver endpoints.
     #[arg(long)]
@@ -112,6 +116,13 @@ enum AuthAction {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    if let Some(path) = args.runtime_config.clone().or_else(|| {
+        std::env::var_os("GRAPHLAKE_RUNTIME_CONFIG")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }) {
+        graphlake::configure_runtime(path)?;
+    }
     let role = match &args.command {
         None if args.cluster_config.is_some() => Some("coordinator"),
         None => Some("standalone"),
@@ -237,7 +248,9 @@ async fn run(args: Args) -> anyhow::Result<()> {
         assets_dir,
         graphlake::admin::ServiceOptions {
             port: args.port,
-            timeout_ms: args.timeout_ms,
+            timeout_ms: args
+                .timeout_ms
+                .unwrap_or_else(graphlake::admin::default_timeout_ms),
             insecure_dev: args.insecure_dev,
             query_slots: usize::from(args.query_slots),
             bolt_port: args.bolt_port,

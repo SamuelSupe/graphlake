@@ -1,0 +1,128 @@
+# GraphLake defaults. Keep this file outside the model catalog.
+preview_rows: 500
+preview_bytes: 1048576
+browse_items: 2000
+canvas_elements: 3000
+force_vertices: 400
+distributed_min_partitions: 2
+distributed_max_partitions: 8
+distributed_max_workers: 32
+sync_slots: 2
+sync_history: 20
+max_traversal_hops: 256
+low_memory_mib: 32
+low_memory_partitions: 2
+low_memory_batch_size: 128
+
+# Additional settings. Each group and field is optional.
+
+engine:
+  partition_memory_mib: 16  # 1..65536
+  gremlin_max_steps: 256  # 1..1024
+  gremlin_max_scans: 512  # 1..4096
+  gremlin_max_plan_kib: 256  # 1..1024
+
+service:
+  max_timeout_ms: 60000  # 1..3600000
+  max_query_slots: 8  # 1..64
+  query_memory_mib: 2048  # 256..65536
+  query_waiters: 16  # 0..1024
+  export_waiters: 4  # 0..256
+  download_waiters: 4  # 0..256
+  export_slots: 1  # 1..32
+  download_slots: 2  # 1..64
+  metadata_slots: 4  # 1..64
+  schema_slots: 1  # 1..32
+  model_probe_slots: 2  # 1..32
+  model_probe_memory_mib: 32  # 1..256
+  validation_slots: 4  # 1..32
+  exploration_slots: 4  # 1..64
+  exploration_requests: 8  # 1..128
+  exploration_producers: 2  # 1..32
+  exploration_recoveries: 2  # 1..32
+  native_preview_rows: 50  # 1..100000
+  native_preview_bytes: 1048576  # 1..16777216
+  mcp_max_rows: 500  # 1..100000
+  mcp_response_bytes: 8388608  # 1024..67108864
+
+cluster:
+  csr_max_hops: 1024  # 1..4096
+  low_memory_mib: 64  # 0..65536
+  max_stages: 48  # 1..256
+  remote_stage_slots: 4  # 1..64
+  max_dispatch_slots: 256  # 1..4096
+  max_dispatch_waiters: 128  # 1..4096
+  heartbeat_interval_ms: 2000  # 500..60000
+  heartbeat_timeout_ms: 6000  # 1000..300000
+  opendal_attempts: 4  # 1..16
+  opendal_initial_backoff_ms: 50  # 1..60000
+  opendal_max_backoff_ms: 800  # 1..60000
+
+query:
+  queue_wait_ms: 500  # 1..3600000
+  graph_hydrate_timeout_ms: 750  # 1..3600000
+  graph_elements: 12000  # 3..1000000
+  graph_bytes: 8388608  # 1024..268435456
+  graph_memory_divisor: 8  # 1..1024
+  graph_page_elements: 240  # 3..100000
+  graph_page_bytes: 120000  # 1024..245760
+  graph_properties: 40  # 1..4096
+  graph_property_bytes: 1024  # 1..65536
+  graph_properties_bytes: 8192  # 1..1048576
+  graph_list_items: 513  # 1..100000
+  path_previews: 30  # 0..10000
+  path_preview_bytes: 4096  # 1..16777216
+  path_preview_reserve_bytes: 65536  # 0..16777216
+  path_value_bytes: 256  # 1..65536
+  neighbor_page_size: 50  # 1..10000
+  neighbor_sessions: 8  # 1..1024
+  neighbor_session_bytes: 67108864  # 1024..4294967296
+  neighbor_session_ttl_seconds: 900  # 1..604800
+  neighbor_checkpoints: 32  # 1..4096
+  neighbor_checkpoint_bytes: 268435456  # 1024..17179869184
+  neighbor_checkpoint_ttl_seconds: 3600  # 1..604800
+  cursor_history: 8  # 0..64
+  search_page_size: 100  # 1..1000
+  search_indexes: 8  # 1..1024
+  search_index_bytes: 8388608  # 1024..268435456
+  preview_arrow_bytes: 16777216  # 1024..268435456
+  preview_inline_bytes: 1048576  # 0..268435456
+  snapshots_per_owner: 4  # 1..1024
+  snapshots_total: 32  # 1..4096
+  snapshot_bytes: 1073741824  # 1024..1099511627776
+  snapshot_ttl_seconds: 1800  # 1..604800
+  tickets_total: 4  # 1..1024
+  ticket_ttl_seconds: 60  # 1..604800
+  downloads_per_owner: 1  # 1..64
+  download_idle_seconds: 60  # 1..86400
+  cleanup_interval_seconds: 15  # 1..3600
+
+tasks:
+  max_tasks: 16  # 1..256
+  max_cases: 16  # 1..256
+  max_steps: 16  # 1..128
+  max_hops: 16  # 1..64
+  max_fields: 64  # 1..256
+  max_case_rows: 50  # 1..10000
+  max_parameter_bytes: 256  # 1..4096
+  max_description_bytes: 1024  # 1..65536
+  max_coverage_bytes: 256  # 1..4096
+  max_value_bytes: 1024  # 7..65536
+  max_cell_bytes: 1024  # 1..1048576
+  max_result_bytes: 786432  # 1024..16777216
+  max_suite_bytes: 1048576  # 1024..8388608
+  max_report_bytes: 2097152  # 1024..16777216
+  validation_memory_mib: 64  # 1..4096
+  validation_spill_mib: 64  # 0..4096
+  ha_validation_timeout_ms: 8000  # 1..60000
+
+sync:
+  max_tables: 256
+  max_columns: 512
+  min_interval_seconds: 30
+  max_interval_seconds: 2592000
+  min_timeout_seconds: 1
+  max_timeout_seconds: 43200
+  default_timeout_seconds: 3600
+  retry_seconds: 30
+  managed_retry_max_seconds: 960

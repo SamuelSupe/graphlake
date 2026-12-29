@@ -74,6 +74,10 @@ const englishDiagnostics: Record<string, string> = {
   '请求标识已用于不同的操作': 'The request ID was used for a different operation',
 
   // load.rs
+  '指定删除值时必须选择软删除字段，删除值须为布尔值或整数': 'Choose a soft-delete column and enter a boolean or integer delete value.',
+  '删除标记必须是布尔值或整数': 'The soft-delete column must be a boolean or integer.',
+  '删除标记不能包含空值': 'The soft-delete column cannot contain nulls.',
+  '删除值与标记字段的类型或范围不匹配': 'The delete value does not match the type or range of the soft-delete column.',
   '增量字段必须是整数、日期或时间戳': 'The watermark column must be an integer, date, or timestamp',
   '增量字段类型已变化，请新建本地表': 'The watermark type changed. Create a new local table.',
   '来源字段类型已变化，请新建本地表': 'A source column type changed. Create a new local table.',
@@ -174,8 +178,6 @@ const englishDiagnostics: Record<string, string> = {
   '图查询范围无效': 'Invalid graph query scope',
   '仅 Cypher 接受参数，参数上限为 64 KiB': 'Only Cypher supports parameters. The parameter limit is 64 KiB.',
   'Cypher 参数必须是 JSON 对象': 'Cypher parameters must be a JSON object',
-  '结果列和来源信息超过 1 MiB': 'Result columns and source metadata exceed 1 MiB',
-  '结果超过 1 MiB': 'The result exceeds 1 MiB',
   '无法显示结果中的列值': 'A column value could not be displayed',
   'Parquet 来源已变化，无法继续原查询': 'The Parquet source changed. The original query cannot continue.',
   '分布式查询超出 Shuffle 溢写上限': 'The distributed query exceeded the shuffle spill limit',
@@ -291,6 +293,13 @@ const englishDiagnostics: Record<string, string> = {
 };
 
 const diagnosticPatterns: [RegExp, string][] = [
+  [/^本地表最多 (\d+) 个$/, 'A model can have up to $1 local tables'],
+  [/^本地表最多选择 (\d+) 个字段$/, 'Select at most $1 columns for a local table'],
+  [/^检查表名（1–48 位字母、数字、下划线或连字符）、字段、刷新间隔（(\d+)–(\d+) 秒）及超时（(\d+)–(\d+) 秒）$/, 'Check the table name (1–48 letters, digits, underscores, or hyphens), columns, refresh interval ($1–$2 seconds), and timeout ($3–$4 seconds)'],
+  [/^MCP 返回行数须为 1 至 (\d+)，查询超时须为 1 至 (\d+) 毫秒$/, 'Set the MCP row limit to 1–$1 and query timeout to 1–$2 ms'],
+  [/^超时必须为 1 至 (\d+) 毫秒$/, 'The timeout must be 1 to $1 ms'],
+  [/^结果列和来源信息超过 (\d+ (?:MiB|B))$/, 'Result columns and source metadata exceed $1'],
+  [/^结果超过 (\d+ (?:MiB|B))$/, 'The result exceeds $1'],
   [/^标签 (.+) 存在空业务键$/, 'Label $1 has a null business key'],
   [/^边 (.+) 端点无法匹配$/, 'Edge $1 has unmatched endpoints'],
   [/^数据源或字段校验失败（(.+)）$/, 'Source or field validation failed ($1)'],

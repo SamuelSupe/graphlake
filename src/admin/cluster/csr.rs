@@ -124,7 +124,6 @@ impl std::fmt::Display for CurrentValidity {
 
 impl std::error::Error for CurrentValidity {}
 const BLOCK_BYTES: usize = 256 * 1024;
-const MAX_HOPS: u32 = 1024;
 const LOOKUP_ID: &str = "__graphlake_csr_lookup_id";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -567,7 +566,9 @@ async fn manifest(
                 matches!(manifest.format, 2..=5)
                     && manifest.generation == generation
                     && manifest.model_revision == revision
-                    && (2..=8).contains(&manifest.partitions.len()),
+                    // Published generations use their own partition count. Runtime
+                    // bounds apply to new builds, not immutable older manifests.
+                    && (2..=64).contains(&manifest.partitions.len()),
                 "invalid CSR manifest"
             );
             ensure!(

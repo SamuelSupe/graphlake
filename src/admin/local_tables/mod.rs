@@ -1,3 +1,4 @@
+mod deletion;
 pub(super) mod key_index;
 mod load;
 pub(in crate::admin) mod managed;
@@ -22,7 +23,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::{ApiResult, App, Error};
-use crate::{CancellationToken, Catalog};
+use crate::{CancellationToken, ModelCatalog as Catalog};
 use store::{Config, Mode, Run, Store, Table, View, now};
 
 pub(super) struct LocalTables {
@@ -49,7 +50,7 @@ impl LocalTables {
             workspace,
             store: Mutex::new(store),
             running: Mutex::default(),
-            slots: Arc::new(Semaphore::new(2)),
+            slots: Arc::new(Semaphore::new(crate::runtime::limits().sync_slots)),
             cached: Mutex::default(),
             create_work: tokio::sync::Mutex::new(()),
         })
@@ -120,7 +121,7 @@ pub(super) async fn create(
     Json(request): Json<Create>,
 ) -> ApiResult<(StatusCode, Json<View>)> {
     let config = request.config;
-    config.validate()?;
+    config.validate_write(None)?;
     let catalog = {
         let models = app.models.lock().unwrap();
         let model = models.get(&id)?;
@@ -172,6 +173,8 @@ pub(super) async fn create(
         schedule_paused: false,
         config,
         history: Vec::new(),
+        last_successful_rows: None,
+        prior_failures: None,
     };
     if let Some(backend) = managed::backend(&app) {
         return Ok((
@@ -179,9 +182,7 @@ pub(super) async fn create(
             Json(backend.create(&app, table, legacy_count).await?),
         ));
     }
-    if total_count >= 256 {
-        return Err(conflict("本地表最多 256 个"));
-    }
+    check_capacity(total_count)?;
     let mut store = app.local_tables.store.lock().unwrap();
     store.put(key, table.clone())?;
     Ok((StatusCode::CREATED, Json(store.view(&table))))
@@ -235,11 +236,15 @@ fn apply_schedule(table: &mut Table, request: &Schedule) -> ApiResult<()> {
     }
     let reset_reconcile = table.schedule_paused
         || table.config.reconcile_interval_seconds != request.reconcile_interval_seconds;
-    table.config.mode = request.mode;
-    table.config.interval_seconds = request.interval_seconds;
-    table.config.timeout_seconds = request.timeout_seconds;
-    table.config.reconcile_interval_seconds = request.reconcile_interval_seconds;
-    table.config.validate()?;
+    let proposed = Config {
+        mode: request.mode,
+        interval_seconds: request.interval_seconds,
+        timeout_seconds: request.timeout_seconds,
+        reconcile_interval_seconds: request.reconcile_interval_seconds,
+        ..table.config.clone()
+    };
+    proposed.validate_write(Some(&table.config))?;
+    table.config = proposed;
     table.revision = Uuid::new_v4();
     table.schedule_paused = false;
     table.next_run_at_ms = request.interval_seconds.map(|s| now() + s * 1000);
@@ -282,6 +287,14 @@ pub(super) async fn cancel(
 
 fn conflict(message: &str) -> Error {
     Error::new(StatusCode::CONFLICT, "local_table_conflict", message)
+}
+
+fn check_capacity(count: usize) -> ApiResult<()> {
+    let limit = crate::runtime::limits().sync.max_tables;
+    if count >= limit {
+        return Err(conflict(&format!("本地表最多 {limit} 个")));
+    }
+    Ok(())
 }
 
 fn prepare_run(
@@ -329,8 +342,7 @@ fn prepare_run(
         total_rows: None,
         error: None,
     };
-    table.history.insert(0, run.clone());
-    table.history.truncate(20);
+    table.start_run(run.clone(), crate::runtime::limits().sync_history);
     table.next_run_at_ms = None;
     Ok(run)
 }
@@ -406,6 +418,7 @@ fn record_result(
             run.status = "succeeded".into();
             run.loaded_rows = Some(loaded);
             run.total_rows = Some(total);
+            current.last_successful_rows = Some(total);
             run.source_reads = Some(reads);
             run.committed_generation = generation;
             current.observed_at_ms = Some(run.started_at_ms);
@@ -436,6 +449,7 @@ fn record_result(
                         | "增量字段不能包含空值"
                         | "删除标记必须是布尔值或整数"
                         | "删除标记不能包含空值"
+                        | "删除值与标记字段的类型或范围不匹配"
                         | "重读窗口与删除标记需要字符串、整数或二进制主键"
                         | "增量字段不支持重读窗口"
                         | "本地副本旧分区等待查询释放，已超过保留空间预算"
@@ -486,9 +500,10 @@ pub(super) async fn watch(app: Weak<App>) {
                 !table.managed
                     && table.history.first().is_none_or(|run| {
                         !matches!(run.status.as_str(), "failed" | "cancelled")
-                            || run
-                                .finished_at_ms
-                                .is_none_or(|last| now().saturating_sub(last) >= 30_000)
+                            || run.finished_at_ms.is_none_or(|last| {
+                                now().saturating_sub(last)
+                                    >= crate::runtime::limits().sync.retry_seconds * 1000
+                            })
                     })
             })
             .filter_map(|(key, table)| {

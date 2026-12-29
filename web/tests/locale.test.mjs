@@ -56,5 +56,7 @@ test('a saved locale applies to diagnostics while retaining their identifiers', 
   assert.equal(locale, 'en');
   assert.equal(diagnosticText('用户名或密码错误'), 'Incorrect username or password');
   assert.equal(diagnosticText('图模型中没有此属性 · 客户编号'), 'This property is not in the graph model · 客户编号');
+  assert.equal(diagnosticText('结果列和来源信息超过 4096 B'), 'Result columns and source metadata exceed 4096 B');
+  assert.equal(diagnosticText('结果超过 1 MiB'), 'The result exceeds 1 MiB');
   assert.equal(diagnosticText('Connector returned vendor error E42'), 'Connector returned vendor error E42');
 });

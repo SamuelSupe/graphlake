@@ -54,14 +54,15 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     #[cfg(feature = "admin")]
     pub(crate) async fn browse(&mut self, database: Option<&str>) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         self.stats.request();
         Ok(if let Some(database) = database {
             self.conn.as_mut().expect("open connection").query(format!(
-                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA={}{} ORDER BY TABLE_NAME LIMIT 2001",
+                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA={}{} ORDER BY TABLE_NAME LIMIT {limit}",
                 literal(database), if self.transactional { " AND ENGINE='InnoDB'" } else { "" },
             )).await?
         } else {
-            self.conn.as_mut().expect("open connection").query("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME LIMIT 2001").await?
+            self.conn.as_mut().expect("open connection").query(format!("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME LIMIT {limit}")).await?
         })
     }
 

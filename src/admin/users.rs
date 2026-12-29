@@ -330,7 +330,7 @@ fn account<'a>(live: &'a Live, principal: &Principal) -> Option<&'a Account> {
 }
 
 fn check_directory(directory: &Directory) -> ApiResult<()> {
-    directory.mcp.validate()?;
+    directory.mcp.validate_stored()?;
     delegation::validate(directory)?;
     if directory.accounts.len() > 64
         || directory.groups.len() > 64

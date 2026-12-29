@@ -3,7 +3,7 @@ import { Trash2 } from 'lucide-react';
 import { BusinessTabs } from './BusinessTabs';
 import { t } from './locale';
 import { record, text } from './model';
-import { editScenarioField, findingName, scenarioDocument, subjects, tasks } from './taskSuite';
+import { editScenarioField, findingName, scenarioDocument, subjects, type TaskView } from './taskSuite';
 
 const timeExample = '2026-01-15T09:30:00Z';
 const views = [
@@ -12,7 +12,8 @@ const views = [
   { id: 'json', label: 'JSON' },
 ] as const;
 
-export function BusinessScenario({ name, raw, change, remove }: {
+export function BusinessScenario({ choices, name, raw, change, remove }: {
+  choices: TaskView[];
   name: string;
   raw: string;
   change: (raw: string) => void;
@@ -23,7 +24,7 @@ export function BusinessScenario({ name, raw, change, remove }: {
   const [view, setView] = useState<typeof views[number]['id']>('parameters');
   const doc = useMemo(() => scenarioDocument(raw), [raw]);
   const scenario = record(doc?.toJS());
-  const task = tasks.find(item => item.id === scenario.task);
+  const task = choices.find(item => item.id === scenario.task);
   const parameters = record(scenario.parameters);
   const expected = record(scenario.expected);
   const subject = text(expected.subject);
@@ -60,7 +61,7 @@ export function BusinessScenario({ name, raw, change, remove }: {
               onChange={event => edit(['parameters', parameter.key], event.target.value)} /></label>;
           })}
         </div>
-        <p id={timeHint} className="field-help">{t('使用含时区的 RFC3339 时间，例如 {0}。', timeExample)}</p>
+        {task.parameters.some(parameter => parameter.time) && <p id={timeHint} className="field-help">{t('使用含时区的 RFC3339 时间，例如 {0}。', timeExample)}</p>}
       </fieldset>
     </> : <>
         <h4>{t('预期发现数 · {0}', findings.length)}</h4>
@@ -75,7 +76,7 @@ export function BusinessScenario({ name, raw, change, remove }: {
             const finding = record(item);
             const evidence = Array.isArray(finding.evidence) ? finding.evidence : [];
             return <li key={index}><details className="form-disclosure">
-              <summary>{findingName(text(finding.kind)) || t('发现 {0}', index + 1)} <span className="muted small">{t('证据数 · {0}', evidence.length)}</span></summary>
+              <summary>{findingName(text(finding.kind), text(scenario.task)) || t('发现 {0}', index + 1)} <span className="muted small">{t('证据数 · {0}', evidence.length)}</span></summary>
               <dl className="scenario-evidence">{Object.entries(record(finding.values)).map(([key, value]) => <div key={key}>
                 <dt>{key}</dt><dd>{text(value) || '—'}</dd>
               </div>)}</dl>

@@ -153,11 +153,12 @@ impl Driver {
 
     #[cfg(feature = "admin")]
     pub(super) async fn browse(&self, namespace: Option<&str>) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         let namespace = namespace.map(str::to_owned);
         self.run(move |connection, _| {
             let rows = match &namespace {
-                Some(schema) => connection.query("SELECT object_name FROM all_objects WHERE owner=:1 AND object_type IN ('TABLE','VIEW','MATERIALIZED VIEW') ORDER BY object_name FETCH FIRST 2001 ROWS ONLY", &[schema])?,
-                None => connection.query("SELECT DISTINCT owner FROM all_objects WHERE object_type IN ('TABLE','VIEW','MATERIALIZED VIEW') ORDER BY owner FETCH FIRST 2001 ROWS ONLY", &[])?,
+                Some(schema) => connection.query(&format!("SELECT object_name FROM all_objects WHERE owner=:1 AND object_type IN ('TABLE','VIEW','MATERIALIZED VIEW') ORDER BY object_name FETCH FIRST {limit} ROWS ONLY"), &[schema])?,
+                None => connection.query(&format!("SELECT DISTINCT owner FROM all_objects WHERE object_type IN ('TABLE','VIEW','MATERIALIZED VIEW') ORDER BY owner FETCH FIRST {limit} ROWS ONLY"), &[])?,
             };
             rows.map(|row| Ok(row?.get(0)?)).collect()
         }).await

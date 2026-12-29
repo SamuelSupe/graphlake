@@ -89,6 +89,7 @@ install -m 0755 "$GRAPHLAKE_BIN_DIR/graphlake" "$GRAPHLAKE_BIN_DIR/graphlake-adm
 install -m 0644 "$GRAPHLAKE_WEB_DIST/index.html" "$stage/$name/web/"
 cp -R -- "$GRAPHLAKE_WEB_DIST/assets" "$stage/$name/web/"
 install -m 0644 deploy/graphlake.service deploy/graphlake-backup.service deploy/graphlake-backup.timer deploy/graphlake-monitor.service deploy/monitor.json deploy/monitoring.md deploy/prometheus-rules.yaml deploy/telemetry.yaml deploy/README.md deploy/cluster.md deploy/haproxy.cfg deploy/keepalived.conf "$stage/$name/"
+install -m 0644 deploy/runtime.example.yaml "$stage/$name/"
 install -m 0755 deploy/graphlake-ingress-ready deploy/graphlake-monitor "$stage/$name/"
 {
     printf 'build=%s\ngit_base=%s\nsource_tar=%s\nsource_tar_sha256_uncompressed=%s\ntarget=%s\nbinary_origin=%s\n' \

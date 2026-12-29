@@ -5,6 +5,7 @@ import type { GraphSelection } from './GraphCanvas';
 import { typeSampleQuery } from './queryCompletions';
 import { queryLimitErrors, queryParameterError } from './queryParameters';
 import { GraphExplorer, type GraphExplorerHandle } from './GraphExplorer';
+import { previewNotice, useServiceOptions } from './runtimeLimits';
 import { api, ApiError, downloadFile, errorText, request, type FreshnessPolicy, type GraphSchema, type QueryResult } from './api';
 import './queryWorkspace.css';
 
@@ -111,8 +112,8 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
   const parameterProblem = useMemo(() => queryParameterError(parameters), [parameters]);
   const showParameterError = parametersTouched && !!parameterProblem;
   const [timeout, setTimeoutText] = useState('');
-  const [defaultTimeout, setDefaultTimeout] = useState<number>();
-  const [recoverable, setRecoverable] = useState(false);
+  const service = useServiceOptions();
+  const recoverable = service?.query_recovery ?? false;
   const [pending, setPending] = useState(() => readPending(scope));
   const pendingStatement = useRef<{ statement: Statement; mode: QueryMode }>(null);
   const [snapshot, setSnapshot] = useState<{ generation: string; revision: string }>();
@@ -150,7 +151,8 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
   const snapshotRequest = useRef<AbortController | null>(null);
   const composer = useRef<HTMLDivElement>(null);
   const parameterInput = useRef<HTMLTextAreaElement>(null);
-  const limitErrors = queryLimitErrors(timeout, freshness);
+  const maxTimeout = service?.runtime_limits.service.max_timeout_ms;
+  const limitErrors = queryLimitErrors(timeout, freshness, maxTimeout ?? Infinity);
   const timeoutValid = !limitErrors.timeout;
   const agesValid = !limitErrors.max_observation_age_seconds && !limitErrors.max_reconciliation_age_seconds;
   const hasFreshness = ageFields.some(([key]) => freshness[key] !== undefined) || language === 'cypher' && !!freshness.require_current_csr;
@@ -168,23 +170,12 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
     timeout_ms: timeout ? Number(timeout) : undefined,
   });
 
-  useEffect(() => {
-    const controller = new AbortController();
-    api<{ timeout_ms: number; query_recovery: boolean }>('/options', { signal: controller.signal }).then(value => {
-      if (controller.signal.aborted) return;
-      setDefaultTimeout(value.timeout_ms);
-      setRecoverable(value.query_recovery);
-    }, () => {});
-    return () => {
+  useEffect(() => () => {
+    if (active.current) {
+      const { controller } = active.current;
+      active.current = null;
       controller.abort();
-      snapshotRequest.current?.abort();
-      snapshotRequest.current = null;
-      if (active.current) {
-        const { controller } = active.current;
-        active.current = null;
-        controller.abort();
-      }
-    };
+    }
   }, []);
 
   useEffect(() => () => {
@@ -266,8 +257,8 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
     revealResult.current = mode === 'replace';
     let nextCanvas: QueryOutput['canvas'];
     let showGraph = page.graph.elements.length > 0 || page.graph_next !== undefined;
-    if (mode === 'append' && output?.canvas && explorer.current) {
-      const issue = showGraph ? explorer.current.append(page) : undefined;
+    if (mode === 'append' && output?.canvas) {
+      const issue = !explorer.current ? t('读取运行配置后即可使用结果画布。') : showGraph ? explorer.current.append(page) : undefined;
       if (issue) setError({ message: issue });
       showGraph = showGraph && !issue;
       nextCanvas = showGraph ? { ...output.canvas, additions: output.canvas.additions + 1, lastIncluded: requestId } : output.canvas;
@@ -495,7 +486,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
             : <button className="button compact primary" disabled={!canRun || !!pending} onClick={() => void run()}><Play size={14} />{t('运行查询')}<kbd className="kbd-on-primary" aria-hidden="true">{isMac ? '⌘↵' : 'Ctrl↵'}</kbd></button>}
         </div>
         {draftPending && <p className="query-revision muted">{t('草稿待发布 · 查询使用生效版本')}</p>}
-        {!timeoutValid && <p className="inline-error query-notice" id={id + '-query-timeout-error'} role="alert">{t('请输入 1 至 60000 毫秒的整数。')}</p>}
+        {!timeoutValid && <p className="inline-error query-notice" id={id + '-query-timeout-error'} role="alert">{maxTimeout ? t('请输入 1 至 {0} 毫秒的整数。', maxTimeout) : t('请输入正整数。')}</p>}
         <Suspense fallback={<label className="query-input">{t('查询语句')}<textarea value={query} onChange={event => setQueries(old => ({ ...old, [language]: event.target.value }))} className="mono" rows={4} /></label>}>
           <QueryEditor key={language} value={query} language={language} schema={schema?.revision === revision ? schema.data : undefined}
             change={value => { setQueries(old => ({ ...old, [language]: value })); setParameterRequired(false); }} run={() => void run()} />
@@ -517,7 +508,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
               {advancedCount > 0 && <span className="tab-count">{advancedCount}</span>}
             </button>
           </div>
-          {canvas && <button className="text-button append-query" disabled={!!running || !!pending || !canRun || canvas.page.model_revision !== revision}
+          {canvas && <button className="text-button append-query" disabled={!service || !!running || !!pending || !canRun || canvas.page.model_revision !== revision}
             onClick={() => void run('query', 'append')}><Plus size={15} aria-hidden="true" />{t('运行并追加到画布')}</button>}
           {language === 'cypher' && (parametersOpen || parameterRequired || showParameterError) && <div className="query-param-drawer form-fields">
             <label>{t('Cypher 参数（JSON）')}<textarea ref={parameterInput} value={parameters} onChange={event => setParameters(event.target.value)}
@@ -533,7 +524,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
       </div>
       {visible && editingScope && <Suspense><QueryScope value={graphOptions} save={setGraphOptions} close={() => setEditingScope(false)} /></Suspense>}
       {visible && editingAdvanced && <Suspense><QueryAdvanced
-        language={language} timeout={timeout} defaultTimeout={defaultTimeout}
+        language={language} timeout={timeout} defaultTimeout={service?.timeout_ms}
         canExport={canExport} captureResult={captureResult} freshness={freshness}
         recoverable={recoverable} generation={generation} running={!!running}
         onSelectSnapshot={selectSnapshot} onClearSnapshot={() => setSnapshot(undefined)}
@@ -549,7 +540,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
     </div>
     <section className="query-output" aria-label={t('查询结果')}>
       {page && <div className="result-heading" ref={resultHeading} tabIndex={-1} aria-label={t('查询完成')}>
-        <strong>{t('结果行数 {0}', page.rows.length)}</strong>
+        <strong>{page.truncated ? t('预览行数 {0}', page.rows.length) : t('结果行数 {0}', page.rows.length)}</strong>
         <span>{page.elapsed_ms} ms</span>
         <code className="result-metrics" title={page.model_revision}>{t('版本 {0}', page.model_revision.slice(0, 10))}</code>
       </div>}
@@ -580,7 +571,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
           title={t('按相同语句和模型版本重新读取数据源并导出 Arrow')} onClick={() => void run('export')}><Download size={15} />{t('重新执行并导出')}</button>}
       </div>
       </div>
-      {page?.truncated && <p className="notice query-notice">{t('仅显示前 {0} 行。{1}', page.rows.length, page.snapshot_complete ? t('本次执行的完整结果可下载。') : t('可在运行前勾选保留完整结果。'))}</p>}
+      {page?.truncated && <p className="notice query-notice">{previewNotice(page, canExport)}</p>}
       {result && !result.statement && <p className="notice query-notice">{t('已取回原查询结果。重新运行时请在编辑器输入语句。')}</p>}
       {page && page.model_revision !== revision && <p className="notice query-notice">{t('当前预览来自旧模型版本。重新执行会使用当前生效版本。')}</p>}
       <div id={id + '-result-view'} className={'result-panel result-' + view} role="tabpanel" aria-labelledby={id + '-result-tab-' + view}
@@ -609,10 +600,11 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
             {output.canvas.additions > 0 && t('，已追加 {0} 次查询', output.canvas.additions)}
             。{output.canvas.lastIncluded !== result?.requestId && t('本次执行未向画布加入图元素。')}{t('表格和原始响应显示最近一次执行。重跑原查询会重建起始画布。')}
           </p>}
-          <GraphExplorer key={canvas.requestId} ref={explorer} id={id} page={canvas.page}
+          {service ? <GraphExplorer key={canvas.requestId} ref={explorer} id={id} page={canvas.page}
             schema={schema?.revision === canvas.page.model_revision ? schema.data : undefined} activeRevision={revision}
             timeout={canvas.statement?.timeout_ms} busy={!!running || !!pending} reload={refresh}
             rerun={canvas.statement ? () => void run('query', 'replay') : undefined} />
+            : <p className="empty" role="status">{t('读取运行配置后即可使用结果画布。')}</p>}
         </div>}
         {view === 'graph' && !canvas && (page ? <p className="empty">{page.graph.truncated ? t('图元素超过预览上限，请缩小查询范围。') : t('当前结果没有可绘制的图元素。')}</p>
           : <div className="empty empty-with-starters"><p>{t('运行查询后可在这里查看图元素。')}</p>{samples}</div>)}
@@ -622,7 +614,7 @@ export function Query({ id, actor, revision, draftPending, refresh, editSchema, 
             <tbody>{page.rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>
               <code className={cell === null ? 'null-cell' : ''}>{cell ?? 'null'}</code></td>)}</tr>)}</tbody>
           </table></div>
-          {!page.rows.length && <p className="empty">{t('查询未返回行')}</p>}
+          {!page.rows.length && !page.truncated && <p className="empty">{t('查询未返回行')}</p>}
         </> : <div className="empty empty-with-starters"><p>{t('运行查询后可在这里查看结果。')}</p>{samples}</div>)}
         {view === 'raw' && (page ? <RawResponse page={page} />
           : <p className="empty">{t('运行查询后可在这里查看原始响应。')}</p>)}

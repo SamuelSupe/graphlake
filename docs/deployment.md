@@ -45,9 +45,17 @@ Run `auth init` once per catalog. Keep the existing credentials when migrating a
 
 The service listens on loopback. For remote browser access, use an SSH tunnel (`ssh -N -L 7337:127.0.0.1:7337 graph-host`) or configure an HTTPS reverse proxy. Set `--public-url` to the exact browser origin. The [service and client reference](../deploy/README.md) covers proxy configuration, Bolt, Gremlin, and role-based service accounts.
 
+## Optional runtime limits
+
+`graphlake` and `graphlake-admin` read `--runtime-config FILE` once at startup. Start with the [example YAML](../deploy/runtime.example.yaml) and keep only the fields you want to override. Omitting the file preserves the default behavior. Unknown fields and out-of-range values prevent startup.
+
+For the systemd service, store the file outside the catalog at `/etc/graphlake/runtime.yaml`. Give the service user read access to the file and traversal access to its parent directory. Set `GRAPHLAKE_RUNTIME_CONFIG=/etc/graphlake/runtime.yaml` in `/etc/graphlake/graphlake.env` for both the main service and the scheduled backup service. Restart GraphLake. Use the same file on Workers, standby sites and manual `graphlake-admin` backup and restore commands. Explicit `--runtime-config FILE` takes precedence over this variable and goes before `worker` or `backup`. After subsequent YAML changes, restart the service and reload the browser.
+
+See [service limits](admin-limits.zh-CN.md) for previews, browsing, canvas size and cluster bounds, [engine limits](engine-limits.zh-CN.md) for traversal depth and low-memory execution, and [local tables](local-tables.zh-CN.md) for sync concurrency and history. [Business tasks and investigation rules](security-tasks.md) are versioned with each model.
+
 ## Distributed deployment and failover
 
-Run Workers on private endpoints and configure the Coordinator with the cluster YAML. All nodes should use the same GraphLake build. Each Worker needs the published model, source credentials, and access to the referenced data. A Worker reads relative file paths under its own `--source-dir`; filesystem local-table replicas need the same absolute paths.
+Run Workers on private endpoints and configure the Coordinator with the cluster YAML. Use the same GraphLake build and runtime limits on every Coordinator and Worker. Place `--runtime-config FILE` before the `worker` subcommand. The cluster YAML still specifies the actual Worker endpoints and partition count. Each Worker needs the published model, source credentials, and access to the referenced data. A Worker reads relative file paths under its own `--source-dir`; filesystem local-table replicas need the same absolute paths.
 
 For shared S3 storage, set `GRAPHLAKE_CLUSTER_S3_BACKEND=opendal` in the environment of Coordinators, Workers, and backup and restore commands to opt in to OpenDAL. The default is `object_store`. To switch back, remove the variable or set it to `object_store` and restart those processes against the same bucket, prefix, and etcd cluster. [S3 backend settings](../deploy/cluster.md)
 
@@ -61,6 +69,8 @@ For Coordinator failover, provision an etcd quorum and S3-compatible shared cont
 - Prepare a fresh target namespace, an empty PostgreSQL database when the manifest includes one, and the read-only off-site backup inbox. Open the target's HTTPS `/recovery` page, choose a checkpoint, follow import progress, and run acceptance. Cutover is permitted after the expected query succeeds and the actual HTTPS business endpoint is ready. [Restore configuration and manifest format](../deploy/cluster.md#绑定恢复点并开放入口)
 
 ## Upgrade and rollback
+
+When upgrading from v1.1.12, leave the runtime file unset for the first rollout. Existing models need no conversion. Wait until all processes run v1.1.13 before enabling new task definitions, delete markers or runtime settings. Save the active runtime file with your deployment configuration. Older binaries cannot read the new options, so restore the previous environment and model revisions on rollback. See [task validation and report reuse](security-tasks.md) before republishing an investigation model.
 
 Keep the previous archive and the existing `/opt/graphlake/current` target. Back up the complete catalog directory, credentials, and any externally stored datasets before installation.
 
@@ -87,7 +97,7 @@ docker compose -f tests/production-compose.yml down -v
 On Debian 12, install Rust 1.95 or later, a native C/C++ toolchain, binutils, LLD, Git, and Node.js 24. From a clean checkout, run:
 
 ```sh
-RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.12 dist
+RUSTFLAGS="-C link-arg=-fuse-ld=lld" sh deploy/package.sh v1.1.13 dist
 ```
 
 Build natively on each target architecture. For cross-compilation, install the corresponding Rust target, Debian 12 target system libraries and cross linker, then set `GRAPHLAKE_BUILD_TARGET` to `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. The script checks the architecture, embedded source version, and glibc baseline and writes an accompanying source archive and checksums.

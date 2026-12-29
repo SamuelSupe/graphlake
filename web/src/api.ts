@@ -28,6 +28,7 @@ export type Finding = { kind: string; values: Record<string, string | null>; evi
 export type ImpactCase = {
   id: string; task: string; tenant_id: string; parameters: Record<string, unknown>;
   status: 'passed' | 'failed' | 'inconclusive' | 'not_covered';
+  baseline_inapplicable?: string;
   baseline_matches: boolean | null; candidate_matches: boolean | null;
   baseline_subject: string | null; candidate_subject: string | null;
   baseline_findings: number | null; candidate_findings: number | null;

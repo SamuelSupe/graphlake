@@ -53,7 +53,7 @@ test('model canvas has room for long labels at phone, split pane, and desktop wi
     }
   }
 });
-import { focusNeighborhood, graphCaption, graphLabel, maxElements, mergePage, removeElement, visibleGraphElements } from '../src/graphExploration.ts';
+import { appendGraph, focusNeighborhood, graphCaption, graphLabel, maxElements, mergePage, removeElement, visibleGraphElements } from '../src/graphExploration.ts';
 
 test('path-only steps connect vertices and yield to a returned edge', () => {
   const from = { id: 'from', kind: 'node' };
@@ -67,6 +67,19 @@ test('path-only steps connect vertices and yield to a returned edge', () => {
   assert.deepEqual(merged.edges.map(link => link.element), [edge]);
   const layered = positions(merged, 'layered');
   assert.ok(layered.get(from.id).x < layered.get(to.id).x);
+});
+
+test('configured canvas limits preserve complete edges and select a lower-cost layout', () => {
+  const a = { id: 'a', kind: 'node' }, b = { id: 'b', kind: 'node' }, c = { id: 'c', kind: 'node' };
+  const link = { id: 'ab', kind: 'edge', from: 'a', to: 'b' };
+  assert.equal(appendGraph([a, c], [b, link], 3), undefined);
+  assert.equal(appendGraph([a], [a, b, link], 3).length, 3);
+  const held = mergePage([a, c], a, [a, b, link], 3);
+  assert.equal(held.added, 0);
+  assert.equal(mergePage([a], a, held.remaining, 3).elements.length, 3);
+  const graph = scene([a, b, c, link], []);
+  assert.deepEqual(positions(graph, 'force', 2), positions(graph, 'radial'));
+  assert.notDeepEqual(positions(graph, 'force', 3), positions(graph, 'radial'));
 });
 
 test('a full canvas holds the edge with its missing endpoint and resumes after pruning', () => {

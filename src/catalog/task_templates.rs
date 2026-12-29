@@ -1,6 +1,7 @@
 use crate::BusinessTask;
 
-pub(super) struct Step {
+#[cfg_attr(not(feature = "admin"), allow(dead_code))]
+pub(crate) struct Step {
     pub kind: &'static str,
     pub pattern: &'static str,
     pub fields: &'static str,
@@ -8,7 +9,19 @@ pub(super) struct Step {
     pub snapshot: bool,
 }
 
-pub(super) fn anchor(task: BusinessTask) -> Step {
+impl Step {
+    // The built-in patterns use a colon only on node and relationship labels.
+    pub(crate) fn labels(&self) -> impl Iterator<Item = &'static str> {
+        self.pattern.split(':').skip(1).map(|part| {
+            part.split_once([')', ']'])
+                .expect("template label delimiter")
+                .0
+        })
+    }
+}
+
+#[cfg(feature = "admin")]
+pub(crate) fn anchor(task: BusinessTask) -> Step {
     match task {
         BusinessTask::OffboardedAccountExposure => Step {
             kind: "person",
@@ -27,7 +40,7 @@ pub(super) fn anchor(task: BusinessTask) -> Step {
     }
 }
 
-pub(super) fn steps(task: BusinessTask) -> &'static [Step] {
+pub(crate) fn steps(task: BusinessTask) -> &'static [Step] {
     match task {
         BusinessTask::OffboardedAccountExposure => OFFBOARDING,
         BusinessTask::AlertIdentityDeviceContext => ALERT_CONTEXT,

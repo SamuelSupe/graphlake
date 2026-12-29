@@ -1,10 +1,10 @@
 import { t } from './locale.ts';
 import type { FreshnessPolicy } from './api.ts';
 
-export function queryLimitErrors(timeout: string, freshness: FreshnessPolicy) {
+export function queryLimitErrors(timeout: string, freshness: FreshnessPolicy, maxTimeout = 60_000) {
   const invalidAge = (age?: number) => age !== undefined && !(Number.isInteger(age) && age >= 1 && age <= 2_592_000);
   return {
-    timeout: timeout !== '' && !(/^\d+$/.test(timeout) && Number(timeout) >= 1 && Number(timeout) <= 60_000),
+    timeout: timeout !== '' && !(/^\d+$/.test(timeout) && Number(timeout) >= 1 && Number(timeout) <= maxTimeout),
     max_observation_age_seconds: invalidAge(freshness.max_observation_age_seconds),
     max_reconciliation_age_seconds: invalidAge(freshness.max_reconciliation_age_seconds),
   };

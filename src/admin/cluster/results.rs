@@ -9,6 +9,33 @@ use super::*;
 use crate::admin::access::AuditModel;
 
 impl Coordinator {
+    // A retained result may predate a configuration change. Re-slicing would
+    // break the saved graph cursors and the matching preview Arrow download.
+    async fn saved_page(&self, id: Uuid, attempt: Uuid, index: Option<usize>) -> ApiResult<Value> {
+        let limits = crate::runtime::limits();
+        let (name, bytes) = match index {
+            Some(index) => (format!("graph-{index}.json"), GRAPH_PAGE_LIMIT),
+            None => ("preview.json".into(), limits.preview_bytes as u64),
+        };
+        let key = self.shared.objects.artifact(id, attempt, &name);
+        let object = self.shared.objects.get(&key).await.map_err(storage)?;
+        if object.meta.size > bytes {
+            return Err(expired());
+        }
+        let data: Value =
+            serde_json::from_slice(&object.bytes().await.map_err(storage)?).map_err(storage)?;
+        if data["rows"]
+            .as_array()
+            .is_some_and(|rows| rows.len() > limits.preview_rows)
+            || data["graph"]["elements"].as_array().is_some_and(|items| {
+                items.len() > limits.canvas_elements.min(limits.query.graph_page_elements)
+            })
+        {
+            return Err(expired());
+        }
+        Ok(data)
+    }
+
     pub(super) async fn result_freshness(
         &self,
         app: &App,
@@ -77,16 +104,7 @@ impl Coordinator {
         }
         if matches!(job.state, JobState::Done { completed_ms, .. } if now_ms().saturating_sub(completed_ms) < job.retention_ms())
         {
-            let key = self
-                .shared
-                .objects
-                .artifact(id, job.attempt, "preview.json");
-            let mut page: Value = self
-                .shared
-                .objects
-                .get_json(&key, JOB_LIMIT)
-                .await
-                .map_err(storage)?;
+            let mut page = self.saved_page(id, job.attempt, None).await?;
             for item in &mut inputs {
                 item.used(|path| {
                     page["sources"]
@@ -109,8 +127,7 @@ impl Coordinator {
             JobState::Done { completed_ms, .. } if now_ms().saturating_sub(*completed_ms) >= job.retention_ms() => return Err(expired()),
             JobState::Done { .. } if job.export => Json(json!({"ticket":id})).into_response(),
             JobState::Done { .. } => {
-                let key = self.shared.objects.artifact(id, job.attempt, "preview.json");
-                let data: Value = self.shared.objects.get_json(&key, JOB_LIMIT).await.map_err(storage)?;
+                let data = self.saved_page(id, job.attempt, None).await?;
                 Json(data).into_response()
             }
             JobState::Failed { code, message, status } => (
@@ -154,16 +171,7 @@ impl Coordinator {
         if index >= graph_pages {
             return Err(Error::not_found());
         }
-        let key =
-            self.shared
-                .objects
-                .artifact(id, saved.job.attempt, &format!("graph-{index}.json"));
-        let data: Value = self
-            .shared
-            .objects
-            .get_json(&key, GRAPH_PAGE_LIMIT)
-            .await
-            .map_err(storage)?;
+        let data = self.saved_page(id, saved.job.attempt, Some(index)).await?;
         Ok(Json(data).into_response())
     }
 

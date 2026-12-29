@@ -92,7 +92,7 @@ pub(super) fn definitions(app: &App, principal: &Principal, config: &Config) -> 
         ),
         (
             "list_tasks",
-            "List built-in investigations enabled for a published model, with parameter schemas and fixture validation.",
+            "List investigations enabled for a published model, with parameter schemas and fixture validation.",
             json!({"model":model}),
             vec!["model"],
             true,
@@ -101,7 +101,7 @@ pub(super) fn definitions(app: &App, principal: &Principal, config: &Config) -> 
             "run_task",
             "Run a fixed, evidence-backed investigation against the exact published model_revision. Use list_tasks to obtain the parameter schema. Check execution_status and limitations before using findings.",
             json!({"model":model,"model_revision":revision,
-                "task":{"type":"string","enum":["offboarded_account_exposure","alert_identity_device_context"]},
+                "task":{"type":"string","pattern":"^[A-Za-z_][A-Za-z0-9_]{0,127}$"},
                 "parameters":{"type":"object"}}),
             vec!["model", "model_revision", "task", "parameters"],
             true,
@@ -378,7 +378,7 @@ pub(super) async fn call(
             )?;
             let response = query::run(state, Path(arg.model), actor, Json(request)).await?;
             let status = response.status();
-            let bytes = axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024)
+            let bytes = axum::body::to_bytes(response.into_body(), super::response_budget("query"))
                 .await
                 .map_err(|_| Error::storage())?;
             let mut result: Value = serde_json::from_slice(&bytes).map_err(|_| Error::storage())?;
@@ -386,10 +386,11 @@ pub(super) async fn call(
                 return Ok((status, Json(result)).into_response());
             }
             let rows = result["rows"].as_array_mut().ok_or_else(Error::storage)?;
-            let extra = rows.len() > config.max_rows;
-            rows.truncate(config.max_rows);
+            let max_rows = config.max_rows.min(crate::runtime::limits().preview_rows);
+            let extra = rows.len() > max_rows;
+            rows.truncate(max_rows);
             Ok(Json(json!({"columns":result["columns"],"rows":result["rows"],"model_revision":result["model_revision"],
-                "sources":result["sources"],"freshness":result["freshness"],"csr_generation":result["csr_generation"],"elapsed_ms":result["elapsed_ms"],"truncated":extra || result["truncated"] == true,"max_rows":config.max_rows})).into_response())
+                "sources":result["sources"],"freshness":result["freshness"],"csr_generation":result["csr_generation"],"elapsed_ms":result["elapsed_ms"],"truncated":extra || result["truncated"] == true,"max_rows":max_rows})).into_response())
         }
         "validate_model" => {
             let arg: ValidateArg = parse(args)?;

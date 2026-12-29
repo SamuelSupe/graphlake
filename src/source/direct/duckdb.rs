@@ -115,11 +115,15 @@ impl Driver {
 
     #[cfg(feature = "admin")]
     pub(super) async fn browse(&self, namespace: Option<&str>) -> Result<Vec<String>> {
+        let limit = crate::source::browse_fetch_limit();
         let namespace = namespace.map(str::to_owned);
         self.run(move |connection| {
-            let mut statement = connection.prepare(if namespace.is_some() {
-                "SELECT table_name FROM information_schema.tables WHERE table_schema=? ORDER BY table_name LIMIT 2001"
-            } else { "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name LIMIT 2001" })?;
+            let sql = if namespace.is_some() {
+                format!("SELECT table_name FROM information_schema.tables WHERE table_schema=? ORDER BY table_name LIMIT {limit}")
+            } else {
+                format!("SELECT schema_name FROM information_schema.schemata ORDER BY schema_name LIMIT {limit}")
+            };
+            let mut statement = connection.prepare(&sql)?;
             let params = namespace.iter().map(String::as_str).collect::<Vec<_>>();
             Ok(statement.query_map(duckdb::params_from_iter(params), |row| row.get(0))?.collect::<duckdb::Result<_>>()?)
         }).await

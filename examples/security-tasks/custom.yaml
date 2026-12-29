@@ -1,0 +1,21 @@
+# Optional additions to model.yaml. Run prepare.py --custom to include the matching case.
+task_options:
+  max_window_days: 45
+  success_values: [success, SUCCESS]
+  failure_values: [failure, DENIED]
+  source_retention: "90 days"
+task_definitions:
+  device_users:
+    description: Accounts that used the device recorded in the alert during the event window.
+    anchor: Alert
+    parameters: {incident: alert_id}
+    steps:
+      - kind: device_activity
+        path:
+          - {edge: ALERT_DEVICE}
+          - {edge: USED_DEVICE, reverse: true}
+        event_time: r2.happened_at_ms
+        fields: {account: n2.account_id, device: n1.device_id, time_ms: r2.happened_at_ms}
+        classify:
+          field: device
+          values: {laptop: laptop_activity}

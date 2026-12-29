@@ -24,8 +24,6 @@ use crate::{
 use parse::{Step, integer, parse_chain, parse_expr, text};
 use variants::{Kind, Tags};
 
-pub(crate) const MAX_REPEAT_ROUNDS: u64 = 256;
-
 const PATH: &str = "__graphlake_gremlin_path";
 const BULK: &str = "__graphlake_gremlin_bulk";
 
@@ -372,7 +370,11 @@ impl Traversers<'_> {
                 )
             {
                 self.dispatch(step, depth, early_limit)?;
-                ensure!(self.sql.len() <= 256 * 1024, "Gremlin plan exceeds 256 KiB");
+                let limit = crate::runtime::limits().engine.gremlin_max_plan_kib;
+                ensure!(
+                    self.sql.len() <= limit * 1024,
+                    "Gremlin plan exceeds {limit} KiB"
+                );
                 continue;
             }
             match (step.name, step.args.as_slice()) {
@@ -622,7 +624,11 @@ impl Traversers<'_> {
                 }
                 _ => bail!("unsupported Gremlin step or arguments: {}", step.name),
             }
-            ensure!(self.sql.len() <= 256 * 1024, "Gremlin plan exceeds 256 KiB");
+            let limit = crate::runtime::limits().engine.gremlin_max_plan_kib;
+            ensure!(
+                self.sql.len() <= limit * 1024,
+                "Gremlin plan exceeds {limit} KiB"
+            );
         }
         Ok(())
     }
@@ -1209,7 +1215,7 @@ mod tests {
     use super::*;
 
     fn test_catalog() -> Catalog {
-        Catalog::parse_at(
+        crate::ModelCatalog::parse_at(
             r#"
 graph: gremlin_unit
 sources:
@@ -1243,6 +1249,7 @@ edges:
             std::path::Path::new("test.yaml"),
         )
         .expect("valid test catalog")
+        .mapping
     }
 
     #[test]

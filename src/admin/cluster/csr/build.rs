@@ -489,7 +489,10 @@ pub(super) async fn build(
 ) -> Result<Manifest> {
     let mut state = scope.session().state();
     super::super::distributed::Distributed::configure(&mut state, scope.options.memory_bytes);
-    if scope.options.memory_bytes <= 64 * 1024 * 1024 {
+    if crate::runtime::limits()
+        .cluster
+        .low_memory(scope.options.memory_bytes)
+    {
         state.config_mut().options_mut().execution.batch_size =
             datafusion::config::ConfigNonZeroUsize::try_new(256)?;
         scope.runtime.disk_manager.set_max_spill_merge_fan_in(4);

@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,23 +78,23 @@ try {
       <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
-      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../runtime/">运行限制</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="当前位置">
             <ol><li><a href="../docs/">文档</a></li><li>使用指南</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="发行说明 · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>查询与探索</h1>
           <p class="lead">在控制台运行带参数的查询，切换结果视图，并沿关系逐跳探索。</p>
         </header>
         <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#run">选择已发布的模型</a></li><li><a href="#parameters">设置 Cypher 查询参数</a></li><li><a href="#views">切换查询结果视图</a></li><li><a href="#graph">展开一跳邻居</a></li><li><a href="#export">处理大结果集</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="run">
         <h2 id="run"><a href="#run">选择已发布的模型</a></h2>
-        
+
 <p>在<strong>图模型</strong>中点击已发布模型旁的<strong>查询</strong>，也可以打开模型后进入<strong>查询</strong>标签页。只有查询权限的用户可直接从顶部导航进入<strong>查询</strong>。本教程使用<a href="../model/">画布建模教程</a>中的 <code>Transfer demo</code>，也可以使用<a href="../first-model/">第一个图模型教程</a>发布的 <code>graph</code> 模型。</p>
 <p>首次运行前，<strong>图结构</strong>展示已发布模型的类型。点击<strong>快速试一试</strong>中的<strong>查看 Transfer 关系样例</strong>，即可在当前模型上运行显示的 Cypher。样例最多返回 25 行，切换到<strong>图</strong>查看转账关系。如果编辑器中的语句已改动，运行样例会保留你的语句。</p>
 <p>在<strong>运行查询</strong>旁选择 <strong>Cypher</strong>，将下面的语句粘贴到<strong>查询语句</strong>编辑器。路径 <code>p</code> 用于绘图，转出方、收款方和金额可在表格中核对。SQL 和 Gremlin 的用法见<a href="../query-recipes/">查询示例</a>。</p>
@@ -108,11 +108,11 @@ try {
 <span class="keyword">WHERE</span> a.id = $account_id
 <span class="keyword">RETURN</span> p, a.name <span class="keyword">AS</span> sender, b.name <span class="keyword">AS</span> recipient, t.amount <span class="keyword">AS</span> amount</code></pre>
   </div>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="parameters">
         <h2 id="parameters"><a href="#parameters">设置 Cypher 查询参数</a></h2>
-        
+
 <ol>
   <li>在编辑器下方打开<strong>Cypher 参数</strong>，粘贴下方的 JSON 对象。键名写 <code>account_id</code>，省略 <code>$</code>。样例的账户 ID 是 <code>Int64</code>，因此值 <code>1</code> 用数字填写。</li>
   <li>点击<strong>运行查询</strong>，切换到<strong>表格</strong>核对一行结果。Alice 向 Bob 转账 <code>12.25</code>。</li>
@@ -129,11 +129,11 @@ try {
 <p>遇到参数错误时，检查输入是否为 JSON 对象，键名是否用双引号包裹并与语句中 <code>$</code> 后的名称一致。参数框在选择 Cypher 后显示。<strong>查询范围</strong>用于图范围过滤条件与快照时间；<strong>高级选项</strong>用于超时、保留完整结果、新鲜度策略与已发布 CSR。<strong>超时（毫秒）</strong>留空时使用服务端默认值。</p>
 <figure><a class="screenshot" href="../../assets/zh/query-parameters.jpg?v=13dd7e01c0"><img src="../../assets/zh/query-parameters.jpg?v=13dd7e01c0" width="1512" height="805" alt="Cypher 参数 account_id 为 1，表格显示 Alice 向 Bob 转账 12.25" loading="lazy"></a><figcaption>在<strong>Cypher 参数</strong>中将 <code>account_id</code> 设为 <code>1</code>，再到<strong>表格</strong>中核对付款方、收款方和金额。</figcaption></figure>
 <p>其他错误码和复验方法见<a href="../troubleshoot/#query">查询报错排查</a>。</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="views">
         <h2 id="views"><a href="#views">切换查询结果视图</a></h2>
-        
+
 <p>通过结果区域上方的标签页查看查询结果或已发布的图结构。</p>
 <p>窄屏的模型页头直接提供有权访问的模型工作区入口。自动适配的结果图随窗口大小变化重新适配，手动调整的缩放和平移则保留，可通过<strong>适配结果图</strong>或<strong>重置视图</strong>恢复自动适配。</p>
 <dl class="plain-list">
@@ -142,11 +142,11 @@ try {
   <dt>图结构（Graph schema）</dt><dd>查看已发布模型的节点标签、边类型、业务键和已映射属性。选中类型后点击<strong>查看节点样例</strong>或<strong>查看关系样例</strong>，可查询最多 25 行，编辑器中的原语句保留。展开结果上方的<strong>查看本次执行的语句</strong>即可核对实际执行的 Cypher。</dd>
   <dt>原始响应（Raw response）</dt><dd>查看最近一次查询返回的 JSON。展开结果下方的<strong>执行详情</strong>，可核对模型版本和数据源版本。</dd>
 </dl>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="graph">
         <h2 id="graph"><a href="#graph">展开一跳邻居</a></h2>
-        
+
 <ol>
   <li>将 <code>account_id</code> 设为 <code>1</code> 并运行查询，切换到<strong>图</strong>。选择业务键为 <code>2</code> 的 <code>Account</code> 节点，属性面板会显示名称 Bob。</li>
   <li>在节点属性面板点开<strong>展开筛选</strong>（Expansion filters），<strong>方向</strong>选<strong>出边</strong>（Outgoing），<strong>边类型</strong>选 <code>Transfer</code>。要沿指向当前节点的边探索，选择<strong>入边</strong>（Incoming）。要查两个方向，选择<strong>双向</strong>（Both directions）。选定有已映射属性的边类型后，还可以添加属性条件。</li>
@@ -154,15 +154,15 @@ try {
 </ol>
 <p>每次展开查找选中节点的一跳邻居。若还有匹配项，点击<strong>加载下一页</strong>可为同一节点加入下一批。要向外再走一跳，请选中新加入的节点再展开。<strong>表格</strong>和<strong>原始响应</strong>读取的是查询执行结果。模型版本切换后，重新运行查询再继续探索。</p>
 <figure><a class="screenshot" href="../../assets/zh/query-neighbors.jpg?v=914f070b90"><img src="../../assets/zh/query-neighbors.jpg?v=914f070b90" width="1512" height="805" alt="结果图显示 Alice 到 Bob 再到 Carol 的路径，已选中 Bob，展开筛选设为出边和 Transfer" loading="lazy"></a><figcaption>沿 Bob 的 <code>Transfer</code> 出边展开后，画布中新增了 Carol。原始查询的结果仍为一行。</figcaption></figure>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="export">
         <h2 id="export"><a href="#export">处理大结果集</a></h2>
-        
+
 <p>工作台显示有界预览。无需继续的查询可以取消。需要完整结果时，使用具备查询和导出权限的账号运行前打开<strong>高级选项 → 保留完整结果</strong>，下载 Arrow IPC。重新执行并导出会再次读取来源。导出票据有效期为 60 秒，只能领取一次。开始下载后，连续 60 秒无进展会释放下载槽。探索大图时使用过滤条件、跳数限制与资源限制。</p>
-<p>应用可使用 HTTP、Bolt、Gremlin WebSocket、CLI 或嵌入式 Rust。更多信息见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/reference.zh-CN.md#查询语义与资源控制">查询语义与协议</a>和<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/reference.zh-CN.md#整图算法">整图算法</a>，包括最短路径、PageRank、社区发现等。</p>
+<p>应用可使用 HTTP、Bolt、Gremlin WebSocket、CLI 或嵌入式 Rust。更多信息见<a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/docs/reference.zh-CN.md#查询语义与资源控制">查询语义与协议</a>和<a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/docs/reference.zh-CN.md#整图算法">整图算法</a>，包括最短路径、PageRank、社区发现等。</p>
 <p>查看可运行的最短路径、PageRank 和连通分量示例，参见<a href="../algorithms/">图算法与 CSR</a>。</p>
-        
+
       </section>
         <nav class="pagination" aria-label="文档导航">
           <a class="previous" href="../model/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>建立图模型</span></a>
@@ -171,6 +171,6 @@ try {
       </main>
       <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#run">选择已发布的模型</a></li><li><a href="#parameters">设置 Cypher 查询参数</a></li><li><a href="#views">切换查询结果视图</a></li><li><a href="#graph">展开一跳邻居</a></li><li><a href="#export">处理大结果集</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">发行说明 · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

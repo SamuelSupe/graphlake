@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,30 +78,30 @@ try {
       <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
-      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="./" aria-current="page">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../runtime/">Runtime limits</a></li><li><a href="./" aria-current="page">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="Breadcrumb">
             <ol><li><a href="../docs/">Docs</a></li><li>Operations</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="Release notes · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>Install a cluster</h1>
           <p class="lead">Deploy a Coordinator and Workers, verify distributed queries, then extend the same setup to a multi-host cluster with failover.</p>
         </header>
         <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#prepare">1. Prepare the hosts</a></li><li><a href="#configure">2. Configure a single-host cluster</a></li><li><a href="#start">3. Start the Workers and Coordinator</a></li><li><a href="#production">4. Move to multiple hosts</a></li><li><a href="#failover">5. Enable Coordinator failover</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="prepare">
         <h2 id="prepare"><a href="#prepare">1. Prepare the hosts</a></h2>
-        
+
 <p>The Coordinator serves the console, publishes models, and routes supported HTTP query, preview, and export work to Workers. Bolt and Gremlin driver sessions run on the Coordinator. Workers fetch the published model and read its sources, so give both roles access to the same source data and credentials.</p>
 <p>For a first deployment, use a Debian 12 host with systemd and an etcd v3 HTTP/JSON gateway listening on <code>127.0.0.1:2379</code>. Follow the download and service installation sections of <a href="../install/">Install on Linux</a> on each host. Complete package extraction and unit installation before proceeding to the cluster startup below. Use the same GraphLake build on every node.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="configure">
         <h2 id="configure"><a href="#configure">2. Configure a single-host cluster</a></h2>
-        
+
 <p>Save the following as <code>cluster.yaml</code>. This example uses two loopback Workers and a private local storage directory. The Coordinator uses ports <code>7337</code> for the workbench and <code>7338</code> for process status.</p>
 <div class="code-block">
     <div class="code-head">
@@ -136,11 +136,11 @@ sudo chown root:root /etc/graphlake/graphlake.env
 sudo chmod 0600 /etc/graphlake/graphlake.env
 sudoedit /etc/graphlake/graphlake.env</code></pre>
   </div>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="start">
         <h2 id="start"><a href="#start">3. Start the Workers and Coordinator</a></h2>
-        
+
 <p>Save the Worker template as <code>/etc/systemd/system/graphlake-worker@.service</code>. The instance name selects the loopback port. Keep source files under the catalog path in the example or change <code>--source-dir</code> to match your mount.</p>
 <div class="code-block">
     <div class="code-head">
@@ -194,11 +194,11 @@ curl -fsS http://127.0.0.1:7337/readyz
 curl -fsS http://127.0.0.1:7338/status</code></pre>
   </div>
 <p>Open the workbench at <code>http://127.0.0.1:7337/</code>, using an SSH tunnel for remote access. <a href="../model/">Publish a model</a>, check it in <strong>Runtime Settings → Health Checks</strong>, and run a query with a known result. For queries that use distributed stages, inspect <code>distributed</code> in the raw response for participating Workers and stage counts. A small canary can pass even when its plan runs on one Worker.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="production">
         <h2 id="production"><a href="#production">4. Move to multiple hosts</a></h2>
-        
+
 <p>Use synchronized clocks, an etcd cluster with quorum, and an S3-compatible bucket with a dedicated prefix. Deploy the same cluster configuration on each node. Give the service account access to that bucket prefix, and use read-only credentials for mapped source data. Use shared object storage for Parquet or mount the same files on every node that reads them.</p>
 <div class="code-block">
     <div class="code-head">
@@ -223,12 +223,12 @@ workers:
   </div>
 <p>Replace the example addresses and storage prefix. List up to three members of the same etcd cluster. The cluster CA file must trust the private TLS endpoints. Each node's <code>identity_file</code> is a PEM certificate and private key at the configured path, readable by the service account.</p>
 <p>Start one Worker instance per host. Its listener stays on IPv4 loopback. Put an mTLS reverse proxy in front of each Worker, verify client certificates, and forward only <code>/internal/v1/jobs</code>, <code>/internal/v1/stages</code>, <code>/internal/v1/csr</code>, <code>/internal/v1/identity</code>, and <code>/internal/v1/readiness/{model}/{revision}</code>. The <code>workers</code> entries name these private proxies. Confirm access to etcd, shared storage, and mapped sources on every host.</p>
-<p>Set <code>distributed_partitions</code> from 2 to 8 for eligible distributed query stages, or 0 to dispatch each query to one Worker. Review the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/cluster.md#单条查询跨节点执行">query execution and memory reference</a> before tuning.</p>
-        
+<p>With the default <a href="../runtime/">runtime limits</a>, set <code>distributed_partitions</code> from 2 to 8 for eligible distributed query stages, or 0 to dispatch each query to one Worker. To adjust the permitted range, set <code>distributed_min_partitions</code> and <code>distributed_max_partitions</code> on every node. Review the <a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/deploy/cluster.md#单条查询跨节点执行">query execution and memory reference</a> before tuning.</p>
+
       </section>
       <section class="doc-section" aria-labelledby="failover">
         <h2 id="failover"><a href="#failover">5. Enable Coordinator failover</a></h2>
-        
+
 <p>Give the two Coordinator hosts the same build, cluster namespace, and bootstrap catalog, including the same administrator password hash. Add these flags to both Coordinator service commands. Set the public URL to the actual HTTPS origin used by the browser.</p>
 <div class="code-block">
     <div class="code-head">
@@ -238,17 +238,17 @@ workers:
     </div>
     <pre tabindex="0"><code>--coordinator-failover --public-url https://graphlake.example</code></pre>
   </div>
-<p>Start one Coordinator and wait for initial import to complete, then start the standby. Use a TLS ingress that forwards to the private Coordinator listeners and routes HTTP to the instance passing <code>/coordinator/active</code>. The packaged <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/haproxy.cfg">HAProxy configuration</a> shows HTTPS, Gremlin WebSocket, Bolt handshake, and recovery routing. Enable and test the Bolt listener only if clients use Bolt.</p>
-<p>From the client endpoint, verify HTTPS readiness and a known-result query. In a controlled failover drill, stop the active Coordinator and verify the standby becomes active, then repeat the same query and reconnect each enabled driver. Observe both nodes through their private status ports. Follow the <a href="../upgrade/">upgrade and rollback guide</a> for Worker order and the recovery checkpoint. See the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/cluster.md#冗余入口">redundant ingress reference</a> when deploying HAProxy and Keepalived together.</p>
-        
+<p>Start one Coordinator and wait for initial import to complete, then start the standby. Use a TLS ingress that forwards to the private Coordinator listeners and routes HTTP to the instance passing <code>/coordinator/active</code>. The packaged <a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/deploy/haproxy.cfg">HAProxy configuration</a> shows HTTPS, Gremlin WebSocket, Bolt handshake, and recovery routing. Enable and test the Bolt listener only if clients use Bolt.</p>
+<p>From the client endpoint, verify HTTPS readiness and a known-result query. In a controlled failover drill, stop the active Coordinator and verify the standby becomes active, then repeat the same query and reconnect each enabled driver. Observe both nodes through their private status ports. Follow the <a href="../upgrade/">upgrade and rollback guide</a> for Worker order and the recovery checkpoint. See the <a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/deploy/cluster.md#冗余入口">redundant ingress reference</a> when deploying HAProxy and Keepalived together.</p>
+
       </section>
         <nav class="pagination" aria-label="Docs navigation">
-          <a class="previous" href="../deploy/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Deploy and operate</span></a>
+          <a class="previous" href="../runtime/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Runtime limits</span></a>
           <a class="next" href="../upgrade/"><small>Next</small><span>Upgrade and roll back<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span></a>
         </nav>
       </main>
       <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#prepare">1. Prepare the hosts</a></li><li><a href="#configure">2. Configure a single-host cluster</a></li><li><a href="#start">3. Start the Workers and Coordinator</a></li><li><a href="#production">4. Move to multiple hosts</a></li><li><a href="#failover">5. Enable Coordinator failover</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">Release notes · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

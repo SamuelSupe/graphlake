@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,34 +78,34 @@ try {
       <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
-      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../runtime/">Runtime limits</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="Breadcrumb">
             <ol><li><a href="../docs/">Docs</a></li><li>Guides</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="Release notes · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>Local tables</h1>
           <p class="lead">Create a Parquet copy from an external table, set full or incremental refresh, and track sync jobs in the console.</p>
         </header>
         <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#load">Create and load a local table</a></li><li><a href="#refresh">Configure full or incremental refresh</a></li><li><a href="#status">Check sync status and load history</a></li><li><a href="#use-copy">Use the local copy in the graph</a></li><li><a href="#recovery">Maintain the snapshot</a></li><li><a href="#managed">Use shared managed snapshots in HA</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="load">
         <h2 id="load"><a href="#load">Create and load a local table</a></h2>
-        
+
 <ol>
   <li>As an administrator, <a href="../sources/">add the source and save the model draft</a>. In the saved model, open <strong>Data Sources → Local tables and sync</strong>. From the canvas, use <strong>Browse model → Local tables</strong>.</li>
   <li>Select <strong>Create local table</strong> and enter a name. Under <strong>External source table</strong>, browse to the source, choose the table, and select <strong>Use this table</strong>.</li>
   <li>In <strong>Columns and primary key</strong>, keep every field used by the model’s keys, endpoints, and properties. For the SQLite sample, name the copy <code>accounts_local</code>, choose <code>ledger.accounts</code>, and keep <code>id</code>, <code>name</code>, and <code>updated_seq</code>.</li>
   <li>Set the refresh method below. Leave <strong>Load immediately</strong> checked and select <strong>Create local table</strong> to start the first load in the background. If you clear it, select <strong>Load copy</strong> on the table card later.</li>
 </ol>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="refresh">
         <h2 id="refresh"><a href="#refresh">Configure full or incremental refresh</a></h2>
-        
+
 <dl class="plain-list">
   <dt>Full replacement</dt><dd>Select <strong>Full replacement</strong> under <strong>Refresh method</strong>. Each load reads the selected columns across the source table and replaces the copy after success. This captures physical deletes and primary-key changes.</dd>
   <dt>Incremental refresh</dt><dd>While creating the table, tick the <strong>Primary key</strong> checkbox beside each key column and select <strong>Incremental refresh</strong>. Choose a non-null integer, date, or timestamp in <strong>Watermark column</strong>. For the sample, use <code>id</code> as the key and <code>updated_seq</code> as the watermark.</dd>
@@ -113,16 +113,17 @@ try {
 </dl>
 <p>The first load reads the full source table, including when the configured method is incremental. Later incremental loads reread the committed watermark boundary and merge by key. The key must be stable, unique, and non-null. Advance the watermark on every insert or update. Use a full reconciliation for physical deletes and changes outside the lookback window.</p>
 <p>While creating an incremental table, you can set a <strong>Lookback window</strong> in the watermark column’s units to reread earlier rows. If the source records deletions in a non-null boolean or integer column, select it under <strong>Soft-delete column</strong> to remove the matching keys during incremental refresh.</p>
+<p>Leave <strong>Delete value</strong> blank to remove rows marked <code>true</code> or any nonzero integer. If <code>1</code> means active and <code>2</code> means deleted, enter <code>2</code> for <code>deleted_value</code>. Full loads, incremental merges, and reconciliations then remove only rows marked <code>2</code> from the local copy. The source stays unchanged.</p>
 <p>On an existing table, <strong>Refresh settings → Save settings</strong> changes the method, intervals, or timeout for the next run. A table needs a key and watermark set at creation to offer incremental mode. Create a new table to change the source, selected columns, key, or watermark. To run a one-off full load, select <strong>More actions → Run full load</strong>. <strong>Sync now</strong> uses the configured refresh method.</p>
 <figure><a class="screenshot" href="../assets/local-sync-settings.jpg?v=cde32945c7"><img src="../assets/local-sync-settings.jpg?v=cde32945c7" width="740" height="805" alt="Create local table form with id as the primary key and updated_seq as the watermark" loading="lazy"></a><figcaption>Keep the three source columns. Select <code>id</code> as the <strong>Primary key</strong> and <code>updated_seq</code> as the <strong>Watermark column</strong>.</figcaption></figure>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="status">
         <h2 id="status"><a href="#status">Check sync status and load history</a></h2>
-        
+
 <p>Open <strong>Local tables and sync</strong> for the selected model and find the table by name or source. The table card shows the latest job status, rows from the latest successful load, refresh policy, next refresh, and last full reconciliation. The <strong>Copy ready</strong> count tracks tables with a usable snapshot.</p>
 <figure><a class="screenshot" href="../assets/local-tables.jpg?v=aa4e54b03f"><img src="../assets/local-tables.jpg?v=aa4e54b03f" width="1512" height="805" alt="The transfers_local copy has four rows and a full refresh scheduled every hour" loading="lazy"></a><figcaption>The <code>transfers_local</code> card shows the last successful row count and the next refresh. Open <strong>Load history</strong> to inspect individual runs.</figcaption></figure>
-<p>Select <strong>Load history</strong> on the table card for the last 20 runs. Each entry shows the mode, trigger, status, duration, and row counts. <strong>Rows read</strong> can include rows at the watermark boundary. <strong>Total after commit</strong> is the size of the resulting copy. If a run fails, read the error on the card or in history and follow the <a href="../troubleshoot/#sync">sync troubleshooting steps</a>.</p>
+<p>Select <strong>Load history</strong> on the table card. By default each table keeps up to 20 runs. The <code>sync_history</code> limit is configurable, and older entries may be trimmed to fit the metadata budget. Each entry shows the mode, trigger, status, duration, and row counts. <strong>Rows read</strong> can include rows at the watermark boundary. <strong>Total after commit</strong> is the size of the resulting copy. If a run fails, read the error on the card or in history and follow the <a href="../troubleshoot/#sync">sync troubleshooting steps</a>.</p>
 <details class="example-details"><summary>Try an incremental update with the SQLite sample</summary>
 <p>After the first load shows three rows, run this command on the sample database. Select <strong>Sync now</strong> on <code>accounts_local</code> and open <strong>Load history</strong>. With the default lookback of zero, two rows are read (watermarks <code>3</code> and <code>4</code>), and the copy has three rows after commit.</p>
 <div class="code-block">
@@ -136,23 +137,23 @@ try {
   </div>
 </details>
 <figure><a class="screenshot" href="../assets/local-sync-history.jpg?v=7dc1576d50"><img src="../assets/local-sync-history.jpg?v=7dc1576d50" width="740" height="805" alt="Load history for accounts_local with two full loads and one incremental load" loading="lazy"></a><figcaption>The incremental load read two rows and committed three. The next full load picked up a deletion, leaving two rows.</figcaption></figure>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="use-copy">
         <h2 id="use-copy"><a href="#use-copy">Use the local copy in the graph</a></h2>
-        
+
 <p>Once a copy is ready, select <strong>More actions → Add as model data source</strong> and pick <code>local_&lt;name&gt;.data</code> in a node or edge mapping. To replace mappings already using that exact external table, choose <strong>Switch mappings to local copy</strong>. Check the mapped columns, save the draft, validate it, and publish the model to direct queries to the copy.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="recovery">
         <h2 id="recovery"><a href="#recovery">Maintain the snapshot</a></h2>
-        
-<p>A failed load before publication leaves the prior committed copy available. For filesystem replicas, back up the entire catalog including <code>.graphlake-local/</code> while the standalone service is stopped. Workers reading filesystem replicas need the same absolute path. See the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/local-tables.zh-CN.md">local tables reference</a> for recovery, storage, and concurrency limits.</p>
-        
+
+<p>A failed load before publication leaves the prior committed copy available. For filesystem replicas, back up the entire catalog including <code>.graphlake-local/</code> while the standalone service is stopped. Workers reading filesystem replicas need the same absolute path. See the <a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/docs/local-tables.zh-CN.md">local tables reference</a> for recovery, storage, and concurrency limits.</p>
+
       </section>
       <section class="doc-section" aria-labelledby="managed">
         <h2 id="managed"><a href="#managed">Use shared managed snapshots in HA</a></h2>
-        
+
 <p>In a <a href="../cluster/">cluster with Coordinator failover</a>, enable managed local tables in the shared cluster configuration. The Coordinators and Workers use the same etcd namespace and S3-compatible storage prefix. This lets Workers read managed snapshots from object storage.</p>
 <div class="code-block">
     <div class="code-head">
@@ -165,7 +166,7 @@ local_snapshot_retention_seconds: 86400
 local_snapshot_gc_grace_seconds: 300</code></pre>
   </div>
 <p>Create and load a new managed table, then switch the model to the <code>local-table://&lt;table UUID&gt;</code> reference and publish. Existing mappings can keep reading their file-backed copies during the transition. GraphLake reclaims eligible old generations and retains snapshots held by active queries or backups. If a committed manifest still contains the schema, a full refresh can rebuild missing old Parquet files from the source. Incremental refresh needs the prior snapshot. Keep a control backup and its matching <code>local-&lt;id&gt;</code> directory together. Cancellation and timeouts keep a managed sync slot occupied until background work actually finishes. Apply bucket lifecycle rules to incomplete uploads and noncurrent object versions. Keep live object retention under GraphLake's control.</p>
-        
+
       </section>
         <nav class="pagination" aria-label="Docs navigation">
           <a class="previous" href="../algorithms/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Graph algorithms and CSR</span></a>
@@ -174,6 +175,6 @@ local_snapshot_gc_grace_seconds: 300</code></pre>
       </main>
       <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#load">Create and load a local table</a></li><li><a href="#refresh">Configure full or incremental refresh</a></li><li><a href="#status">Check sync status and load history</a></li><li><a href="#use-copy">Use the local copy in the graph</a></li><li><a href="#recovery">Maintain the snapshot</a></li><li><a href="#managed">Use shared managed snapshots in HA</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">Release notes · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

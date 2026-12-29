@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,46 +78,46 @@ try {
       <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
-      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../runtime/">运行限制</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="当前位置">
             <ol><li><a href="../docs/">文档</a></li><li>入门</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="发行说明 · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>核心概念</h1>
           <p class="lead">理解图模型如何映射数据、发布后何时生效，以及一次查询读取的是哪一份数据。</p>
         </header>
         <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#sources">来源、表与图模型</a></li><li><a href="#identity">键、端点和属性</a></li><li><a href="#versions">草稿、已发布版本与数据新鲜度</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="sources">
         <h2 id="sources"><a href="#sources">来源、表与图模型</a></h2>
-        
+
 <p><strong>数据源</strong>是 GraphLake 可读取的连接或文件集合。<strong>表</strong>是来源中具名的输入。<strong>图模型</strong>将一个或多个输入表中的行映射成节点和有向关系。</p>
 <p>例如，PostgreSQL 的账户表定义 <code>Account</code> 节点，Parquet 中的转账表定义 <code>Transfer</code> 边。边的来源列和目标列引用账户的业务键，把两份数据连接起来。</p>
 <p>需要直接查询时参见<a href="../sources/">连接数据</a>，需要定时刷新 Parquet 副本时参见<a href="../local-tables/">本地表与同步</a>。</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="identity">
         <h2 id="identity"><a href="#identity">键、端点和属性</a></h2>
-        
+
 <dl class="plain-list">
   <dt>节点标签</dt><dd>用于区分节点类型，例如 <code>Account</code>。业务键在同一标签内标识一个节点。</dd>
   <dt>关系类型</dt><dd>用于区分有向连接，例如 <code>Transfer</code>。起点和终点列按顺序对应两端节点的完整业务键。</dd>
   <dt>属性</dt><dd>用于展示、筛选和汇总的映射列，例如 <code>amount</code>。不同转账号能区分同一对账户间的多笔转账。</dd>
 </dl>
 <p>账号 ID 在各租户间重复时，使用 <code>[tenant_id, account_id]</code> 这样的复合键。边的两端都应包含租户列，类型也要一致。可在<a href="../first-model/">第一个图模型</a>中试用这套映射方法。</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="versions">
         <h2 id="versions"><a href="#versions">草稿、已发布版本与数据新鲜度</a></h2>
-        
+
 <p>草稿用于编辑和校验。发布后，客户端才能查询生效版本。响应会记录模型版本和来源信息。回退仅切换已发布的映射，源数据仍由来源系统管理。</p>
 <p>本地表读取最近成功发布的副本。CSR 索引对应构建时的图范围和来源状态。查询需要最新数据时，先核对本地表和 CSR 的新鲜度，再选择执行范围。</p>
 <p>发布步骤见<a href="../model/">建立图模型</a>，CSR 的使用见<a href="../algorithms/">图算法</a>。</p>
-        
+
       </section>
         <nav class="pagination" aria-label="文档导航">
           <a class="previous" href="../quickstart/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>快速开始</span></a>
@@ -126,6 +126,6 @@ try {
       </main>
       <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#sources">来源、表与图模型</a></li><li><a href="#identity">键、端点和属性</a></li><li><a href="#versions">草稿、已发布版本与数据新鲜度</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">发行说明 · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

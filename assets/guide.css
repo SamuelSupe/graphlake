@@ -209,6 +209,7 @@ body:has(.search-dialog[open]) { overflow: hidden; }
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
   gap: .3rem .65rem; border: 1px solid var(--line); padding: .68rem .85rem; border-radius: .45rem;
 }
+.downloads li:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .downloads a:first-child { font-weight: 620; }
 .downloads a + a { font-size: .82rem; }
 .pagination {

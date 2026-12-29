@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,23 +78,23 @@ try {
       <ul><li><a href="../clients/">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
-      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../runtime/">运行限制</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="当前位置">
             <ol><li><a href="../docs/">文档</a></li><li>入门</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="发行说明 · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>快速开始</h1>
           <p class="lead">用内置的 Parquet 数据运行第一条图查询，再到浏览器工作台查看转账关系。</p>
         </header>
         <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#generate">1. 生成示例数据</a></li><li><a href="#run">2. 运行 Cypher 查询</a></li><li><a href="#workbench">3. 打开工作台</a></li><li><a href="#explore">4. 探索转账关系</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="generate">
         <h2 id="generate"><a href="#generate">1. 生成示例数据</a></h2>
-        
+
 <p>安装 Git、Rust 1.95 或更高版本及 C/C++ 工具链。使用浏览器工作台还需 Node.js 24。内置示例会在临时 catalog 中生成三个账户、四笔转账和一份图映射。</p>
 <p>如果已安装 Linux 发行包，也能<a href="../first-model/">用包内二进制运行文件样例</a>。</p>
 <div class="code-block">
@@ -103,17 +103,17 @@ try {
       <button type="button" class="copy" data-copied="已复制" data-error="请手动复制" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></svg><span>复制</span></button>
       <span class="sr-only" role="status"></span>
     </div>
-    <pre tabindex="0"><code>git clone --branch v1.1.11 --depth 1 https://github.com/SamuelSupe/graphlake.git
+    <pre tabindex="0"><code>git clone --branch v1.1.13 --depth 1 https://github.com/SamuelSupe/graphlake.git
 cd graphlake
 demo_root=$(mktemp -d)
 demo_dir=&quot;$demo_root/catalog&quot;
 cargo run --locked --example demo -- &quot;$demo_dir&quot;</code></pre>
   </div>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="run">
         <h2 id="run"><a href="#run">2. 运行 Cypher 查询</a></h2>
-        
+
 <p>在同一终端中，查找租户 <code>1</code> 内从账户 <code>10</code> 出发、经过两笔转账可到达的账户。金额为各条匹配路径上最后一笔转账的总和。</p>
 <div class="code-block">
     <div class="code-head">
@@ -127,11 +127,11 @@ WHERE a.tenant_id = 1 AND a.account_id = 10
 RETURN c.account_id AS account, count(*) AS paths, sum(t.amount) AS amount&#39;</code></pre>
   </div>
 <p class="note"><strong>预期结果</strong> 目标账户 <code>30</code>，共 <code>2</code> 条路径，金额合计 <code>600</code>。</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="workbench">
         <h2 id="workbench"><a href="#workbench">3. 打开工作台</a></h2>
-        
+
 <p>构建网页、设置本地 <code>admin</code> 密码并启动服务。服务启动时会加载 catalog 中有效的模型。</p>
 <div class="code-block">
     <div class="code-head">
@@ -147,11 +147,11 @@ cargo run --locked --features admin --bin graphlake-admin -- \
   --catalog-dir &quot;$demo_dir&quot; --assets-dir web/dist</code></pre>
   </div>
 <p>访问 <a href="http://127.0.0.1:7337/">http://127.0.0.1:7337</a>，使用 <code>admin</code> 登录。从顶部导航进入<strong>图模型</strong>（Graph Models），按 <code>/</code> 搜索 <code>graph</code>，点击已发布模型旁的<strong>查询</strong>（Query）。</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="explore">
         <h2 id="explore"><a href="#explore">4. 探索转账关系</a></h2>
-        
+
 <p>选择 Cypher 并执行下方查询，切换到<strong>图</strong>（Graph）结果页签。选中节点或边即可查看属性。</p>
 <div class="code-block">
     <div class="code-head">
@@ -164,7 +164,7 @@ cargo run --locked --features admin --bin graphlake-admin -- \
   </div>
 <figure><a class="screenshot" href="../../assets/zh/workbench.jpg?v=e1d8266574"><img src="../../assets/zh/workbench.jpg?v=e1d8266574" width="1512" height="805" alt="Parquet 示例查询的结果图中有三个账户和四笔转账" loading="lazy"></a><figcaption>查询返回四笔转账。选中一条边即可查看转账金额。</figcaption></figure>
 <p>要查询自己的数据，可以继续<a href="../sources/">连接数据源</a>并<a href="../model/">发布图模型</a>。</p>
-        
+
       </section>
         <nav class="pagination" aria-label="文档导航">
           <a class="previous" href="../first-model/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>构建第一个图</span></a>
@@ -173,6 +173,6 @@ cargo run --locked --features admin --bin graphlake-admin -- \
       </main>
       <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#generate">1. 生成示例数据</a></li><li><a href="#run">2. 运行 Cypher 查询</a></li><li><a href="#workbench">3. 打开工作台</a></li><li><a href="#explore">4. 探索转账关系</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">发行说明 · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

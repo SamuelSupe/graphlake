@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,26 +78,26 @@ try {
       <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
-      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../runtime/">Runtime limits</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="Breadcrumb">
             <ol><li><a href="../docs/">Docs</a></li><li>Get started</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="Release notes · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>Install on Linux</h1>
           <p class="lead">Set up a standalone GraphLake service on Debian 12 or a compatible glibc-based Linux host with systemd.</p>
         </header>
         <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#download">1. Download and verify</a></li><li><a href="#install">2. Install the service</a></li><li><a href="#start">3. Initialize and start</a></li><li><a href="#open">4. Open the workbench</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="download">
         <h2 id="download"><a href="#download">1. Download and verify</a></h2>
-        
-<p>Use a host with <code>sudo</code> access and glibc 2.36 or newer. The <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">v1.1.11 release</a> includes the CLI, the admin service, the built workbench, and systemd assets. Download the archive and checksum matching <code>uname -m</code>.</p>
-<p>In GraphLake v1.1.11, switch between list and card views, search the model structure beside the canvas, and run sample queries generated from a published graph. Use the top navigation to switch between models and administration.</p>
-<ul class="downloads"><li><a href="https://github.com/SamuelSupe/graphlake/releases/download/v1.1.11/graphlake-v1.1.11-1ae4b67c7555-linux-x86_64.tar.gz">AMD64 <code>x86_64</code></a><a href="https://github.com/SamuelSupe/graphlake/releases/download/v1.1.11/graphlake-v1.1.11-1ae4b67c7555-linux-x86_64.tar.gz.sha256">SHA-256 checksum</a></li><li><a href="https://github.com/SamuelSupe/graphlake/releases/download/v1.1.11/graphlake-v1.1.11-1ae4b67c7555-linux-aarch64.tar.gz">ARM64 <code>aarch64</code></a><a href="https://github.com/SamuelSupe/graphlake/releases/download/v1.1.11/graphlake-v1.1.11-1ae4b67c7555-linux-aarch64.tar.gz.sha256">SHA-256 checksum</a></li></ul>
+
+<p>Use a host with <code>sudo</code> access and glibc 2.36 or newer. The <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">v1.1.13 release</a> includes the CLI, the admin service, the built workbench, and systemd assets. Download the archive and checksum matching <code>uname -m</code>.</p>
+<p>GraphLake v1.1.13 includes <code>runtime.example.yaml</code>. Keep the defaults for a first installation. You can then adjust <a href="../runtime/">runtime limits</a>, define business tasks in a model, and choose the exact value that marks a local row as deleted.</p>
+<ul class="downloads"><li><a href="https://github.com/SamuelSupe/graphlake/releases/download/v1.1.13/graphlake-v1.1.13-f785fbaf7b1b-linux-x86_64.tar.gz">AMD64 <code>x86_64</code></a><a href="https://github.com/SamuelSupe/graphlake/releases/download/v1.1.13/graphlake-v1.1.13-f785fbaf7b1b-linux-x86_64.tar.gz.sha256">SHA-256 checksum</a></li><li><a href="https://github.com/SamuelSupe/graphlake/releases/download/v1.1.13/graphlake-v1.1.13-f785fbaf7b1b-linux-aarch64.tar.gz">ARM64 <code>aarch64</code></a><a href="https://github.com/SamuelSupe/graphlake/releases/download/v1.1.13/graphlake-v1.1.13-f785fbaf7b1b-linux-aarch64.tar.gz.sha256">SHA-256 checksum</a></li><li><a href="https://github.com/SamuelSupe/graphlake/releases/download/v1.1.13/graphlake-v1.1.13-f785fbaf7b1b-source.tar.gz">Source archive</a><a href="https://github.com/SamuelSupe/graphlake/releases/download/v1.1.13/graphlake-v1.1.13-f785fbaf7b1b-source.tar.gz.sha256">SHA-256 checksum</a></li></ul>
 <p>Or use the following commands in a download directory. Continue after the checksum reports <code>OK</code>. Keep the same shell for the installation steps.</p>
 <div class="code-block">
     <div class="code-head">
@@ -106,17 +106,17 @@ try {
       <span class="sr-only" role="status"></span>
     </div>
     <pre tabindex="0"><code>uname -m
-artifact=graphlake-v1.1.11-1ae4b67c7555-linux-$(uname -m)
-base=https://github.com/SamuelSupe/graphlake/releases/download/v1.1.11
+artifact=graphlake-v1.1.13-f785fbaf7b1b-linux-$(uname -m)
+base=https://github.com/SamuelSupe/graphlake/releases/download/v1.1.13
 curl -fLO &quot;$base/$artifact.tar.gz&quot;
 curl -fLO &quot;$base/$artifact.tar.gz.sha256&quot;
 sha256sum -c &quot;$artifact.tar.gz.sha256&quot;</code></pre>
   </div>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="install">
         <h2 id="install"><a href="#install">2. Install the service</a></h2>
-        
+
 <p>Use these commands for a fresh installation. For an existing service, follow the <a href="../upgrade/">upgrade procedure</a> first. If you downloaded the files manually, set <code>artifact</code> to the archive filename without <code>.tar.gz</code> and verify the checksum before continuing. The release directory holds the binaries and UI. The catalog under <code>/var/lib/graphlake</code> holds models and service state.</p>
 <div class="code-block">
     <div class="code-head">
@@ -140,11 +140,11 @@ sudo mv -Tf /opt/graphlake/current.next /opt/graphlake/current
 sudo install -m 0644 /opt/graphlake/current/graphlake.service \
   /etc/systemd/system/graphlake.service</code></pre>
   </div>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="start">
         <h2 id="start"><a href="#start">3. Initialize and start</a></h2>
-        
+
 <p>Enter and confirm a password of 15–128 characters for <code>admin</code>. Initialize authentication once per catalog. Run both probes after starting the unit.</p>
 <div class="code-block">
     <div class="code-head">
@@ -160,11 +160,11 @@ curl -fsS http://127.0.0.1:7337/healthz
 curl -fsS http://127.0.0.1:7337/readyz</code></pre>
   </div>
 <p><code>/healthz</code> reports the running build. <code>/readyz</code> reports service readiness. If startup fails, inspect <code>sudo journalctl -u graphlake -n 80 --no-pager</code>.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="open">
         <h2 id="open"><a href="#open">4. Open the workbench</a></h2>
-        
+
 <p>Open <a href="http://127.0.0.1:7337/">http://127.0.0.1:7337</a> on the service host. From another machine, replace <code>graph-host</code> with your SSH host, run the tunnel below, and open the same URL on your computer.</p>
 <div class="code-block">
     <div class="code-head">
@@ -175,7 +175,7 @@ curl -fsS http://127.0.0.1:7337/readyz</code></pre>
     <pre tabindex="0"><code>ssh -N -L 7337:127.0.0.1:7337 graph-host</code></pre>
   </div>
 <p>Sign in as <code>admin</code>, then create a model and <a href="../sources/">add your first data source</a>. For shared access, see <a href="../deploy/">HTTPS and access control</a>.</p>
-        
+
       </section>
         <nav class="pagination" aria-label="Docs navigation">
           <a class="previous" href="../docs/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>GraphLake documentation</span></a>
@@ -184,6 +184,6 @@ curl -fsS http://127.0.0.1:7337/readyz</code></pre>
       </main>
       <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#download">1. Download and verify</a></li><li><a href="#install">2. Install the service</a></li><li><a href="#start">3. Initialize and start</a></li><li><a href="#open">4. Open the workbench</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">Release notes · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,24 +78,24 @@ try {
       <ul><li><a href="./" aria-current="page">开发者接入</a></li><li><a href="../access/">用户与权限</a></li><li><a href="../mcp/">连接 AI 客户端</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>运维</summary>
-      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
+      <ul><li><a href="../deploy/">部署与运维</a></li><li><a href="../runtime/">运行限制</a></li><li><a href="../cluster/">集群安装</a></li><li><a href="../upgrade/">版本升级与回滚</a></li><li><a href="../monitoring/">监控与排障</a></li><li><a href="../recovery/">备份与恢复</a></li><li><a href="../troubleshoot/">故障排查</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="当前位置">
             <ol><li><a href="../docs/">文档</a></li><li>应用接入与权限</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="发行说明 · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="发行说明 · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>开发者接入</h1>
           <p class="lead">用服务账号连接已发布的 GraphLake 模型，通过 HTTP、Bolt 或 Gremlin 执行同一项只读查询并核对结果。</p>
         </header>
         <details class="inline-outline"><summary>本页目录</summary><ul><li><a href="#prepare">准备已发布的模型</a></li><li><a href="#auth">创建服务账号并授予查询权限</a></li><li><a href="#http">HTTP API</a></li><li><a href="#bolt">Bolt</a></li><li><a href="#gremlin">Gremlin WebSocket</a></li><li><a href="#errors">排查连接与查询失败</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="prepare">
         <h2 id="prepare"><a href="#prepare">准备已发布的模型</a></h2>
-        
-<p>示例使用 GraphLake v1.1.11 和 Python 3.11 或更新版本。已有模型 ID 为 <code>graph</code> 的转账样例时，直接使用并检查下面的监听配置。首次运行时，先安装 <a href="../install/">GraphLake 安装包</a>，将样例下载到新目录，再初始化管理员密码并启动服务。</p>
+
+<p>示例使用 GraphLake v1.1.13 和 Python 3.11 或更新版本。已有模型 ID 为 <code>graph</code> 的转账样例时，直接使用并检查下面的监听配置。首次运行时，先安装 <a href="../install/">GraphLake 安装包</a>，将样例下载到新目录，再初始化管理员密码并启动服务。</p>
 <div class="code-block">
     <div class="code-head">
       <span>Shell</span>
@@ -122,11 +122,11 @@ curl -fLO &quot;$demo_base/transfers.jsonl&quot;</code></pre>
 <p>打开 <code>http://127.0.0.1:7347</code>，以 <code>admin</code> 登录，进入<strong>图模型（Graph Models）</strong>。样例的显示名称是 <strong>text-files</strong>，模型 ID 为 <code>graph</code>。连接前确认状态是<strong>已发布（Published）</strong>。如果使用控制台新建的模型，先发布草稿（需要业务场景校验时先预览并确认），再将它的 ID 填入示例。</p>
 <figure><a class="screenshot" href="../../assets/zh/clients-published-model.jpg?v=67dbbeb02d"><img src="../../assets/zh/clients-published-model.jpg?v=67dbbeb02d" width="1512" height="472" alt="图模型列表中 text-files 已发布，模型标识为 graph" loading="lazy"></a><figcaption>在客户端配置中填写 <code>text-files</code> 下方的模型标识 <code>graph</code>。连接账号还需拥有该模型的查询权限。</figcaption></figure>
 <p>HTTP 使用控制台监听端口。<code>--driver-model graph</code> 启用 Gremlin 并设置驱动的默认模型。<code>--bolt-port 7687</code> 启用独立的 Bolt 监听端口。已有部署可在启动命令中加上所需参数后重启服务。</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="auth">
         <h2 id="auth"><a href="#auth">创建服务账号并授予查询权限</a></h2>
-        
+
 <ol>
   <li>运行 <code>openssl rand -hex 32</code> 生成应用专用令牌，保存到应用的密钥存储。打开<strong>权限管理 → 成员 → 新建成员（New member）</strong>，选择<strong>服务账号（Service account）</strong>。账号名称填 <code>analytics</code>，在<strong>初始令牌（Initial token）</strong>和<strong>确认令牌（Confirm token）</strong>中输入同一令牌。该账号只用于驱动和 API，取消勾选<strong>允许接入 MCP（Allow MCP access）</strong>，再点击<strong>保存成员（Save member）</strong>。</li>
   <li>打开<strong>角色列表 → 新建角色（New role）</strong>，命名为 <code>analytics-reader</code>。加入成员 <code>svc/analytics</code>，在<strong>按模型授权（Permissions by model）</strong>中为模型 <code>graph</code> 勾选<strong>查询（Query）</strong>并保存。回到<strong>成员（Members）</strong>，确认账号为<strong>启用（Enabled）</strong>，拥有<strong>驱动 / API</strong>接入权限，并已分配该角色。</li>
@@ -160,11 +160,11 @@ export GRAPHLAKE_TOKEN</code></pre>
     <pre tabindex="0"><code>python3 -m venv .venv
 . .venv/bin/activate</code></pre>
   </div>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="http">
         <h2 id="http"><a href="#http">HTTP API</a></h2>
-        
+
 <p>用 <code>svc/analytics</code> 和令牌进行 <strong>HTTP Basic</strong> 认证。<code>GET /api/v1/models</code> 返回该账号可见的已发布模型。读取目标模型的 <code>active_revision</code>，在 <code>POST /api/v1/models/{id}/query</code> 中将其作为 <code>model_revision</code>，并为 <code>request_id</code> 生成一个新 UUID。示例把 Cypher 参数编码成 JSON 字符串，放在 <code>parameters_json</code> 字段。</p>
 <p><a href="../../assets/examples/clients/http_query.py" download>下载 http_query.py</a></p>
 <div class="code-block">
@@ -233,11 +233,11 @@ print(f&quot;Verified model {model_id} at revision {revision}&quot;)</code></pre
     <pre tabindex="0"><code>python3 http_query.py</code></pre>
   </div>
 <p><strong>验证结果</strong> 脚本确认返回恰好一行 <code>[["Alice"]]</code>、预览未截断，且响应版本与所选版本一致，然后打印 <code>['Alice']</code> 和已验证的版本。HTTP 预览的单元格是字符串或 null。完整结果导出需要该模型单独授予<strong>导出（Export）</strong>权限。</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="bolt">
         <h2 id="bolt"><a href="#bolt">Bolt</a></h2>
-        
+
 <p>本地示例使用 <code>bolt://</code> 直连。远程 TLS 监听使用 <code>bolt+s://</code>。将同一个服务账号用户名和令牌交给 Neo4j 驱动，通过 <code>session(database="graph")</code> 指定已发布的模型。示例运行只读的自动提交查询，支持这里的 CSV 数据源。</p>
 <p><a href="../../assets/examples/clients/bolt_query.py" download>下载 bolt_query.py</a></p>
 <div class="code-block">
@@ -277,11 +277,11 @@ print(names)</code></pre>
 python bolt_query.py</code></pre>
   </div>
 <p><strong>验证结果</strong> 预期输出 <code>['Alice']</code>。成功读取记录，说明客户端已连到 Bolt 监听端口、通过认证、选中正确的数据库并读到映射数据。GraphLake 支持 Bolt 5.1–5.4 直连。</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="gremlin">
         <h2 id="gremlin"><a href="#gremlin">Gremlin WebSocket</a></h2>
-        
+
 <p>连接 <code>/gremlin</code>，以同一服务账号用户名和令牌做 SASL PLAIN 认证。传入 <code>graph</code> 作为遍历源，以显式选择该模型。GraphLake 将别名 <code>g</code> 映射到默认模型。示例使用 GraphSON 3 和只读字节码遍历。</p>
 <p><a href="../../assets/examples/clients/gremlin_query.py" download>下载 gremlin_query.py</a></p>
 <div class="code-block">
@@ -324,19 +324,19 @@ print(names)</code></pre>
 python gremlin_query.py</code></pre>
   </div>
 <p><strong>验证结果</strong> 预期输出 <code>['Alice']</code>。成功完成遍历，说明 WebSocket 升级、认证、遍历源选择及模型读取均已通过。</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="errors">
         <h2 id="errors"><a href="#errors">排查连接与查询失败</a></h2>
-        
+
 <dl class="plain-list">
   <dt>认证失败</dt><dd>核对用户名的 <code>svc/</code> 前缀、令牌以及账号是否启用。令牌或角色变化后，新建连接再重试。</dd>
   <dt>找不到模型或访问被拒绝</dt><dd>确认模型已发布、使用的是模型 ID，并核对当前账号的角色、查询权限及租户范围。用同一服务账号测试 HTTP 模型发现。</dd>
   <dt>HTTP 提示版本已变更</dt><dd>遇到 <code>active_revision_changed</code> 时重新读取 <code>/api/v1/models</code>。确认新版本符合预期后，用该版本和新的请求 ID 重新提交查询。</dd>
   <dt>Bolt 或 Gremlin 连接被拒绝</dt><dd>检查监听端口、协议前缀和 TLS 证书信任。Gremlin 还需确认代理允许 <code>/gremlin</code> 的 WebSocket 升级。修复后从实际部署入口重跑已知结果查询。</dd>
 </dl>
-<p>驱动能力见<a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/README.md#客户端接入">协议参考</a>。服务就绪或数据源问题见<a href="../troubleshoot/">故障排查</a>。</p>
-        
+<p>驱动能力见<a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/deploy/README.md#客户端接入">协议参考</a>。服务就绪或数据源问题见<a href="../troubleshoot/">故障排查</a>。</p>
+
       </section>
         <nav class="pagination" aria-label="文档导航">
           <a class="previous" href="../use-cases/"><small>上一篇</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>使用场景</span></a>
@@ -345,6 +345,6 @@ python gremlin_query.py</code></pre>
       </main>
       <aside class="outline"><nav aria-label="本页目录"><strong>本页目录</strong><ul><li><a href="#prepare">准备已发布的模型</a></li><li><a href="#auth">创建服务账号并授予查询权限</a></li><li><a href="#http">HTTP API</a></li><li><a href="#bolt">Bolt</a></li><li><a href="#gremlin">Gremlin WebSocket</a></li><li><a href="#errors">排查连接与查询失败</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">发行说明 · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="资源"><a href="../docs/">文档</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">发行说明 · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

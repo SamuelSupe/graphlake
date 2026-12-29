@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,23 +78,23 @@ try {
       <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
-      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="./" aria-current="page">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../runtime/">Runtime limits</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="./" aria-current="page">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="Breadcrumb">
             <ol><li><a href="../docs/">Docs</a></li><li>Operations</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="Release notes · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>Back up and recover</h1>
           <p class="lead">Back up a standalone deployment or use the HA console to create a backup, restore it at a target site, and verify business results.</p>
         </header>
         <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#backup-ui">Create a manual backup in the console</a></li><li><a href="#standalone">Back up a standalone deployment</a></li><li><a href="#backup">1. Export control state and verify the replica</a></li><li><a href="#manifest">2. Bind source data to the same checkpoint</a></li><li><a href="#import">3. Restore from the target site’s HTTPS console</a></li><li><a href="#cutover">4. Pass acceptance and reopen traffic</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="backup-ui">
         <h2 id="backup-ui"><a href="#backup-ui">Create a manual backup in the console</a></h2>
-        
+
 <ol>
   <li>On each <a href="../cluster/">Coordinator with failover enabled</a>, create an existing private absolute directory with mode <code>0700</code>, writable by the GraphLake service user. Set <code>GRAPHLAKE_MANUAL_BACKUP_DIR</code> to that path in the service environment and restart the process.</li>
   <li>As an administrator on the active Coordinator, open <strong>Runtime Settings → Backup and Recovery</strong>. Under <strong>Manual backup</strong>, select <strong>Back up now</strong>. The completed backup is written to the server and the page reports its filename and checkpoint time. If the export includes local tables, keep their companion directory with the control archive.</li>
@@ -102,17 +102,17 @@ try {
 </ol>
 <p>Control archives contain credentials such as password hashes. Keep the archive and its related files in private storage and verify the offsite replica. Keep the external data for the same checkpoint as described below.</p>
 <figure><a class="screenshot" href="../assets/ops-backups.jpg?v=b09d72bdf2"><img src="../assets/ops-backups.jpg?v=b09d72bdf2" width="1512" height="553" alt="Standalone Backup and Recovery settings with manual backup instructions, scheduled backup status, and offsite copy verification" loading="lazy"></a><figcaption>This example uses a standalone service. A failover Coordinator with a configured backup directory also offers <strong>Back up now</strong>.</figcaption></figure>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="standalone">
         <h2 id="standalone"><a href="#standalone">Back up a standalone deployment</a></h2>
-        
+
 <p>Stop the service and copy the complete catalog with private permissions, including hidden revision archives, authentication files, and local tables. Back up referenced source files, databases, and service configuration separately. For restoration, stop the destination service, restore the catalog, permissions, and matching source data, then start it. Check readiness, the intended published revision, and a known-result query using the <a href="../monitoring/">monitoring guide</a>.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="backup">
         <h2 id="backup"><a href="#backup">1. Export control state and verify the replica</a></h2>
-        
+
 <p>For an HA <a href="../cluster/">cluster</a>, the packaged hourly systemd timer exports models, published revisions, roles, and other control state from the shared cluster configuration. Install the timer on the designated backup host with the released package, the same cluster configuration, and credentials to read its control state. For catalog-backed local tables, keep <code>GRAPHLAKE_BACKUP_CATALOG_DIR</code> pointed at the real catalog in the backup unit.</p>
 <div class="code-block">
     <div class="code-head">
@@ -137,11 +137,11 @@ sudo systemctl list-timers graphlake-backup.timer</code></pre>
     <pre tabindex="0"><code>/opt/graphlake/current/bin/graphlake-admin backup verify \
   --file /srv/graphlake-replica/checkpoint-001/control.json</code></pre>
   </div>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="manifest">
         <h2 id="manifest"><a href="#manifest">2. Bind source data to the same checkpoint</a></h2>
-        
+
 <p>For a recovery point that includes external sources, pause changes to model control state and the mapped data at the same business checkpoint. Export control state, run <code>pg_dump -Fc</code> for the PostgreSQL data if used, and copy the exact Parquet files referenced by your models. Use the fingerprint command for each PostgreSQL relation in the manifest.</p>
 <div class="code-block">
     <div class="code-head">
@@ -188,12 +188,12 @@ sudo systemctl list-timers graphlake-backup.timer</code></pre>
   ]
 }</code></pre>
   </div>
-<p>Omit the <code>postgres</code> or <code>parquet</code> block when the checkpoint has no such external source. For models that use only local copies, the control archive records the associated local files. See the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/cluster.md#绑定恢复点并开放入口">manifest contract</a> for checkpoint details.</p>
-        
+<p>Omit the <code>postgres</code> or <code>parquet</code> block when the checkpoint has no such external source. For models that use only local copies, the control archive records the associated local files. See the <a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/deploy/cluster.md#绑定恢复点并开放入口">manifest contract</a> for checkpoint details.</p>
+
       </section>
       <section class="doc-section" aria-labelledby="import">
         <h2 id="import"><a href="#import">3. Restore from the target site’s HTTPS console</a></h2>
-        
+
 <p>Use a fresh cluster name and S3 prefix at the target, with its own administrator credentials. Configure the same recovery settings on all candidate Coordinators. Set <code>GRAPHLAKE_RESTORE_INBOX</code> to a read-only directory where each checkpoint is a separate subdirectory. Provide a writable source mount and a compatible empty PostgreSQL database if needed. Set <code>GRAPHLAKE_RESTORE_POSTGRES_DSN_ENV</code> to the target DSN variable name used in the manifest.</p>
 <p>Set a dedicated <code>GRAPHLAKE_RECOVERY_TOKEN</code> shared by the target Coordinators. Start the <a href="../cluster/">target cluster</a> and its TLS recovery route.</p>
 <ol>
@@ -203,11 +203,11 @@ sudo systemctl list-timers graphlake-backup.timer</code></pre>
 </ol>
 <figure><a class="screenshot" href="../assets/ops-restore-target.jpg?v=d6098b1924"><img src="../assets/ops-restore-target.jpg?v=d6098b1924" width="700" height="425" alt="Restore backup dialog for opening the target site over HTTPS" loading="lazy"></a><figcaption>Enter the HTTPS address of the isolated recovery site, then select <strong>Open target site</strong> to choose and check a recovery point.</figcaption></figure>
 <p>If a backup or restore phase fails, follow the <a href="../troubleshoot/#backup-restore">backup and recovery troubleshooting steps</a>.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="cutover">
         <h2 id="cutover"><a href="#cutover">4. Pass acceptance and reopen traffic</a></h2>
-        
+
 <ol>
   <li>On the target <code>/recovery</code> page after import, select <strong>Verify recovery manifest</strong>. Check the digest match and the table, file, and verification query counts.</li>
   <li>Under <strong>Business query verification</strong>, select <strong>Verify recovery → Start verification</strong>. The target verifies the restored data, the published revisions listed in the manifest, and the exact expected query rows.</li>
@@ -215,7 +215,7 @@ sudo systemctl list-timers graphlake-backup.timer</code></pre>
 </ol>
 <p>For the <a href="../quickstart/">Parquet demo</a>, the transfer count returns one row with <code>4</code>. Compare the actual rows and the model’s published revision with the manifest before switching traffic.</p>
 <p>Restore memberships and issue fresh application credentials as required. Restored user and service-account access is disabled and old sessions are cleared. Verify old credentials are rejected, new roles are enforced, and each enabled client protocol and <a href="../monitoring/">monitoring check</a> works through production ingress. If local tables use schedules, reopen their refresh settings and save them to resume scheduled refresh and reconciliation.</p>
-        
+
       </section>
         <nav class="pagination" aria-label="Docs navigation">
           <a class="previous" href="../monitoring/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Monitor and troubleshoot</span></a>
@@ -224,6 +224,6 @@ sudo systemctl list-timers graphlake-backup.timer</code></pre>
       </main>
       <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#backup-ui">Create a manual backup in the console</a></li><li><a href="#standalone">Back up a standalone deployment</a></li><li><a href="#backup">1. Export control state and verify the replica</a></li><li><a href="#manifest">2. Bind source data to the same checkpoint</a></li><li><a href="#import">3. Restore from the target site’s HTTPS console</a></li><li><a href="#cutover">4. Pass acceptance and reopen traffic</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">Release notes · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

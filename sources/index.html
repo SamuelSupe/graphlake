@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,29 +78,29 @@ try {
       <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
-      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../runtime/">Runtime limits</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="Breadcrumb">
             <ol><li><a href="../docs/">Docs</a></li><li>Guides</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="Release notes · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>Connect data</h1>
           <p class="lead">Give GraphLake read access to the tables, warehouse views, or files that contain your entities and relationships.</p>
         </header>
         <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#choose">Choose a connector</a></li><li><a href="#configure">Add a source in the workbench</a></li><li><a href="#sqlite-demo">Prepare the SQLite sample</a></li><li><a href="#browse">Browse tables and columns</a></li><li><a href="#postgres">Connect PostgreSQL step by step</a></li><li><a href="#next">Map the tables</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="choose">
         <h2 id="choose"><a href="#choose">Choose a connector</a></h2>
-        
+
 <p>Use the <a href="../datasources/">data source catalog</a> to find the connection type, required settings, and dependencies for your database, warehouse, lakehouse table, or file storage.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="configure">
         <h2 id="configure"><a href="#configure">Add a source in the workbench</a></h2>
-        
+
 <p>Sign in as an administrator. To follow the screenshots, prepare the <a href="#sqlite-demo">SQLite sample</a> before adding the connection.</p>
 <ol>
   <li>Open a saved model in <strong>Graph Models</strong> and select <strong>Data Sources → Add data source</strong>. Filter by category or search for a database or file format, then select the connector. For your first model, choose <strong>Connect a data source</strong> in the empty directory. In a new blank model, choose <strong>Add data source</strong> in the setup guide.</li>
@@ -110,11 +110,11 @@ try {
 <p>Use read-only credentials and supply the names of server-side environment variables for credential fields. File paths are resolved on the GraphLake server. CSV and JSON Lines require explicit column types, and Parquet carries its schema.</p>
 <p>Search configured sources by name, connector, node label, or edge type. A source row shows up to three mapped types. Expand the remaining types or select one to open its mapping on the canvas. Returning to <strong>Data Sources</strong> retains your search.</p>
 <figure><a class="screenshot" href="../assets/source-add.jpg?v=1fe9bd193b"><img src="../assets/source-add.jpg?v=1fe9bd193b" width="740" height="805" alt="SQLite source named ledger with ledger.db as the database file" loading="lazy"></a><figcaption>Enter <code>ledger.db</code> as the path relative to the catalog directory, then choose <strong>Add to draft</strong>.</figcaption></figure>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="sqlite-demo">
         <h2 id="sqlite-demo"><a href="#sqlite-demo">Prepare the SQLite sample</a></h2>
-        
+
 <p>On the GraphLake host, set <code>catalog_dir</code> to the path passed to <code>--catalog-dir</code> for your practice console. Use a directory without an existing <code>ledger.db</code>. Run this command with <code>sqlite3</code> installed, and make the new file readable by the GraphLake service account.</p>
 <div class="code-block">
     <div class="code-head">
@@ -133,11 +133,11 @@ INSERT INTO accounts VALUES (1, &#39;Alice&#39;, 1), (2, &#39;Bob&#39;, 2), (3, 
 SQL</code></pre>
   </div>
 <p>The example uses <code>id</code> to identify a row and <code>updated_seq</code> to track changes. After adding the SQLite source as <code>ledger</code>, select <code>ledger.accounts</code> for the sync walkthrough.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="browse">
         <h2 id="browse"><a href="#browse">Browse tables and columns</a></h2>
-        
+
 <ol>
   <li>On the source row, select <strong>Browse tables and columns</strong>. If the connector shows a schema or namespace selector, choose it first. For PostgreSQL, this could be <code>public</code>.</li>
   <li>Choose the <strong>Source table</strong>. Read <strong>Column</strong>, <strong>Type</strong>, and <strong>Nullable</strong> in the preview. In the example, <code>id</code> and <code>updated_seq</code> are non-null <code>Int64</code> columns.</li>
@@ -145,11 +145,11 @@ SQL</code></pre>
 </ol>
 <figure><a class="screenshot" href="../assets/source-browser.jpg?v=554a9a7d2a"><img src="../assets/source-browser.jpg?v=554a9a7d2a" width="1512" height="805" alt="The ledger.accounts table has three non-null columns, id, name, and updated_seq" loading="lazy"></a><figcaption>Check the types of <code>id</code> and <code>updated_seq</code>. Both are non-null integers in this sample.</figcaption></figure>
 <p>If the browse request fails, see <a href="../troubleshoot/#source">Troubleshoot a data source connection</a>.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="postgres">
         <h2 id="postgres"><a href="#postgres">Connect PostgreSQL step by step</a></h2>
-        
+
 <ol>
   <li>Create a database identity that can connect and select the tables or views that the graph will use. Confirm that the GraphLake host can reach the database.</li>
   <li>For the packaged Linux service, set <code>GRAPHLAKE_LEDGER_DSN</code> in the root-owned <code>/etc/graphlake/graphlake.env</code>. Restart the service to read the new environment.</li>
@@ -167,13 +167,13 @@ SQL</code></pre>
     dsn_env: GRAPHLAKE_LEDGER_DSN</code></pre>
   </div>
 <p>Browse a table such as <code>ledger.public.accounts</code> and verify key fields and endpoint types. <a href="../model/">Map the source tables</a>, save the draft, and validate the model.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="next">
         <h2 id="next"><a href="#next">Map the tables</a></h2>
-        
+
 <p>Identify a stable key for each entity and the columns that connect one entity to another. Continue to <a href="../model/">Model a graph</a>. If you want queries to use a scheduled copy of selected columns, create <a href="../local-tables/">a local Parquet table</a>.</p>
-        
+
       </section>
         <nav class="pagination" aria-label="Docs navigation">
           <a class="previous" href="../concepts/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Core concepts</span></a>
@@ -182,6 +182,6 @@ SQL</code></pre>
       </main>
       <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#choose">Choose a connector</a></li><li><a href="#configure">Add a source in the workbench</a></li><li><a href="#sqlite-demo">Prepare the SQLite sample</a></li><li><a href="#browse">Browse tables and columns</a></li><li><a href="#postgres">Connect PostgreSQL step by step</a></li><li><a href="#next">Map the tables</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">Release notes · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,23 +78,23 @@ try {
       <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
-      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="./" aria-current="page">Troubleshooting</a></li></ul>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../runtime/">Runtime limits</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="./" aria-current="page">Troubleshooting</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="Breadcrumb">
             <ol><li><a href="../docs/">Docs</a></li><li>Operations</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="Release notes · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>Troubleshooting</h1>
           <p class="lead">Find the error in the console or service logs, fix the failing component, and confirm recovery with the same workload.</p>
         </header>
         <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#logs">Find the error and the right log</a></li><li><a href="#source">Data source connection failed</a></li><li><a href="#sync">Local table sync failed</a></li><li><a href="#query">Query returned an error</a></li><li><a href="#worker">A Worker is offline</a></li><li><a href="#backup-restore">Backup or recovery failed</a></li><li><a href="#startup">The console does not open</a></li><li><a href="#model">A model is missing or cannot be published</a></li><li><a href="#freshness">The local copy or CSR is stale</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="logs">
         <h2 id="logs"><a href="#logs">Find the error and the right log</a></h2>
-        
+
 <p>Start with the exact error, time and time zone, model and published revision, and any run, job, or checkpoint ID shown in the UI. Reproduce from the endpoint and account that saw the problem. Use these details to narrow the time range in the logs for the component involved.</p>
 <dl class="plain-list">
   <dt><a href="#source">Data source connection failed</a></dt><dd>Data Sources and the published model’s Health Checks.</dd>
@@ -114,11 +114,11 @@ try {
 sudo journalctl -u graphlake-backup.service --since &#39;30 minutes ago&#39; --no-pager</code></pre>
   </div>
 <p>Keep passwords, tokens, connection strings, and customer records out of shared diagnostics. See <a href="../monitoring/">Monitoring and telemetry</a> for probe and log configuration.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="source">
         <h2 id="source"><a href="#source">Data source connection failed</a></h2>
-        
+
 <ol>
   <li><strong>Find the failing source.</strong> Open the model in <strong>Graph Models</strong>. Select <strong>Data Sources</strong>, find the source row, and choose <strong>Browse tables and columns</strong>. Note whether the error occurs while listing tables or opening a specific table. For the published model, open <strong>Runtime Settings → Health Checks → Model health</strong>, select <strong>Check</strong>, and expand the details. Compare the published source status with the draft connection you are editing.</li>
   <li><strong>Fix the reported dependency.</strong> For network or TLS errors, check the host, port, DNS, firewall, CA trust, and certificate name from the GraphLake service host. For authentication, check the DSN environment variable in the service process and the account’s read grants for the right schema and table. For file or object sources, check the path, mount, bucket or prefix, and read permissions under the service identity. Repeat the relevant checks on any Worker that reports the source as unavailable.</li>
@@ -126,11 +126,11 @@ sudo journalctl -u graphlake-backup.service --since &#39;30 minutes ago&#39; --n
 </ol>
 <figure><a class="screenshot" href="../assets/trouble-source.jpg?v=0e8d1bf1d3"><img src="../assets/trouble-source.jpg?v=0e8d1bf1d3" width="1512" height="805" alt="Model health reports that people is unavailable and payments is available" loading="lazy"></a><figcaption>Expand the model health result to identify the failed source and the Workers that reported it.</figcaption></figure>
 <p>See <a href="../sources/">Connect and browse sources</a> and the <a href="../datasources/">data source catalog</a> for connector-specific settings.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="sync">
         <h2 id="sync"><a href="#sync">Local table sync failed</a></h2>
-        
+
 <ol>
   <li><strong>Read the individual run.</strong> Open the model, choose <strong>Data Sources → Local tables and sync</strong>, and find the table. Open <strong>Load history</strong> and record the failed or interrupted run’s time, mode, trigger, and error. Check the active service log for that time. If a previous snapshot was committed, the model can still serve that older copy.</li>
   <li><strong>Fix the cause before retrying.</strong> For a missing table or column, browse the upstream source and compare the selection with the sync definition. For incremental failures, check for null or duplicate keys, null or incompatible watermarks, and the source changes since the last successful run. For storage errors, check writable space and permissions for the catalog or the managed object-storage configuration. After a process interruption, check that the previous run has reached a terminal state. Keep the last committed copy while investigating.</li>
@@ -138,11 +138,11 @@ sudo journalctl -u graphlake-backup.service --since &#39;30 minutes ago&#39; --n
 </ol>
 <figure><a class="screenshot" href="../assets/trouble-sync.jpg?v=60db716440"><img src="../assets/trouble-sync.jpg?v=60db716440" width="740" height="805" alt="The latest incremental load for accounts_local failed after two successful loads" loading="lazy"></a><figcaption>In <strong>Load history</strong>, compare the failed run with the last successful one. Check that the source table still exists under the configured name.</figcaption></figure>
 <p>To change the selected columns, source, primary key, or watermark, use the creation workflow in <a href="../local-tables/">Local tables and sync</a>.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="query">
         <h2 id="query"><a href="#query">Query returned an error</a></h2>
-        
+
 <ol>
   <li><strong>Capture the error.</strong> In <strong>Query</strong>, record the message shown in the workspace, the selected model, dialect, and input parameters. For API clients, also record the HTTP status and error code. For a successful comparison run, use <strong>Execution details</strong> to check the revision and source versions. Match the failure time to Coordinator and execution Worker logs if the request reached the service.</li>
   <li><strong>Fix the reported condition.</strong> For syntax or unsupported operations, check the selected dialect and simplify to a read-only statement. For a missing Cypher parameter, open <strong>Parameters</strong> and supply a valid JSON object with the exact name and expected type. For authorization, check the affected identity’s model-level Query permission and tenant scope. For <code>active_revision_changed</code>, reload the published revision and rerun. For <code>503 source_unavailable</code> or <code>worker_unavailable</code>, follow the <a href="#source">source</a> or <a href="#worker">Worker</a> checks.</li>
@@ -150,11 +150,11 @@ sudo journalctl -u graphlake-backup.service --since &#39;30 minutes ago&#39; --n
 </ol>
 <p>For timeouts, narrow the filter, bound the hop count, and use <code>EXPLAIN</code> before changing budgets. For empty results, also check direction, tenant and time filters. If a result preview is truncated or a neighbor session expires, see <a href="../query/">Query and explore</a> for paging, replay, and export. Use the <a href="../query-recipes/">query recipes</a> as a known-result baseline.</p>
 <figure><a class="screenshot" href="../assets/trouble-query.jpg?v=081d92fcc7"><img src="../assets/trouble-query.jpg?v=081d92fcc7" width="1512" height="1010" alt="Cypher query error for a missing account_id parameter" loading="lazy"></a><figcaption>The query uses <code>$account_id</code>. Enter <code>{"account_id": 1}</code> in <strong>Parameters</strong> and run the sample again.</figcaption></figure>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="worker">
         <h2 id="worker"><a href="#worker">A Worker is offline</a></h2>
-        
+
 <ol>
   <li><strong>Identify the Worker.</strong> Open <strong>Runtime Settings → Health Checks → Model health</strong>, check a published model, and expand the source and Worker details. Note the Worker address and failure. <strong>Connection failed</strong> points to its process or private route. A Worker that reports a particular source unavailable needs a source access check on that node.</li>
   <li><strong>Check the node and route.</strong> Check the Worker’s actual service unit, startup log, and listen port. From the Coordinator, check the configured address, private proxy, mTLS trust and client identity. Compare cluster name, token binding, version, etcd and shared storage access, and the Worker’s source directory. Keep internal Worker endpoints on the private network. Restart only the affected process after correcting its configuration.</li>
@@ -162,11 +162,11 @@ sudo journalctl -u graphlake-backup.service --since &#39;30 minutes ago&#39; --n
 </ol>
 <figure><a class="screenshot" href="../assets/trouble-worker.jpg?v=687c902244"><img src="../assets/trouble-worker.jpg?v=687c902244" width="1512" height="705" alt="Both sources are available, but only one of the two Workers is healthy" loading="lazy"></a><figcaption>The second Worker failed its connection check. Check its private endpoint from the Coordinator.</figcaption></figure>
 <p>See <a href="../cluster/">Cluster installation</a> for the Worker startup flags and private status probes.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="backup-restore">
         <h2 id="backup-restore"><a href="#backup-restore">Backup or recovery failed</a></h2>
-        
+
 <ol>
   <li><strong>Locate the failing stage.</strong> On the active HA Coordinator, open <strong>Runtime Settings → Backup and Recovery → Refresh backup status</strong>. Compare the latest attempt, last success, and checkpoint time under <strong>Scheduled backup</strong> and <strong>Offsite copy verification</strong>. Check the backup host’s timer and <code>graphlake-backup.service</code> journal for scheduled export failures, or the active Coordinator log for a failed manual backup. An unreadable status also warrants checking <code>GRAPHLAKE_BACKUP_STATUS_DIR</code> and file permissions.</li>
   <li><strong>Repair export or the offsite copy.</strong> Check free space, the private writable manual backup directory, and the exporter’s etcd and object-store access. Keep the last verified checkpoint. If offsite verification fails, recopy the control archive and its companion local-table artifacts together. Run <code>graphlake-admin backup verify --file control.json</code> on the replica and check the manifest’s external file hashes separately.</li>
@@ -175,40 +175,40 @@ sudo journalctl -u graphlake-backup.service --since &#39;30 minutes ago&#39; --n
 </ol>
 <figure><a class="screenshot" href="../assets/trouble-recovery.jpg?v=4a6dee91d4"><img src="../assets/trouble-recovery.jpg?v=4a6dee91d4" width="932" height="312" alt="The recovery console opened over HTTP warns that the target site requires HTTPS" loading="lazy"></a><figcaption>Open <code>/recovery</code> at the target site’s HTTPS address first. If recovery point verification fails, check the files in the target inbox before importing.</figcaption></figure>
 <p>For the complete HA checkpoint layout and the standalone catalog procedure, see <a href="../recovery/">Back up and recover</a>.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="startup">
         <h2 id="startup"><a href="#startup">The console does not open</a></h2>
-        
+
 <ol>
   <li>On the server, check <code>systemctl status graphlake</code> and the <a href="#logs">service journal</a>.</li>
   <li>Check <code>/healthz</code> for the running build and <code>/readyz</code> for readiness. If the service is ready locally, check SSH forwarding or the reverse proxy on the client path.</li>
   <li>For HTTPS, confirm the real origin matches <code>--public-url</code> and the proxy preserves <code>Host</code> and <code>Origin</code>. Verify both probes and console login through the real client URL.</li>
 </ol>
 <p>See <a href="../monitoring/">Monitoring and telemetry</a> for cluster and ingress probes.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="model">
         <h2 id="model"><a href="#model">A model is missing or cannot be published</a></h2>
-        
+
 <p>Check the published revision and the user’s role if a model is missing. If publication fails, run <strong>Validate schema</strong> and <strong>Validate data</strong>. Compare the columns, business key types, tenant columns, and component order at both relationship endpoints. For a revision conflict, reload the current draft and review the changes before saving or publishing.</p>
 <p>After publishing, verify access and run a known-result query under the affected account. Use <a href="../first-model/">the sample</a> for a known-good baseline.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="freshness">
         <h2 id="freshness"><a href="#freshness">The local copy or CSR is stale</a></h2>
-        
+
 <p>Check the last successful load, watermark, and whether the published model reads the local copy. Apply the <a href="#sync">sync checks</a> for an old or failed load. If a CSR generation is older than the required data, rebuild it or use the appropriate live model. Rerun a known-result query against the repaired revision or generation.</p>
 <p>See <a href="../local-tables/">Local tables and sync</a> and <a href="../algorithms/">Graph algorithms</a>.</p>
-        
+
       </section>
         <nav class="pagination" aria-label="Docs navigation">
           <a class="previous" href="../recovery/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Back up and recover</span></a>
-          
+
         </nav>
       </main>
       <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#logs">Find the error and the right log</a></li><li><a href="#source">Data source connection failed</a></li><li><a href="#sync">Local table sync failed</a></li><li><a href="#query">Query returned an error</a></li><li><a href="#worker">A Worker is offline</a></li><li><a href="#backup-restore">Backup or recovery failed</a></li><li><a href="#startup">The console does not open</a></li><li><a href="#model">A model is missing or cannot be published</a></li><li><a href="#freshness">The local copy or CSR is stale</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">Release notes · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

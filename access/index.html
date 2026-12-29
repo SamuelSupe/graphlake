@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,34 +78,34 @@ try {
       <ul><li><a href="../clients/">Developer integration</a></li><li><a href="./" aria-current="page">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
-      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../runtime/">Runtime limits</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="Breadcrumb">
             <ol><li><a href="../docs/">Docs</a></li><li>Applications and access</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="Release notes · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>Users and permissions</h1>
           <p class="lead">Set up people, application service accounts, and AI clients with permissions on the models they need.</p>
         </header>
         <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#identities">Choose an identity for the client</a></li><li><a href="#roles">Assign model permissions to a user</a></li><li><a href="#actions">Choose model actions</a></li><li><a href="#tenants">Constrain rows by tenant</a></li><li><a href="#rotate">Rotate credentials and verify</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="identities">
         <h2 id="identities"><a href="#identities">Choose an identity for the client</a></h2>
-        
+
 <p>Administrators can open <strong>Overview</strong>, <strong>Graph Models</strong>, <strong>AI</strong>, and <strong>Runtime Settings</strong> from the top navigation. With authentication enabled, open <strong>Access Control</strong> to manage members and roles. On a narrow screen, open the menu beside the GraphLake logo.</p>
 <dl class="plain-list">
   <dt>Member</dt><dd>Use a person’s own account for console work. Console and MCP access can be managed separately.</dd>
   <dt>Service account</dt><dd>Give each application its own token and model role. Use the username <code>svc/&lt;name&gt;</code> for <a href="../clients/">HTTP, Bolt, and Gremlin clients</a>.</dd>
   <dt>Personal MCP token</dt><dd>Use the owner’s model permissions and tenant scope for <a href="../mcp/">authorized AI work</a>.</dd>
 </dl>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="roles">
         <h2 id="roles"><a href="#roles">Assign model permissions to a user</a></h2>
-        
+
 <ol>
   <li>Sign in as an administrator. In <strong>Access Control → Members</strong>, choose <strong>New member</strong> for a new user or <strong>Edit</strong> for an existing one. Select <strong>User account</strong>, enter the username and initial password for a new user, and set <strong>Allow console sign-in</strong> and <strong>Allow MCP access</strong> for the entry points they need. Select <strong>Save member</strong>.</li>
   <li>Switch to <strong>Roles → New role</strong>, or edit an existing role. Give the role a name and tick the user under <strong>Role members</strong>.</li>
@@ -113,32 +113,32 @@ try {
   <li>Check the model and member in the roles list. Then sign in as the member and run a small query in <a href="../query/">Query</a>. With MCP enabled, open <strong>AI → My permissions</strong> and compare the listed models and capabilities with the saved role. After a role change, affected console users need to sign in again.</li>
 </ol>
 <figure><a class="screenshot" href="../assets/access-model-role.jpg?v=38683b8a8f"><img src="../assets/access-model-role.jpg?v=38683b8a8f" width="740" height="805" alt="Edit role for transfer-analyst with demo-analyst selected and Query and Modeling enabled on transfer-demo" loading="lazy"></a><figcaption>The <code>transfer-analyst</code> role lets <code>demo-analyst</code> query the model and edit its draft. Publishing remains disabled.</figcaption></figure>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="actions">
         <h2 id="actions"><a href="#actions">Choose model actions</a></h2>
-        
+
 <dl class="plain-list">
   <dt>Query and Export</dt><dd>Query allows schema inspection, read-only queries, and graph exploration. Full Arrow export requires both Query and Export on the same model.</dd>
   <dt>Modeling and Publish</dt><dd>Modeling allows draft edits and validation within approved sources and tables. Publish allows activation, rollback, and taking a model offline. Administrators manage data connections and which physical tables can be used.</dd>
   <dt>Read-only audit</dt><dd>Inspect configuration and version history.</dd>
 </dl>
 <p>For a user who needs to create a model through MCP, add its future ID under <strong>Preauthorize a new model ID</strong> and grant Modeling on both that ID and an existing template model. See <a href="../mcp/">the MCP guide</a> for how those grants affect tool discovery.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="tenants">
         <h2 id="tenants"><a href="#tenants">Constrain rows by tenant</a></h2>
-        
+
 <p>Under a model’s Query permission, expand <strong>Restrict tenant scope</strong>. Set the tenant column to <code>tenant_id</code> and its JSON value to <code>1</code>, for example, then save the role. Map that column into all relevant node and edge business keys and both relationship endpoints, with compatible types. GraphLake enforces the scope on supported client queries, exploration, and exports.</p>
 <p>Conflicting tenant values on the same model are rejected. To segregate sensitive columns, use database views or a separate model projection. Shared CSR generations are available for unscoped queries.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="rotate">
         <h2 id="rotate"><a href="#rotate">Rotate credentials and verify</a></h2>
-        
+
 <p>Rotate an application’s token in its service-account settings. Put the new token in the client’s secret store, reconnect, and verify the old token no longer grants access. Role changes can invalidate existing sessions, connections, and download tickets.</p>
-<p>See the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/README.md#用户与角色">access control reference</a> for legacy service-account files, enterprise login, and audit handling.</p>
-        
+<p>See the <a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/deploy/README.md#用户与角色">access control reference</a> for legacy service-account files, enterprise login, and audit handling.</p>
+
       </section>
         <nav class="pagination" aria-label="Docs navigation">
           <a class="previous" href="../clients/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Developer integration</span></a>
@@ -147,6 +147,6 @@ try {
       </main>
       <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#identities">Choose an identity for the client</a></li><li><a href="#roles">Assign model permissions to a user</a></li><li><a href="#actions">Choose model actions</a></li><li><a href="#tenants">Constrain rows by tenant</a></li><li><a href="#rotate">Rotate credentials and verify</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">Release notes · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

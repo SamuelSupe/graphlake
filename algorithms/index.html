@@ -21,7 +21,7 @@ try {
 <link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/theme-tokens.css?v=d757131260">
 <link rel="stylesheet" href="../assets/site.css?v=cda2b8a49b">
-<link rel="stylesheet" href="../assets/guide.css?v=c428aae12a">
+<link rel="stylesheet" href="../assets/guide.css?v=5a47aa8aa3">
 
 <script src="../assets/site.js?v=d542eb4e85" defer></script>
 </head>
@@ -78,23 +78,23 @@ try {
       <ul><li><a href="../clients/">Developer integration</a></li><li><a href="../access/">Users and permissions</a></li><li><a href="../mcp/">Connect an AI client</a></li></ul>
     </details><details class="nav-group" open>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg>Operations</summary>
-      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
+      <ul><li><a href="../deploy/">Deploy and operate</a></li><li><a href="../runtime/">Runtime limits</a></li><li><a href="../cluster/">Install a cluster</a></li><li><a href="../upgrade/">Upgrade and roll back</a></li><li><a href="../monitoring/">Monitor and troubleshoot</a></li><li><a href="../recovery/">Back up and recover</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li></ul>
     </details></nav>
       </div>
       <main class="doc" id="main" tabindex="-1">
         <header class="doc-heading">
           <nav class="breadcrumb" aria-label="Breadcrumb">
             <ol><li><a href="../docs/">Docs</a></li><li>Guides</li></ol>
-            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11" aria-label="Release notes · v1.1.11">v1.1.11<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+            <a class="guide-version" href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13" aria-label="Release notes · v1.1.13">v1.1.13<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
           </nav>
           <h1>Graph algorithms and CSR</h1>
           <p class="lead">Build a partitioned graph snapshot, check which generation is published, and verify shortest path, PageRank, and weakly connected components on a four-account graph.</p>
         </header>
         <details class="inline-outline"><summary>On this page</summary><ul><li><a href="#choose">Prepare the sample graph</a></li><li><a href="#build">Create a CSR generation</a></li><li><a href="#status">Check build status and the generation in use</a></li><li><a href="#route">Find a shortest path</a></li><li><a href="#rank">Run PageRank</a></li><li><a href="#components">Find weakly connected components</a></li><li><a href="#csr">Refresh and verify a changed graph</a></li></ul></details>
-        
+
       <section class="doc-section" aria-labelledby="choose">
         <h2 id="choose"><a href="#choose">Prepare the sample graph</a></h2>
-        
+
 <p>Shortest path finds a route with the fewest hops. PageRank scores vertices from directed links. Weakly connected components (WCC) group vertices while ignoring edge direction. Try them on three linked accounts and one isolated account.</p>
 <p>Download the <a href="../first-model/">transfer sample</a> to a new directory and add Dana as account <code>4</code>. The two transfers are Alice → Bob → Carol. Use these same files for both the live and CSR examples.</p>
 <div class="code-block">
@@ -111,13 +111,13 @@ curl -fLO &quot;$demo_base/accounts.csv&quot;
 curl -fLO &quot;$demo_base/transfers.jsonl&quot;
 printf &#39;4,Dana\n&#39; &gt;&gt; accounts.csv</code></pre>
   </div>
-<p>For live Cypher queries, use a standalone workbench or a cluster with the sample model published. For partitioned CSR, follow <a href="../cluster/">Install a cluster</a> with GraphLake v1.1.11, an etcd gateway, shared storage, and Workers. Use the sample cluster configuration with <code>distributed_partitions: 4</code>. Before starting a fresh demo cluster, place the three files in its catalog directory and make them readable by the Coordinator and Workers. In <strong>Graph Models</strong>, confirm the model ID is <code>graph</code> and its status is <strong>Published</strong>.</p>
+<p>For live Cypher queries, use a standalone workbench or a cluster with the sample model published. For partitioned CSR, follow <a href="../cluster/">Install a cluster</a> with GraphLake v1.1.13, an etcd gateway, shared storage, and Workers. Use the sample cluster configuration with <code>distributed_partitions: 4</code>. Before starting a fresh demo cluster, place the three files in its catalog directory and make them readable by the Coordinator and Workers. In <strong>Graph Models</strong>, confirm the model ID is <code>graph</code> and its status is <strong>Published</strong>.</p>
 <p>CSR (compressed sparse row) stores a graph's adjacency in a published generation. GraphLake also captures the graph scope, source versions, and the model revision used to build it. A snapshot stays fixed until you publish a new generation. Adjacency expansion runs in bounded batches; a query plan that must sort, aggregate, or join may still consume all matching paths.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="build">
         <h2 id="build"><a href="#build">Create a CSR generation</a></h2>
-        
+
 <p><a href="../assets/examples/algorithms/csr_demo.py" download>Download csr_demo.py</a> and run it with Python 3. The script asks for the built-in <code>admin</code> password without echoing it. It signs in with an HTTP session and sends the same-origin <code>Origin</code> header. Use <code>GRAPHLAKE_ORIGIN</code> for your actual HTTPS endpoint or forwarded loopback URL and <code>GRAPHLAKE_MODEL</code> for the published model ID. Defaults are <code>http://127.0.0.1:7337</code> and <code>graph</code>.</p>
 <div class="code-block">
     <div class="code-head">
@@ -132,11 +132,11 @@ printf &#39;4,Dana\n&#39; &gt;&gt; accounts.csv</code></pre>
   <li>On success, the response includes the <code>generation</code>, captured <code>model_revision</code> and <code>sources</code>, build time, and counts. For the sample, expect <strong>4 vertices and 2 edges</strong>. A successful build publishes the new generation automatically.</li>
 </ol>
 <p>The demo uses the model's default graph scope. When refreshing a snapshot built with a specific logical partition or historical time, include the intended <code>graph_options</code> in the API request. The example uses a 60-second build timeout. For larger graphs the API accepts up to <code>600000</code> milliseconds.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="status">
         <h2 id="status"><a href="#status">Check build status and the generation in use</a></h2>
-        
+
 <div class="code-block">
     <div class="code-head">
       <span>Shell</span>
@@ -153,11 +153,11 @@ printf &#39;4,Dana\n&#39; &gt;&gt; accounts.csv</code></pre>
 </dl>
 <figure><a class="screenshot" href="../assets/csr-model-health.jpg?v=efe8e84adc"><img src="../assets/csr-model-health.jpg?v=efe8e84adc" width="1512" height="710" alt="Model health check with the build time of the published CSR snapshot" loading="lazy"></a><figcaption>Check the CSR build time against the most recent source update before using the snapshot.</figcaption></figure>
 <p>If a build fails, inspect the Coordinator log at the attempt time, check source access, shared storage and available memory, then retry. See <a href="../monitoring/">health checks and logs</a>.</p>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="route">
         <h2 id="route"><a href="#route">Find a shortest path</a></h2>
-        
+
 <p>Find the directed path from Alice (<code>1</code>) to Carol (<code>3</code>), with at most four <code>Transfer</code> hops. The runnable CSR example queries by label and business key.</p>
 <div class="code-block">
     <div class="code-head">
@@ -194,11 +194,11 @@ printf &#39;4,Dana\n&#39; &gt;&gt; accounts.csv</code></pre>
   --start-label Account --start 1 --target-label Account --target 3</code></pre>
   </div>
 </details>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="rank">
         <h2 id="rank"><a href="#rank">Run PageRank</a></h2>
-        
+
 <p>Score all four accounts on outgoing transfers. The CSR example uses damping <code>0.85</code>, tolerance <code>1e-8</code>, and up to 100 iterations.</p>
 <div class="code-block">
     <div class="code-head">
@@ -222,11 +222,11 @@ printf &#39;4,Dana\n&#39; &gt;&gt; accounts.csv</code></pre>
 <span class="keyword">YIELD</span> id, rank
 <span class="keyword">RETURN</span> id.key <span class="keyword">AS</span> account, rank <span class="keyword">ORDER BY</span> rank <span class="keyword">DESC</span>, account</code></pre>
   </div>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="components">
         <h2 id="components"><a href="#components">Find weakly connected components</a></h2>
-        
+
 <p>Group accounts that are connected by transfers in either direction. The CSR example uses undirected adjacency and up to 20 iterations.</p>
 <div class="code-block">
     <div class="code-head">
@@ -248,11 +248,11 @@ printf &#39;4,Dana\n&#39; &gt;&gt; accounts.csv</code></pre>
 <span class="keyword">YIELD</span> id, component
 <span class="keyword">RETURN</span> id.key <span class="keyword">AS</span> account, component.key <span class="keyword">AS</span> component_account <span class="keyword">ORDER BY</span> account</code></pre>
   </div>
-        
+
       </section>
       <section class="doc-section" aria-labelledby="csr">
         <h2 id="csr"><a href="#csr">Refresh and verify a changed graph</a></h2>
-        
+
 <ol>
   <li>Record the current generation ID and counts with <code>python3 csr_demo.py status</code>. For a refresh drill, append the transfer below once to the demo catalog’s <code>transfers.jsonl</code>. It connects Carol to Dana and leaves the model mapping unchanged.</li>
 </ol>
@@ -269,8 +269,8 @@ printf &#39;4,Dana\n&#39; &gt;&gt; accounts.csv</code></pre>
   <li>Run <code>python3 csr_demo.py wcc</code>. All four accounts now form one component. The script pins the current generation in each algorithm request and checks that the response uses that generation. For a new console query, switch to live sources, select <strong>Use published CSR</strong> again, and compare the new <strong>CSR version</strong> in the result.</li>
 </ol>
 <p>Rebuild when your source data or needed graph scope changes. Rebuild for the new active revision after publishing an updated model. A query already accepted can finish on its original generation. For <code>409 csr_generation_conflict</code> on a new query, reread the published generation and run the check again.</p>
-<p>For models backed by <a href="../local-tables/">local tables</a>, a published <code>freshness.auto_refresh_csr: true</code> can refresh CSR after committed local copies advance. External file and database changes in this example use the manual build flow. See the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/deploy/cluster.md#分区图执行">partitioned graph API reference</a> for the full request format, and the <a href="https://github.com/SamuelSupe/graphlake/blob/9e6be9a76328d39c8c34b4a7ce8fec6b70870d32/docs/reference.zh-CN.md#整图算法">algorithm reference</a> for additional operations.</p>
-        
+<p>For models backed by <a href="../local-tables/">local tables</a>, a published <code>freshness.auto_refresh_csr: true</code> can refresh CSR after committed local copies advance. External file and database changes in this example use the manual build flow. See the <a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/deploy/cluster.md#分区图执行">partitioned graph API reference</a> for the full request format, and the <a href="https://github.com/SamuelSupe/graphlake/blob/v1.1.13/docs/reference.zh-CN.md#整图算法">algorithm reference</a> for additional operations.</p>
+
       </section>
         <nav class="pagination" aria-label="Docs navigation">
           <a class="previous" href="../query-recipes/"><small>Previous</small><span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>Query recipes</span></a>
@@ -279,6 +279,6 @@ printf &#39;4,Dana\n&#39; &gt;&gt; accounts.csv</code></pre>
       </main>
       <aside class="outline"><nav aria-label="On this page"><strong>On this page</strong><ul><li><a href="#choose">Prepare the sample graph</a></li><li><a href="#build">Create a CSR generation</a></li><li><a href="#status">Check build status and the generation in use</a></li><li><a href="#route">Find a shortest path</a></li><li><a href="#rank">Run PageRank</a></li><li><a href="#components">Find weakly connected components</a></li><li><a href="#csr">Refresh and verify a changed graph</a></li></ul></nav></aside>
     </div>
-<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.11">Release notes · v1.1.11</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
+<footer class="site-footer"><div class="shell footer-row"><a class="brand" href="../"><img src="../assets/graphlake-logo.png" width="44" height="44" alt="">GraphLake</a><nav aria-label="Resources"><a href="../docs/">Docs</a> <a href="https://github.com/SamuelSupe/graphlake/releases/tag/v1.1.13">Release notes · v1.1.13</a> <a href="https://github.com/SamuelSupe/graphlake">GitHub<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></a></nav></div></footer>
 </body>
 </html>

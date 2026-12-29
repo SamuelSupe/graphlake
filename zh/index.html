@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>GraphLake 产品介绍 · 只读图分析</title>
+  <meta name="description" content="将数据库和湖仓中的表映射到同一张图上，跨系统探索业务关系。">
+  <meta property="og:title" content="GraphLake 的只读图分析">
+  <meta property="og:description" content="将数据库和湖仓中的表映射到同一张图上，跨系统探索业务关系。">
+  <meta property="og:image" content="https://samuelsupe.github.io/graphlake/assets/cover-zh-CN.webp">
+  <link rel="alternate" hreflang="en" href="../">
+  <link rel="alternate" hreflang="zh-CN" href="../zh/">
+  <link rel="icon" href="../assets/graphlake-logo.png" type="image/png">
+  <link rel="preload" href="../assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../assets/home.css">
+  <script src="../assets/player.js" defer></script>
+</head>
+<body>
+  <header>
+    <nav aria-label="主导航">
+      <a href="https://graphlake-docs.pages.dev/zh/" class="brand"><img src="../assets/graphlake-logo.png" alt="" width="46" height="46">GraphLake</a>
+      <div class="links">
+        <a href="https://graphlake-docs.pages.dev/zh/docs/">文档</a>
+        <a href="https://github.com/SamuelSupe/graphlake" class="github" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" fill="currentColor" d="M12 1.3a10.92 10.92 0 0 0-3.45 21.28c.55.1.75-.24.75-.53v-2.04c-3.04.66-3.68-1.29-3.68-1.29-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.08-.66.08-.66 1.1.08 1.67 1.13 1.67 1.13.98 1.67 2.56 1.19 3.18.91.1-.71.38-1.19.7-1.46-2.43-.28-4.98-1.22-4.98-5.4 0-1.2.43-2.18 1.13-2.95-.11-.27-.49-1.39.11-2.89 0 0 .92-.3 3 1.12a10.42 10.42 0 0 1 5.47 0c2.08-1.42 3-1.12 3-1.12.6 1.5.22 2.62.11 2.89.7.77 1.13 1.75 1.13 2.95 0 4.2-2.56 5.12-4.99 5.39.39.34.74 1 .74 2.03v3c0 .29.2.64.76.53A10.92 10.92 0 0 0 12 1.3Z"/></svg><span>GitHub</span></a>
+        <a class="language" href="../" lang="en" hreflang="en">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+          English
+        </a>
+      </div>
+    </nav>
+  </header>
+  <main>
+    <div class="player">
+      <video controls playsinline preload="none" width="1280" height="720" aria-label="GraphLake 产品介绍"
+             poster="../assets/cover-zh-CN.webp" src="../assets/graphlake-zh-CN.mp4">
+        <a href="../assets/graphlake-zh-CN.mp4">GraphLake 产品介绍</a>
+      </video>
+      <button class="play" hidden aria-label="播放 GraphLake 中文宣传片，90 秒">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M25 18.7c0-1.5 1.7-2.4 3-1.6L49 30.4c1.2.7 1.2 2.5 0 3.2L28 46.9c-1.3.8-3-.1-3-1.6z"/></svg>
+        <span class="duration" aria-hidden="true">01:30</span>
+      </button>
+    </div>
+    <div class="caption">
+      <div>
+        <h1>GraphLake 的只读图分析</h1>
+        <p>将数据库和湖仓中的表映射到同一张图上，跨系统探索业务关系。</p>
+      </div>
+      <a href="../assets/graphlake-zh-CN.mp4" download="GraphLake-90s-zh-CN.mp4" class="download">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+        下载视频
+      </a>
+    </div>
+    <details>
+      <summary>查看字幕全文</summary>
+      <div class="transcript">
+          <p>数据分散在各处，如何看清它们之间的关系？GraphLake 让数据库和湖仓里的表，连成一张关系图。</p>
+          <p>图查询只读源表，不会改写业务数据。无需先迁移整库，就能跨系统分析。</p>
+          <p>表与表如何关联，团队只需在图模型里定义一次。用不同的查询语言，也能沿用同一套业务口径。</p>
+          <p>从一个节点出发，逐层探索与它相关的对象。沿最短路径，看清两个对象通过哪些环节相连。</p>
+          <p>模型发布前，先检查字段映射和关系是否有效。业务定义有变，团队可以对比版本，也能回退模型。</p>
+          <p>频繁查询的表，可以只把需要的字段同步到本地。本地表增量刷新，减少对源库的重复读取。</p>
+          <p>单机就能起步，计算需求增长时再增加工作节点。多个节点并行扫描和聚合，算力可以按需投入。</p>
+          <p>通过 MCP，AI 也能查询团队已发布的图模型。使用个人令牌时，AI 的访问范围随用户权限调整。</p>
+          <p>GraphLake，连接已有数据，看清业务关系。</p>
+      </div>
+    </details>
+  </main>
+</body>
+</html>

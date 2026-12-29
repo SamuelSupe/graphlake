@@ -8,7 +8,8 @@
 
 <p align="center">
   <a href="https://github.com/SamuelSupe/graphlake/releases/latest"><strong>Download for Linux</strong></a> ·
-  <a href="https://graphlake-docs.pages.dev/docs/">Documentation</a> ·
+  <a href="https://samuelsupe.github.io/graphlake/">Website</a> ·
+  <a href="https://samuelsupe.github.io/graphlake/docs/">Documentation</a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="docs/deployment.md">Deployment</a> ·
   <a href="docs/reference.zh-CN.md">中文技术参考</a>
@@ -103,7 +104,7 @@ Use one `graphlake-admin` process for a standalone deployment. A distributed dep
 
 | Guide | Covers |
 | --- | --- |
-| [Bilingual documentation site](https://graphlake-docs.pages.dev/) | English and Simplified Chinese guides, searchable reference, and examples |
+| [Bilingual documentation site](https://samuelsupe.github.io/graphlake/) | English and Simplified Chinese guides, searchable reference, and examples |
 | [Quickstart](docs/quickstart.md) | Build from source, run the Parquet demo, and open the browser workbench |
 | [Deployment](docs/deployment.md) | Linux installation, TLS, upgrade and rollback, monitoring, and recovery |
 | [Cluster reference](deploy/cluster.md) | Coordinator and Worker configuration, distributed execution, failover, and recovery manifests |
